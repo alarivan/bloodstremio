@@ -1,0 +1,926 @@
+/// What each screen shows, in logical dp on a 960x540 TV: a backdrop and groups of boxes, images and
+/// text. The renderer slides a group from where the previous scene had one with the same id.
+namespace bloodstremio.core
+
+pub const LEFT: f32 = 40.0
+/// Top of the focused row's cards on the home page; its title sits above.
+const ROW_Y: f32 = 248.0
+const ROW_PITCH: f32 = 230.0
+/// A home card is exactly its poster, 2:3.
+const CARD_W: f32 = 124.0
+const CARD_H: f32 = 186.0
+const CARD_PITCH: f32 = 138.0
+const ROWS_TOP: f32 = 206.0
+const GRID_Y: f32 = 102.0
+const GRID_W: f32 = 112.0
+const GRID_H: f32 = 168.0
+const GRID_ROW: f32 = 184.0
+const GRID_COL: f32 = 128.0
+const SCREEN_H: f32 = 540.0
+
+const HERO_WIDTH: f32 = 500.0
+const DESCRIPTION_LINES: u64 = 4
+/// Cards sent around the focused one: what is on screen plus the next few, whose posters load early.
+const BEFORE: u64 = 2
+const AFTER: u64 = 10
+
+const WHITE: u32 = 0xF5F5F7FF
+const DIM: u32 = 0xB9B9C3FF
+const HEADING: u32 = 0xD8D8E2FF
+const CHIP: u32 = 0x2C2C34FF
+const FAINT: u32 = 0x94949EFF
+const BG: u32 = 0x0E0E11FF
+const PLATE: u32 = 0x1D1F26FF
+const MENU_BG: u32 = 0x1C1C22FF
+/// Behind the switch's current screen: barely there.
+const SHOWN: u32 = 0xFFFFFF1F
+const PANEL_FILL: u32 = 0x141419E6
+
+@derive(Copy)
+pub struct Palette {
+    pub accent: u32
+    pub bright: u32
+    pub fill: u32
+    pub ink: u32
+    pub lead: u32
+    pub tail: u32
+}
+
+pub fn palette(accent: u32) -> Palette {
+    match accent {
+        0x3B82F6FF => Palette { accent, bright: 0x93BAFAFF, fill: 0x1F3357FF, ink: 0x081222FF, lead: 0x6CA1F8FF, tail: accent }
+        0x14B8A6FF => Palette { accent, bright: 0x7ED8CEFF, fill: 0x144240FF, ink: 0x031A17FF, lead: 0x4FCABCFF, tail: accent }
+        0xF59E0BFF => Palette { accent, bright: 0xFACA79FF, fill: 0x533B15FF, ink: 0x221602FF, lead: 0xF8B648FF, tail: accent }
+        0xEC4899FF => Palette { accent, bright: 0xF59AC7FF, fill: 0x50233DFF, ink: 0x210A15FF, lead: 0xF176B3FF, tail: accent }
+        0xDCDCE8FF => Palette { accent, bright: 0xFFFFFFFF, fill: 0x4C4C53FF, ink: 0x1F1F20FF, lead: 0xE5E5EEFF, tail: accent }
+        0x8A5AF7FF => Palette { accent, bright: 0xBFA4FBFF, fill: 0x352857FF, ink: 0xFFFFFFFF, lead: accent, tail: 0x563899FF }
+        _ => Palette { accent, bright: 0xF4475FFF, fill: 0x4B1A26FF, ink: 0xFFFFFFFF, lead: 0xE8324CFF, tail: 0x8F1426FF }
+    }
+}
+
+/// Font slots of the renderer.
+const REGULAR: u32 = 0
+const SEMIBOLD: u32 = 2
+const BOLD: u32 = 3
+
+/// Group ids besides the rows' own (which are hashes of their keys).
+const FIXED: u32 = 1
+const RING: u32 = 2
+const GRID: u32 = 3
+const PANEL: u32 = 4
+const SOURCES: u32 = 5
+const MENU: u32 = 6
+const QUICK: u32 = 8
+const SETTING_ROWS: u32 = 9
+/// Plus the season: each season's episode list is its own group.
+const EPISODES: u32 = 100
+/// Lane of groups that move up and down together.
+const HOME_ROWS: u32 = 1
+
+pub enum Item {
+    /// A rounded rect; with `ring` > 0 only its outline, that wide.
+    Box { x: f32, y: f32, w: f32, h: f32, radius: f32, ring: f32, color: u32, end: u32, soft: f32 }
+    /// An image filling the rect, or a placeholder until it arrives.
+    Picture { x: f32, y: f32, w: f32, h: f32, radius: f32, url: str }
+    Text { x: f32, y: f32, size: f32, face: u32, color: u32, text: str }
+}
+
+pub struct Group {
+    pub id: u32
+    pub lane: u32 = 0
+    /// Offset of its items.
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    /// Its items are clipped to this band of the screen.
+    pub top: f32 = 0.0
+    pub bottom: f32 = 540.0
+    pub items: Vec<Item> = []
+}
+
+pub struct Scene {
+    pub backdrop: str = ""
+    pub groups: Vec<Group> = []
+}
+
+fn hash(text: str) -> u32 {
+    let h: u32 = 2166136261
+    for i in 0..text.len() { h = (h ^ text.byte(i).to_u32()).wrapping_mul(16777619) }
+    h
+}
+
+/// Where text of `size` starts to sit in the middle of a box: the renderer centres a line at
+/// 0.7 of its size below where it starts.
+fn mid(top: f32, height: f32, size: f32) -> f32 { top + height / 2.0 - size * 0.69 }
+
+fn text(mut g: Group, x: f32, y: f32, size: f32, face: u32, color: u32, t: str) {
+    g.items.push(Item.Text { x, y, size, face, color, text: t.clone() })
+}
+
+fn box(mut g: Group, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
+    gradient(mut g, x, y, w, h, radius, color, color)
+}
+
+fn gradient(mut g: Group, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32, end: u32) {
+    g.items.push(Item.Box { x, y, w, h, radius, ring: 0.0, color, end, soft: 0.0 })
+}
+
+fn glow(mut g: Group, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32, soft: f32) {
+    g.items.push(Item.Box { x, y, w, h, radius, ring: 0.0, color, end: color, soft })
+}
+
+fn stroke(mut g: Group, x: f32, y: f32, w: f32, h: f32, radius: f32, ring: f32, color: u32) {
+    g.items.push(Item.Box { x, y, w, h, radius, ring, color, end: color, soft: 0.0 })
+}
+
+fn focus(mut g: Group, x: f32, y: f32, w: f32, h: f32, radius: f32, a: Palette) {
+    glow(mut g, x, y, w, h, radius, a.accent - 171, 8.0)
+    box(mut g, x, y, w, h, radius, a.fill)
+    stroke(mut g, x, y, w, h, radius, 2.0, a.accent)
+}
+
+fn outline(mut g: Group, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+    stroke(mut g, x, y, w, h, radius, 2.5, WHITE)
+}
+
+fn float(n: u64) -> f32 { n.to_f64().to_f32() }
+
+/// Greedy word wrap into at most `lines` lines no wider than `width`, the last one ending in an
+/// ellipsis when text is left over. `measure` answers a word's width.
+pub fn wrap(body: str, width: f32, lines: u64, measure: |str| -> f32) -> Vec<str> {
+    let space = measure(" ")
+    let dots = measure("…")
+    let out: Vec<str> = []
+    let line = ""
+    let used: f32 = 0.0
+    for word in body.split(" ") {
+        if word.is_empty() { continue }
+        let w = measure(word)
+        if !line.is_empty() && used + space + w > width {
+            if out.len() + 1 == lines {
+                // Words leave the last line until the ellipsis fits after it.
+                while used + dots > width {
+                    let words = line.split(" ")
+                    if words.len() < 2 { break }
+                    let kept: Vec<str> = []
+                    for i in 0..words.len() - 1 { kept.push(words[i].clone()) }
+                    let last = words[words.len() - 1]
+                    used -= space + measure(last)
+                    line = std.text.join(kept, " ")
+                }
+                line.push("…")
+                out.push(move line)
+                return out
+            }
+            out.push(line.clone())
+            line.clear()
+            used = 0.0
+        }
+        if !line.is_empty() { line.push(" "); used += space }
+        line.push(word)
+        used += w
+    }
+    if !line.is_empty() { out.push(move line) }
+    out
+}
+
+/// Runtime, years, rating and genres, parted by `gap`.
+fn meta_line(c: Card, gap: str) -> str {
+    let out = ""
+    for part in [c.runtime.clone(), c.year.clone()] {
+        if part.is_empty() { continue }
+        if !out.is_empty() { out.push(gap) }
+        out.push(part)
+    }
+    if !c.rating.is_empty() {
+        if !out.is_empty() { out.push(gap) }
+        out.push("★ ${c.rating} IMDb")
+    }
+    if c.genres.len() > 0 {
+        if !out.is_empty() { out.push(gap) }
+        for i in 0..c.genres.len() {
+            if i > 0 { out.push("  |  ") }
+            out.push(c.genres[i])
+        }
+    }
+    out
+}
+
+/// The card's own value, or the fetched one where the card has none.
+fn either(own: str, fetched: str) -> str { if own.is_empty() { fetched.clone() } else { own.clone() } }
+
+fn hero(mut g: Group, c: Card, details: Card, measure: |str, f32, u32| -> f32) -> str {
+    let shown = Card {
+        id: c.id.clone()
+        name: either(c.name, details.name)
+        runtime: either(c.runtime, details.runtime)
+        year: either(c.year, details.year)
+        rating: either(c.rating, details.rating)
+        description: either(c.description, details.description)
+        genres: []
+    }
+    for genre in c.genres { shown.genres.push(genre.clone()) }
+    if shown.genres.len() == 0 { for genre in details.genres { shown.genres.push(genre.clone()) } }
+
+    let title = wrap(shown.name, HERO_WIDTH + 60.0, 1) { word => measure(word, 32.0, BOLD) }
+    for line in title { text(mut g, LEFT, 34.0, 32.0, BOLD, WHITE, line) }
+    text(mut g, LEFT, 86.0, 13.5, REGULAR, DIM, meta_line(shown, "     "))
+    let y: f32 = 112.0
+    let body = wrap(shown.description, HERO_WIDTH, DESCRIPTION_LINES) { word => measure(word, 14.0, REGULAR) }
+    for line in body {
+        text(mut g, LEFT, y, 14.0, REGULAR, WHITE, line)
+        y += 19.0
+    }
+    either(details.background, c.background)
+}
+
+/// The Home / Library switch and the settings gear, top right. The screen shown sits on a faint
+/// pill; an outline marks where the remote is. The labels never change colour.
+fn switcher(s: App, mut g: Group, a: Palette, measure: |str, f32, u32| -> f32) {
+    let x: f32 = 744.0
+    for screen in [Screen.Home, Screen.Library] {
+        let name = if screen is .Home { "Home" } else { "Library" }
+        let w = measure(name, 15.0, SEMIBOLD)
+        let shown = s.screen == screen
+        let focused = s.bar is .Some(at) && at == screen && !s.gear
+        if shown { box(mut g, x - 12.0, 16.0, w + 24.0, 28.0, 14.0, SHOWN) }
+        if focused { outline(mut g, x - 12.0, 16.0, w + 24.0, 28.0, 14.0) }
+        text(mut g, x, 20.0, 15.0, SEMIBOLD, WHITE, name)
+        x = 819.0
+    }
+    let shown = s.screen is .Settings
+    if shown { box(mut g, 890.0, 16.0, 28.0, 28.0, 14.0, SHOWN) }
+    if s.gear { outline(mut g, 890.0, 16.0, 28.0, 28.0, 14.0) }
+    icon(mut g, 895.0, 21.0, 18, 18, WHITE, "gear")
+    // A newer release waits in the settings.
+    if s.release.available > 0 { box(mut g, 911.0, 17.0, 8.0, 8.0, 4.0, a.bright) }
+}
+
+/// An icon Android draws (`Images`): a rendered line of text of size 0.
+fn icon(mut g: Group, x: f32, y: f32, w: u32, h: u32, color: u32, name: str) {
+    g.items.push(Item.Picture { x, y, w: w.to_f64().to_f32(), h: h.to_f64().to_f32(), radius: 0.0, url: "txt:$w:$h:0:$color:$name" })
+}
+
+const LIST_X: f32 = 40.0
+const LIST_W: f32 = 600.0
+const LIST_Y: f32 = 96.0
+const LIST_ROW: f32 = 44.0
+/// Rows of the list of Home rows on screen at once.
+const LIST_SHOWN: u64 = 9
+
+fn setting_row(mut g: Group, y: f32, name: str, value: str, focused: bool, a: Palette, measure: |str, f32, u32| -> f32) {
+    if focused { focus(mut g, LIST_X, y, LIST_W, LIST_ROW - 4.0, 10.0, a) }
+    let line = mid(y, LIST_ROW - 4.0, 15.0)
+    text(mut g, LIST_X + 18.0, line, 15.0, SEMIBOLD, WHITE, name)
+    text(mut g, LIST_X + LIST_W - 18.0 - measure(value, 15.0, REGULAR), line, 15.0, REGULAR, if focused { WHITE } else { DIM }, value)
+}
+
+fn settings_screen(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
+    let fixed = Group { id: FIXED }
+    switcher(s, mut fixed, a, measure)
+    text(mut fixed, LIST_X, 34.0, 24.0, BOLD, WHITE, if s.listing is .Some { "Home rows" } else { "Settings" })
+    if s.listing is .Some(at) {
+        scene.groups.push(move fixed)
+        let rows = s.home_rows()
+        let n = rows.len()
+        let first = if at < LIST_SHOWN / 2 || n <= LIST_SHOWN { 0 } else { std.num.min(at - LIST_SHOWN / 2, n - LIST_SHOWN) }
+        let list = Group { id: SETTING_ROWS, dy: -float(first) * LIST_ROW, top: LIST_Y - 8.0, bottom: LIST_Y + float(LIST_SHOWN) * LIST_ROW + 4.0 }
+        for i in 0..n {
+            if i + 1 < first || i > first + LIST_SHOWN { continue }
+            let value = if s.hides(rows[i].key) { "Hidden" } else { "Shown" }
+            setting_row(mut list, LIST_Y + float(i) * LIST_ROW, rows[i].title, value, i == at, a, measure)
+        }
+        scene.groups.push(move list)
+        return
+    }
+    let on_list = s.bar is .None
+    for i in 0..SETTINGS {
+        let setting = setting_at(i)
+        let focused = on_list && i == s.setting
+        let value = s.value(setting)
+        let shown = if setting is .Rows { "$value  ›" } else if setting is .Update { value.clone() } else if focused { "‹  $value  ›" } else { value.clone() }
+        let y = LIST_Y + float(i) * LIST_ROW
+        setting_row(mut fixed, y, setting.label(), shown, focused, a, measure)
+        if setting is .Accent {
+            let w = measure(shown, 15.0, REGULAR)
+            gradient(mut fixed, LIST_X + LIST_W - 18.0 - w - 24.0, y + (LIST_ROW - 4.0 - 14.0) / 2.0, 14.0, 14.0, 7.0, a.lead, a.tail)
+        }
+    }
+    if !s.settings.email.is_empty() {
+        text(mut fixed, LIST_X + 18.0, 498.0, 13.0, REGULAR, FAINT, "Signed in as ${s.settings.email}")
+    }
+    scene.groups.push(move fixed)
+}
+
+/// The held title's actions over the dimmed screen.
+fn quick_menu(s: App, at: u64, a: Palette, measure: |str, f32, u32| -> f32) -> Group {
+    let g = Group { id: QUICK }
+    let actions = s.actions()
+    let w: f32 = 300.0
+    let h = 58.0 + float(actions.len()) * 40.0
+    let x = (960.0 - w) / 2.0
+    let y = (SCREEN_H - h) / 2.0
+    box(mut g, 0.0, 0.0, 960.0, SCREEN_H, 0.0, 0x000000A8)
+    glow(mut g, x, y + 6.0, w, h, 16.0, 0x000000AA, 16.0)
+    box(mut g, x, y, w, h, 16.0, MENU_BG)
+    text(mut g, x + 22.0, y + 18.0, 15.0, BOLD, WHITE, one(s.held.name, w - 44.0, 15.0, BOLD, measure))
+    for i in 0..actions.len() {
+        let row = y + 50.0 + float(i) * 40.0
+        if i == at { focus(mut g, x + 8.0, row, w - 16.0, 38.0, 10.0, a) }
+        text(mut g, x + 22.0, mid(row, 38.0, 14.0), 14.0, SEMIBOLD, WHITE, actions[i].label())
+    }
+    g
+}
+
+fn note(mut scene: Scene, message: str) {
+    let g = Group { id: FIXED }
+    text(mut g, LEFT, 250.0, 20.0, REGULAR, WHITE, message)
+    scene.groups.push(move g)
+}
+
+/// "Watched", 16 by 12: a rendered image of size 0 text is an icon Android draws (`Images`).
+fn eye(mut g: Group, x: f32, y: f32, color: u32) {
+    icon(mut g, x, y, 16, 12, color, "eye")
+}
+
+/// The marks on a poster, all drawn on it: new episodes or a watched eye top right, IN CINEMA top
+/// left, an upcoming episode's date above the ratings the addon bakes into the art, and progress
+/// along the bottom edge.
+fn poster(mut g: Group, c: Card, x: f32, y: f32, w: f32, early: bool, badge: u64, cinema: bool, a: Palette, measure: |str, f32, u32| -> f32) {
+    let h = w * 1.5
+    g.items.push(Item.Picture { x, y, w, h, radius: 7.0, url: c.poster.clone() })
+    if early { return }
+    if cinema {
+        let tw = measure("IN CINEMA", 10.0, BOLD)
+        box(mut g, x + 5.0, y + 5.0, tw + 10.0, 16.0, 4.0, 0x000000B8)
+        text(mut g, x + 10.0, mid(y + 5.0, 16.0, 10.0), 10.0, BOLD, 0xFFC24BF0, "IN CINEMA")
+    }
+    if badge > 0 {
+        // Stremio's stack: two faded copies peeking out behind the count.
+        let label = "+$badge"
+        let tw = measure(label, 11.0, REGULAR)
+        let bw = if tw + 12.0 < 26.0 { 26.0 } else { tw + 12.0 }
+        let bx = x + w - bw
+        box(mut g, bx - 4.0, y + 4.0, bw, 17.0, 4.0, a.accent - 153)
+        box(mut g, bx - 7.0, y + 7.0, bw, 17.0, 4.0, a.accent - 102)
+        box(mut g, bx - 10.0, y + 10.0, bw, 17.0, 4.0, a.accent)
+        text(mut g, bx - 10.0 + (bw - tw) / 2.0, mid(y + 10.0, 17.0, 11.0), 11.0, REGULAR, a.ink, label)
+    } else if c.times_watched > 0 && c.label.is_empty() {
+        box(mut g, x + w - 27.0, y + 5.0, 22.0, 18.0, 9.0, 0x000000A8)
+        eye(mut g, x + w - 24.0, y + 8.0, 0xFFFFFFE8)
+    }
+    let footer = y + h * 0.89
+    if !c.label.is_empty() {
+        let tw = measure(c.label, 11.0, SEMIBOLD)
+        box(mut g, x + (w - tw) / 2.0 - 6.0, footer - 20.0, tw + 12.0, 17.0, 5.0, 0x000000C8)
+        text(mut g, x + (w - tw) / 2.0, mid(footer - 20.0, 17.0, 11.0), 11.0, SEMIBOLD, WHITE, c.label)
+    }
+    if c.progress > 0 {
+        let track = w - 12.0
+        let bottom = y + h - 8.0
+        box(mut g, x + 6.0, bottom, track, 4.0, 2.0, 0x000000A8)
+        let done = track * float(c.progress) / 1000.0
+        gradient(mut g, x + 6.0, bottom, if done < 4.0 { 4.0 } else { done }, 4.0, 2.0, a.accent - 32, a.bright - 32)
+    }
+}
+
+/// The ring hugs the poster; its soft glow is drawn behind, before the art.
+fn ring_of(mut g: Group, x: f32, y: f32, w: f32, h: f32) { outline(mut g, x - 2.5, y - 2.5, w + 5.0, h + 5.0, 9.5) }
+
+fn glow_of(mut g: Group, x: f32, y: f32, w: f32, h: f32, a: Palette) { glow(mut g, x - 2.5, y - 2.5, w + 5.0, h + 5.0, 9.5, a.accent - 102, 10.0) }
+
+fn home(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
+    let fixed = Group { id: FIXED }
+    switcher(s, mut fixed, a, measure)
+    if s.rows.len() == 0 {
+        scene.groups.push(move fixed)
+        note(mut scene, if s.stash.is_empty() { "Loading your home…" } else { "Every row is hidden. Press Up for settings." })
+        return
+    }
+    if s.bar is .None { glow_of(mut fixed, LEFT, ROW_Y, CARD_W, CARD_H, a) }
+    let focused = s.rows[s.row].cards[s.col()]
+    let details = s.metas.get_cloned(focused.id.clone()) ?? Card { id: "" }
+    scene.backdrop = hero(mut fixed, focused, details, measure)
+    scene.groups.push(move fixed)
+    // The row above the focused one too, so it can be seen leaving.
+    let first = if s.row > 0 { s.row - 1 } else { 0 }
+    let end = std.num.min(s.row + 3, s.rows.len())
+    for i in first..end {
+        let r = s.rows[i]
+        let col = s.column(i)
+        let y = ROW_Y + (i.to_f64() - s.row.to_f64()).to_f32() * ROW_PITCH
+        let id = hash(r.key)
+        let title = Group { id: id ^ 0x80000000, lane: HOME_ROWS, dy: y, top: ROWS_TOP }
+        text(mut title, LEFT, -30.0, 16.0, SEMIBOLD, HEADING, r.title)
+        scene.groups.push(move title)
+        let cards = Group { id, lane: HOME_ROWS, dx: -float(col) * CARD_PITCH, dy: y, top: ROWS_TOP }
+        let from = if col > BEFORE { col - BEFORE } else { 0 }
+        for k in from..std.num.min(col + AFTER, r.cards.len()) {
+            let c = r.cards[k]
+            poster(mut cards, c, LEFT + float(k) * CARD_PITCH, 0.0, CARD_W, i == s.row + 2, c.badge, c.cinema, a, measure)
+        }
+        // Where going round would land, so its art is there before the press.
+        let n = r.cards.len()
+        let round = if col == 0 { n - 1 } else if col + 1 == n { 0 } else { col }
+        if i == s.row && (round < from || round >= col + AFTER) {
+            poster(mut cards, r.cards[round], LEFT + float(round) * CARD_PITCH, 0.0, CARD_W, true, 0, false, a, measure)
+        }
+        scene.groups.push(move cards)
+    }
+    if s.bar is .None {
+        let ring = Group { id: RING }
+        ring_of(mut ring, LEFT, ROW_Y, CARD_W, CARD_H)
+        scene.groups.push(move ring)
+    }
+}
+
+/// A library chip; returns where the next one starts.
+fn chip(mut g: Group, x: f32, label: str, chosen: bool, focused: bool, measure: |str, f32, u32| -> f32) -> f32 {
+    let w = measure(label, 14.0, SEMIBOLD)
+    if focused { glow(mut g, x, 54.0, w + 28.0, 30.0, 15.0, 0xFFFFFF44, 8.0) }
+    if chosen { box(mut g, x, 54.0, w + 28.0, 30.0, 15.0, CHIP) }
+    if focused { outline(mut g, x, 54.0, w + 28.0, 30.0, 15.0) }
+    text(mut g, x + 14.0, 59.0, 14.0, SEMIBOLD, if chosen { WHITE } else { DIM }, label)
+    x + w + 36.0
+}
+
+fn type_label(kind: str) -> str {
+    match kind {
+        "" => "All"
+        "movie" => "Movies"
+        "series" => "Series"
+        "channel" => "Channels"
+        "tv" => "TV"
+        "other" => "Other"
+        _ => kind.clone()
+    }
+}
+
+fn library(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
+    let fixed = Group { id: FIXED }
+    switcher(s, mut fixed, a, measure)
+    let types = s.types()
+    let on_chips = s.chips && s.bar is .None
+    let x = chip(mut fixed, LEFT, "All", s.filter.is_empty(), on_chips && s.chip == 0, measure)
+    for i in 0..types.len() {
+        x = chip(mut fixed, x, type_label(types[i]), s.filter == types[i], on_chips && s.chip == i + 1, measure)
+    }
+    let label = "${s.sort.label()}   ▾"
+    let sort_x = 852.0 - measure(label, 14.0, SEMIBOLD)
+    box(mut fixed, sort_x, 54.0, 920.0 - sort_x, 30.0, 15.0, CHIP)
+    if on_chips && s.chip == types.len() + 1 { outline(mut fixed, sort_x, 54.0, 920.0 - sort_x, 30.0, 15.0) }
+    text(mut fixed, sort_x + 14.0, 59.0, 14.0, SEMIBOLD, FAINT, "Sort")
+    text(mut fixed, sort_x + 54.0, 59.0, 14.0, SEMIBOLD, WHITE, label)
+    if s.order.len() == 0 {
+        text(mut fixed, LEFT, 250.0, 18.0, REGULAR, WHITE, if s.library is .None { "Loading your library…" } else { "Nothing saved here yet." })
+    }
+    let focus_row = s.pick / COLS
+    let in_grid = !s.chips && s.bar is .None
+    let .Some(all) = s.library else {
+        scene.groups.push(move fixed)
+        return
+    }
+    if s.pick < s.order.len() {
+        let c = all[s.order[s.pick]]
+        let title = c.name.clone()
+        let year = c.year.clone()
+        // Library records often carry the year only as a parenthesised suffix.
+        if title.len() > 7 && title.ends_with(")") {
+            let start = title.len() - 7
+            if title.byte(start) == 32 && title.byte(start + 1) == 40 && title.is_char_boundary(start + 6) {
+                let suffix = title[start + 2..start + 6].clone()
+                let n = std.num.parse_u64(suffix) catch { std.Malformed => 0, std.Overflow => 0 }
+                if n >= 1000 && n <= 9999 {
+                    year = move suffix
+                    title = title[0..start].clone()
+                }
+            }
+        }
+        if year.is_empty() && s.metas.lookup(c.id.clone()) is .Some(meta) { year = meta.year.clone() }
+        let name = one(title, 530.0, 20.0, BOLD, measure)
+        text(mut fixed, LEFT, 17.0, 20.0, BOLD, WHITE, name)
+        let kind = if c.kind == "movie" { "Movie" } else { type_label(c.kind) }
+        let facts = if year.is_empty() { kind.clone() } else { "$year  ·  $kind" }
+        text(mut fixed, LEFT + measure(name, 20.0, BOLD) + 16.0, 23.0, 13.0, REGULAR, FAINT, facts)
+    }
+    scene.groups.push(move fixed)
+
+    let grid = Group { id: GRID, dy: -float(focus_row) * GRID_ROW, top: GRID_Y - 8.0 }
+    let first = if focus_row > 0 { focus_row - 1 } else { 0 }
+    for i in first * COLS..std.num.min((focus_row + 4) * COLS, s.order.len()) {
+        let x = LEFT + float(i % COLS) * GRID_COL
+        let y = GRID_Y + float(i / COLS) * GRID_ROW
+        if i == s.pick && in_grid { glow_of(mut grid, x, y, GRID_W, GRID_H, a) }
+        let card = all[s.order[i]]
+        let badge = card.badge
+        let cinema = card.cinema
+        // The account shelf lacks release dates. Reuse the marks already computed for Home.
+        for k in 0..s.rows.len() + s.stash.len() {
+            let row = if k < s.rows.len() { s.rows[k] } else { s.stash[k - s.rows.len()] }
+            if row.key == CONTINUE_KEY {
+                for saved in row.cards { if saved.id == card.id { badge = saved.badge; break } }
+            } else if card.kind == "movie" && !cinema {
+                for film in row.cards { if film.cinema && film.id == card.id { cinema = true; break } }
+            }
+        }
+        poster(mut grid, card, x, y, GRID_W, false, badge, cinema, a, measure)
+        if i == s.pick && in_grid { ring_of(mut grid, x, y, GRID_W, GRID_H) }
+    }
+    scene.groups.push(move grid)
+
+    if s.menu is .Some(at) {
+        let menu = Group { id: MENU }
+        glow(mut menu, 700.0, 98.0, 220.0, 226.0, 14.0, 0x000000AA, 14.0)
+        box(mut menu, 700.0, 92.0, 220.0, 226.0, 14.0, MENU_BG)
+        for i in 0..SORTS {
+            let y = 100.0 + float(i) * 35.0
+            if i == at { focus(mut menu, 707.0, y, 206.0, 34.0, 8.0, a) }
+            let sort = sort_at(i)
+            text(mut menu, 721.0, y + 7.0, 14.0, SEMIBOLD, WHITE, sort.label())
+            if sort == s.sort { box(mut menu, 889.0, y + 13.0, 8.0, 8.0, 4.0, a.bright) }
+        }
+        scene.groups.push(move menu)
+    }
+}
+
+// ---- the title screen -------------------------------------------------------------------------
+
+const PANEL_X: f32 = 456.0
+const PANEL_W: f32 = 480.0
+const LIST_TOP: f32 = 68.0
+const LIST_BOTTOM: f32 = 524.0
+const EPISODE_H: f32 = 56.0
+const SOURCE_H: f32 = 76.0
+
+/// Whether a line has flag emoji (pairs of regional indicators, U+1F1E6..U+1F1FF).
+fn has_flags(line: str) -> bool {
+    let b: [u8] = line
+    if b.len() < 4 { return false }
+    for i in 0..b.len() - 3 { if regional(b, i) { return true } }
+    false
+}
+
+fn regional(b: [u8], i: u64) -> bool {
+    b[i] == 0xF0 && b[i + 1] == 0x9F && b[i + 2] == 0x87 && b[i + 3] >= 0xA6 && b[i + 3] <= 0xBF
+}
+
+/// A line of text; one with flags becomes an image Android renders (`txt:` URL), since the
+/// renderer's text is one colour.
+fn line_of_text(mut g: Group, x: f32, y: f32, size: f32, face: u32, color: u32, line: str, measure: |str, f32, u32| -> f32) {
+    if !has_flags(line) {
+        text(mut g, x, y, size, face, color, line)
+        return
+    }
+    let w = measure(line, size, face) + 2.0
+    let h = size * 1.4
+    g.items.push(Item.Picture { x, y, w, h, radius: 0.0, url: "txt:${w.to_u32() + 1}:${h.to_u32() + 1}:${size.to_u32()}:$color:$line" })
+}
+
+/// One line cut to `width`.
+fn one(body: str, width: f32, size: f32, face: u32, measure: |str, f32, u32| -> f32) -> str {
+    if measure(body, size, face) <= width { return body.clone() }
+    let lines = wrap(body, width, 1) { word => measure(word, size, face) }
+    if lines.is_empty() { return "" }
+    if measure(lines[0], size, face) <= width { return lines[0].clone() }
+    // Addon filenames can be a single long word. Keep UTF-8 boundaries while fitting it.
+    let lo: u64 = 0
+    let hi = body.len()
+    let room = width - measure("…", size, face)
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if measure(body[0..body.floor_char_boundary(mid)].clone(), size, face) <= room { lo = mid } else { hi = mid }
+    }
+    "${body[0..body.floor_char_boundary(lo)]}…"
+}
+
+/// The addon's own lines, each cut to `width`.
+fn lines_of(body: str, width: f32, max: u64, size: f32, measure: |str, f32, u32| -> f32) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in body.split("\n") {
+        if out.len() == max { break }
+        if line.is_empty() { continue }
+        out.push(one(line, width, size, REGULAR, measure))
+    }
+    out
+}
+
+/// `2026-03-12T…` as `12 Mar 2026`.
+fn date(iso: str) -> str {
+    if iso.len() < 10 { return "" }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let month = std.num.parse_u64(iso[5..7]) catch { std.Malformed => return "", std.Overflow => return "" }
+    let day = std.num.parse_u64(iso[8..10]) catch { std.Malformed => return "", std.Overflow => return "" }
+    if month < 1 || month > 12 { return "" }
+    "$day ${months[month - 1]} ${iso[0..4]}"
+}
+
+/// The first visible row when `at` must stay in view.
+fn first_row(at: u64, count: u64, visible: u64) -> u64 {
+    let first = if at + 2 >= visible { at + 3 - visible } else { 0 }
+    let last = if count > visible { count - visible } else { 0 }
+    std.num.min(first, last)
+}
+
+fn title_screen(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
+    let fixed = Group { id: FIXED }
+    let card = if t.page is .Some(p) { copy_card(p.card) } else { copy_card(t.card) }
+    scene.backdrop = either(card.background, t.card.background)
+    let y: f32 = 36.0
+    let name = wrap(card.name, 384.0, 2) { word => measure(word, 28.0, BOLD) }
+    for line in name {
+        text(mut fixed, LEFT, y, 28.0, BOLD, WHITE, line)
+        y += 38.0
+    }
+    y += 6.0
+    // Wrapping collapses runs of spaces, so the facts are parted by dots here.
+    let facts = meta_line(card, "  ·  ")
+    let lines: Vec<str> = []
+    if measure(facts, 13.0, REGULAR) <= 384.0 {
+        lines.push(move facts)
+    } else {
+        lines = wrap(facts, 384.0, 2) { word => measure(word, 13.0, REGULAR) }
+    }
+    for line in lines {
+        text(mut fixed, LEFT, y, 13.0, REGULAR, DIM, line)
+        y += 19.0
+    }
+    y += 8.0
+    let room = ((392.0 - y) / 19.0).to_u64()
+    let body = wrap(card.description, 384.0, std.num.min(room, 9)) { word => measure(word, 13.5, REGULAR) }
+    for line in body {
+        text(mut fixed, LEFT, y, 13.5, REGULAR, WHITE, line)
+        y += 19.0
+    }
+
+    let buttons = t.buttons()
+    let at: f32 = 412.0
+    for i in 0..buttons.len() {
+        let label = match buttons[i] {
+            .Play => {
+                let tag = t.episode_tag(t.resume_video())
+                let video = t.resume_video()
+                let resumes = t.mine is .Some(m) && m.time_offset > 1 && (m.video == video)
+                let word = if resumes { "Resume" } else { "Play" }
+                if tag.is_empty() { "▶  $word" } else { "▶  $word $tag" }
+            }
+            .Library => if t.mine is .Some(m) && m.in_library { "−  Remove from library" } else { "+  Add to library" }
+        }
+        let focused = t.pane is .Buttons && t.button == i
+        if focused {
+            gradient(mut fixed, LEFT, at, 220.0, 34.0, 17.0, a.lead, a.tail)
+            outline(mut fixed, LEFT, at, 220.0, 34.0, 17.0)
+        } else { box(mut fixed, LEFT, at, 220.0, 34.0, 17.0, CHIP) }
+        text(mut fixed, LEFT + 18.0, at + 7.0, 14.0, SEMIBOLD, if focused { a.ink } else { WHITE }, label)
+        at += 44.0
+    }
+
+    box(mut fixed, PANEL_X, 20.0, PANEL_W, 510.0, 14.0, PANEL_FILL)
+    scene.groups.push(move fixed)
+    if t.sources_for.is_empty() { episode_panel(t, mut scene, a, measure) } else { source_panel(t, mut scene, a, measure) }
+}
+
+fn center(mut g: Group, x: f32, y: f32, size: f32, face: u32, color: u32, label: str, measure: |str, f32, u32| -> f32) {
+    text(mut g, x - measure(label, size, face) / 2.0, y, size, face, color, label)
+}
+
+/// The seasons as a row of small pills; the row shifts, without sliding, to keep the chosen one in.
+fn season_pills(t: TitleView, mut g: Group, a: Palette, measure: |str, f32, u32| -> f32) {
+    let seasons = t.seasons()
+    let labels: Vec<str> = []
+    let widths: Vec<f32> = []
+    let chosen: u64 = 0
+    let total: f32 = 0.0
+    let before: f32 = 0.0
+    for i in 0..seasons.len() {
+        let label = if seasons[i] == 0 { "Specials" } else { "${seasons[i]}" }
+        let w = std.num.max(measure(label, 13.0, SEMIBOLD) + 18.0, 30.0)
+        if seasons[i] == t.season { chosen = i; before = total }
+        total += w + 6.0
+        labels.push(move label)
+        widths.push(w)
+    }
+    if labels.is_empty() { return }
+    let left = PANEL_X + 20.0 + measure("Season", 13.0, REGULAR) + 12.0
+    let right = PANEL_X + PANEL_W - 20.0
+    let room = right - left
+    let shift: f32 = 0.0
+    if total - 6.0 > room {
+        shift = before + widths[chosen] / 2.0 - room / 2.0
+        if shift < 0.0 { shift = 0.0 }
+        if shift > total - 6.0 - room { shift = total - 6.0 - room }
+    }
+    text(mut g, PANEL_X + 20.0, mid(30.0, 28.0, 13.0), 13.0, REGULAR, FAINT, "Season")
+    let x = left - shift
+    let focused = t.pane is .Season
+    for i in 0..labels.len() {
+        let w = widths[i]
+        // A pill cut by the panel's edge is left out.
+        if x >= left - 1.0 && x + w <= right + 1.0 {
+            let on = i == chosen
+            if on && focused {
+                gradient(mut g, x, 30.0, w, 28.0, 14.0, a.lead, a.tail)
+                outline(mut g, x, 30.0, w, 28.0, 14.0)
+            } else if on {
+                box(mut g, x, 30.0, w, 28.0, 14.0, a.fill)
+                stroke(mut g, x, 30.0, w, 28.0, 14.0, 1.5, a.accent - 84)
+            } else {
+                box(mut g, x, 30.0, w, 28.0, 14.0, 0xFFFFFF10)
+            }
+            center(mut g, x + w / 2.0, mid(30.0, 28.0, 13.0), 13.0, SEMIBOLD, if on && focused { a.ink } else if on { WHITE } else { DIM }, labels[i], measure)
+        }
+        x += w + 6.0
+    }
+}
+
+fn episode_panel(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
+    let head = Group { id: PANEL }
+    let .Some(p) = t.page else {
+        text(mut head, PANEL_X + 24.0, 40.0, 16.0, REGULAR, DIM, "Loading…")
+        scene.groups.push(move head)
+        return
+    }
+    season_pills(t, mut head, a, measure)
+    scene.groups.push(move head)
+
+    let episodes = t.episodes()
+    let n = episodes.len()
+    let visible = ((LIST_BOTTOM - LIST_TOP) / EPISODE_H).to_u64()
+    let first = first_row(t.episode, n, visible)
+    let list = Group { id: EPISODES + t.season.to_u32(), dy: -float(first) * EPISODE_H, top: LIST_TOP, bottom: LIST_TOP + float(visible) * EPISODE_H }
+    for k in (if first > 0 { first - 1 } else { 0 })..std.num.min(first + visible + 2, n) {
+        let e = p.videos[episodes[k]]
+        let y = LIST_TOP + float(k) * EPISODE_H
+        if t.pane is .List && t.episode == k { focus(mut list, 464.0, y + 2.0, 464.0, 52.0, 10.0, a) }
+        let watched = t.mine is .Some(m) && m.watched.contains(e.id.clone())
+        let name = if e.name.is_empty() { "Episode ${e.number}" } else { e.name.clone() }
+        let number = if e.number < 10 { "0${e.number}" } else { "${e.number}" }
+        let resumes = t.mine is .Some(m) && m.video == e.id && m.time_offset > 1 && m.duration > 0 && m.time_offset < m.duration
+        text(mut list, 476.0, mid(y + 2.0, 52.0, 14.0), 14.0, SEMIBOLD, if resumes { a.bright } else { DIM }, number)
+        if e.thumbnail.is_empty() {
+            box(mut list, 504.0, y + 5.0, 82.0, 46.0, 5.0, PLATE)
+        } else {
+            list.items.push(Item.Picture { x: 504.0, y: y + 5.0, w: 82.0, h: 46.0, radius: 5.0, url: "${e.thumbnail}#thumb" })
+        }
+        if resumes && t.mine is .Some(m) {
+            box(mut list, 508.0, y + 45.0, 74.0, 3.0, 1.5, 0x000000A8)
+            gradient(mut list, 508.0, y + 45.0, 74.0 * float(m.time_offset) / float(m.duration), 3.0, 1.5, a.accent, a.bright)
+        }
+        text(mut list, 598.0, y + 8.5, 15.0, SEMIBOLD, WHITE, one(name, 882.0 - 598.0, 15.0, SEMIBOLD, measure))
+        text(mut list, 598.0, y + 29.5, 12.0, REGULAR, DIM, date(e.released))
+        if watched { eye(mut list, 898.0, y + 22.0, a.bright) }
+    }
+    scene.groups.push(move list)
+}
+
+fn source_panel(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
+    let head = Group { id: PANEL }
+    let tag = t.episode_tag(t.sources_for)
+    let heading = if tag.is_empty() { "Sources" } else { "‹  $tag  ·  Sources" }
+    text(mut head, PANEL_X + 24.0, 34.0, 17.0, SEMIBOLD, WHITE, heading)
+    let found = t.sources()
+    let waiting = t.pending()
+    let count = if waiting > 0 { "Asking the addons…" } else { "${found.len()} sources" }
+    text(mut head, 912.0 - measure(count, 12.0, REGULAR), 38.0, 12.0, REGULAR, FAINT, count)
+    if waiting == 0 && found.len() == 0 {
+        let torrents: u64 = 0
+        for b in t.batches { torrents += b.torrents }
+        let why = if torrents > 0 { "Only torrents (${torrents}); a debrid addon makes those playable." } else { "No addon offers a source." }
+        text(mut head, PANEL_X + 24.0, 110.0, 14.0, REGULAR, WHITE, why)
+    }
+    scene.groups.push(move head)
+
+    let visible = ((LIST_BOTTOM - LIST_TOP) / SOURCE_H).to_u64()
+    let first = first_row(t.source, found.len(), visible)
+    let list = Group { id: SOURCES, dy: -float(first) * SOURCE_H, top: LIST_TOP, bottom: LIST_BOTTOM }
+    for k in (if first > 0 { first - 1 } else { 0 })..std.num.min(first + visible + 2, found.len()) {
+        let s = t.batches[found[k].batch].list[found[k].index]
+        let y = LIST_TOP + float(k) * SOURCE_H
+        let active = t.pane is .List && t.source == k
+        if active { focus(mut list, 464.0, y + 2.0, 464.0, 72.0, 10.0, a) }
+        if k > 0 { box(mut list, 546.0, y, 366.0, 1.0, 0.0, 0xFFFFFF12) }
+        if release_row(mut list, s, y, active, t.batches.len() > 1, measure) { continue }
+        // The addon's name line(s), then its details, wrapped into what is left of the row.
+        let names = lines_of(s.name, PANEL_W - 48.0, 2, 13.5, measure)
+        let ly = y + 9.0
+        for line in names {
+            line_of_text(mut list, PANEL_X + 22.0, ly, 13.5, SEMIBOLD, WHITE, line, measure)
+            ly += 19.0
+        }
+        let room = 3 - std.num.min(names.len(), 2)
+        let detail = s.detail.replace("\n", " ")
+        for line in wrap(detail, PANEL_W - 48.0, room, { word => measure(word, 11.5, REGULAR) }) {
+            line_of_text(mut list, PANEL_X + 22.0, ly, 11.5, REGULAR, DIM, line, measure)
+            ly += 16.0
+        }
+    }
+    scene.groups.push(move list)
+}
+
+/// Structured addon convention: resolution ⚡ 👤count | type, then size | codec | audio | group | flags.
+/// Other providers keep their own lines rather than guessing the meaning of arbitrary emoji.
+fn release_row(mut g: Group, s: Source, y: f32, active: bool, multiple: bool, measure: |str, f32, u32| -> f32) -> bool {
+    let parts = s.name.split(" | ")
+    let fields = s.detail.replace("\n", " | ").split(" | ")
+    if parts.len() != 2 || fields.is_empty() { return false }
+    let tokens = parts[0].split(" ")
+    if tokens.len() == 0 { return false }
+    let quality = if tokens[0] == "2160p" { "4K" } else { tokens[0].clone() }
+    if quality != "4K" && quality != "1080p" && quality != "720p" && quality != "576p" && quality != "480p" && quality != "360p" && quality != "240p" { return false }
+    let size = fields[0]
+    if !size.ends_with("B") { return false }
+    let seed = ""
+    let cached = false
+    for i in 1..tokens.len() {
+        let token = tokens[i]
+        if token.is_empty() { continue }
+        if token == "⚡" || token == "⚡️" { cached = true; continue }
+        if token.starts_with("👤") && token.len() > 4 {
+            let n = std.num.parse_u64(token[4..token.len()]) catch { std.Malformed => return false, std.Overflow => return false }
+            seed = if n == 1 { "1 seeder" } else { "$n seeders" }
+        } else { return false }
+    }
+    let group: Vec<str> = []
+    let tech: Vec<str> = []
+    let flags: Vec<str> = []
+    let source = parts[1]
+    let codec = ""
+    let range: Vec<str> = []
+    let audio: Vec<str> = []
+    for i in 1..fields.len() {
+        let f = fields[i]
+        if has_flags(f) {
+            // Some providers concatenate two identical audio/subtitle runs without a separator.
+            let half = f.len() / 2
+            if f.len() % 16 == 0 && f.is_char_boundary(half) && f[0..half] == f[half..f.len()] {
+                flags.push(f[0..half].clone())
+                flags.push(f[half..f.len()].clone())
+            } else { flags.push(f.clone()) }
+        }
+        else if f == "HEVC" || f == "AVC" || f == "AV1" || f == "x264" || f == "x265" || f.starts_with("H.26") { codec = f.clone() }
+        else if f.contains("HDR") || f == "DV" || f.contains("Vision") { range.push(f.clone()) }
+        else if f.starts_with("AAC") || f.starts_with("DD") || f.starts_with("DTS") || f.starts_with("TrueHD") || f.contains("Atmos") || f.starts_with("AC3") || f.starts_with("FLAC") || f.ends_with("kbps") { audio.push(f.clone()) }
+        else if !f.is_empty() { group.push(f.clone()) }
+    }
+    if group.len() == 0 { group.push(source.clone()) } else { tech.push(source.clone()) }
+    if multiple && !s.provider.is_empty() { group.push(s.provider.clone()) }
+    if !codec.is_empty() { tech.push(move codec) }
+    for f in range { tech.push(f.clone()) }
+    for f in audio { tech.push(f.clone()) }
+    let sx = 912.0 - measure(size, 16.0, SEMIBOLD)
+    let px = 912.0 - measure(seed, 12.0, REGULAR)
+    if sx < 640.0 || px < 640.0 || measure(quality, 14.5, BOLD) > 52.0 { return false }
+    if quality == "4K" { box(mut g, 476.0, y + 12.0, 54.0, 24.0, 6.0, WHITE) }
+    else if quality == "1080p" { box(mut g, 476.0, y + 12.0, 54.0, 24.0, 6.0, 0xFFFFFF29) }
+    else { stroke(mut g, 476.0, y + 12.0, 54.0, 24.0, 6.0, 1.0, 0xFFFFFF38) }
+    center(mut g, 503.0, y + 14.0, 14.5, BOLD, if quality == "4K" { BG } else if quality == "1080p" { WHITE } else { DIM }, quality, measure)
+    if cached { center(mut g, 503.0, y + 43.0, 12.0, SEMIBOLD, 0x63D492FF, "Cached", measure) }
+    text(mut g, 546.0, y + 8.0, 16.0, BOLD, WHITE, one(std.text.join(group, " · "), sx - 558.0, 16.0, BOLD, measure))
+    text(mut g, sx, y + 8.0, 16.0, SEMIBOLD, WHITE, size)
+    if !seed.is_empty() { text(mut g, px, y + 30.0, 12.0, REGULAR, DIM, seed) }
+    if tech.len() > 0 { text(mut g, 546.0, y + 30.0, 13.0, 1, if active { WHITE } else { HEADING }, one(std.text.join(tech, " · "), px - 558.0, 13.0, 1, measure)) }
+    let x: f32 = 546.0
+    let shown: u64 = 0
+    let hidden: u64 = 0
+    for run in flags {
+        let line = ""
+        let bytes: [u8] = run
+        let i: u64 = 0
+        while i + 8 <= bytes.len() {
+            if !regional(bytes, i) || !regional(bytes, i + 4) { i += 1; continue }
+            if shown >= 15 || x > 865.0 || (line.is_empty() && x > 853.0) { hidden += 1 }
+            else {
+                if line.is_empty() && shown > 0 {
+                    box(mut g, x + 5.0, y + 51.0, 1.0, 15.0, 0.0, 0xFFFFFF44)
+                    x += 12.0
+                }
+                line.push(run[i..i + 8])
+                shown += 1
+                x += 22.0
+            }
+            i += 8
+        }
+        if !line.is_empty() {
+            let w = float(line.len() / 8) * 22.0
+            g.items.push(Item.Picture { x: x - w, y: y + 49.0, w, h: 20.0, radius: 0.0, url: "txt:${w.to_u32()}:20:16:$WHITE:$line" })
+        }
+    }
+    if hidden > 0 { text(mut g, x, y + 50.0, 12.0, SEMIBOLD, DIM, "+$hidden") }
+    true
+}
+
+/// `measure(text, size, face)` answers a text's width in dp.
+pub fn App.scene(s: App, measure: |str, f32, u32| -> f32) -> Scene {
+    let scene = Scene {}
+    if s.signed_out {
+        note(mut scene, "Run `bloodstremio tv-link` on your computer")
+        return scene
+    }
+    let a = palette(s.accent)
+    match s.screen {
+        .Home => home(s, mut scene, a, measure)
+        .Library => library(s, mut scene, a, measure)
+        .Title => title_screen(s.title, mut scene, a, measure)
+        .Settings => settings_screen(s, mut scene, a, measure)
+    }
+    if s.quick is .Some(at) { scene.groups.push(quick_menu(s, at, a, measure)) }
+    scene
+}

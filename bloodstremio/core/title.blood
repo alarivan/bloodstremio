@@ -1,0 +1,329 @@
+/// The title screen: a film's sources, or a series' seasons, episodes and their sources, with the
+/// remote's moves between them. Playing is an `Effect`.
+namespace bloodstremio.core
+
+@derive(Copy, Eq) pub enum Pane { Buttons, Season, List }
+
+@derive(Copy, Eq) pub enum Button { Play, Library }
+
+/// Where a source sits in the answers received.
+pub struct SourceAt {
+    pub batch: u64
+    pub index: u64
+}
+
+pub struct TitleView {
+    pub card: Card
+    pub page: Option<Title> = .None
+    pub mine: Option<Mine> = .None
+    pub pane: Pane = .List
+    pub season: u64 = 1
+    /// Index among the season's episodes.
+    pub episode: u64 = 0
+    pub button: u64 = 0
+    /// The video whose sources show; empty while episodes show.
+    pub sources_for: str = ""
+    /// Answers for `sources_for`, in the account's addon order.
+    pub batches: Vec<SourceBatch> = []
+    pub source: u64 = 0
+    /// Whether the remote has moved: until then answers may place the focus.
+    pub moved: bool = false
+    /// Play the remembered source as soon as it is offered (a Continue Watching press).
+    pub autoplay: bool = false
+    /// A video an agent asked for, until the episode list is known.
+    pub wanted: str = ""
+    /// The episode to put the focus on, without asking for its sources (an upcoming card).
+    pub focus: str = ""
+}
+
+pub fn TitleView.is_series(t: TitleView) -> bool { t.card.kind != "movie" }
+
+/// Season numbers in the order shown.
+pub fn TitleView.seasons(t: TitleView) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if t.page is .Some(p) {
+        for e in p.videos { if out.len() == 0 || out[out.len() - 1] != e.season { out.push(e.season) } }
+    }
+    out
+}
+
+/// Indices into the page's videos of the shown season's episodes.
+pub fn TitleView.episodes(t: TitleView) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if t.page is .Some(p) {
+        for i in 0..p.videos.len() { if p.videos[i].season == t.season { out.push(i) } }
+    }
+    out
+}
+
+pub fn TitleView.sources(t: TitleView) -> Vec<SourceAt> {
+    let out: Vec<SourceAt> = []
+    for b in 0..t.batches.len() {
+        for i in 0..t.batches[b].list.len() { out.push(SourceAt { batch: b, index: i }) }
+    }
+    out
+}
+
+/// Addons that have not answered yet.
+pub fn TitleView.pending(t: TitleView) -> u64 {
+    if t.batches.len() == 0 { return 1 }
+    t.batches[0].total - std.num.min(t.batches.len(), t.batches[0].total)
+}
+
+/// The video a "play" press means: the one part-way through, else the first not watched.
+pub fn TitleView.resume_video(t: TitleView) -> str {
+    if !t.is_series() { return t.card.id.clone() }
+    let .Some(p) = t.page else { return "" }
+    if t.mine is .Some(m) {
+        if m.time_offset > 0 { for e in p.videos { if e.id == m.video { return e.id.clone() } } }
+        for e in p.videos { if e.season > 0 && !m.watched.contains(e.id.clone()) { return e.id.clone() } }
+    }
+    if p.videos.len() > 0 { p.videos[0].id.clone() } else { "" }
+}
+
+pub fn TitleView.buttons(t: TitleView) -> Vec<Button> {
+    let out: Vec<Button> = []
+    if !t.resume_video().is_empty() { out.push(.Play) }
+    if t.mine is .Some { out.push(.Library) }
+    out
+}
+
+/// `S1E2`, or empty for a film.
+pub fn TitleView.episode_tag(t: TitleView, video: str) -> str {
+    if t.page is .Some(p) {
+        for e in p.videos { if e.id == video { return "S${e.season}E${e.number}" } }
+    }
+    ""
+}
+
+fn place_on(mut t: TitleView, video: str) {
+    if t.page is .Some(p) {
+        for i in 0..p.videos.len() {
+            if p.videos[i].id != video { continue }
+            t.season = p.videos[i].season
+            let at: u64 = 0
+            for k in 0..i { if p.videos[k].season == t.season { at += 1 } }
+            t.episode = at
+        }
+    }
+}
+
+/// Shows the sources of `video`, asking for them.
+fn open_sources(mut t: TitleView, video: str, mut effects: Vec<Effect>) {
+    if video.is_empty() || t.sources_for == video { return }
+    t.sources_for = video.clone()
+    t.batches = []
+    t.source = 0
+    t.pane = .List
+    effects.push(Effect { op: "sources", kind: t.card.kind.clone(), id: t.card.id.clone(), video: video.clone() })
+}
+
+fn close_sources(mut t: TitleView) {
+    t.sources_for = ""
+    t.batches = []
+    t.source = 0
+    t.autoplay = false
+}
+
+/// Where the account left off in `video`, unless that is its end.
+fn resume_at(t: TitleView, video: str) -> u64 {
+    if t.mine is .Some(m) && m.video == video && m.time_offset > 1 && (m.duration == 0 || m.time_offset < m.duration / 20 * 19) {
+        return m.time_offset
+    }
+    0
+}
+
+fn play(t: TitleView, at: SourceAt, mut effects: Vec<Effect>) {
+    let source = t.batches[at.batch].list[at.index]
+    let tag = t.episode_tag(t.sources_for)
+    let name = if t.page is .Some(p) { p.card.name.clone() } else { t.card.name.clone() }
+    effects.push(Effect {
+        op: "play"
+        kind: t.card.kind.clone()
+        id: t.card.id.clone()
+        video: t.sources_for.clone()
+        url: source.url.clone()
+        label: if tag.is_empty() { move name } else { "$name $tag" }
+        position: resume_at(t, t.sources_for)
+        addon: source.addon.clone()
+        binge: source.binge.clone()
+        poster: t.card.poster.clone()
+    })
+}
+
+/// The position among `sources` of the one this TV played last for this title.
+fn remembered(t: TitleView) -> Option<u64> {
+    let .Some(m) = t.mine else { return .None }
+    if m.binge.is_empty() { return .None }
+    let list = t.sources()
+    for i in 0..list.len() {
+        let s = t.batches[list[i].batch].list[list[i].index]
+        if s.addon == m.addon && s.binge == m.binge { return .Some(i) }
+    }
+    .None
+}
+
+/// After any answer: place the focus until the remote moves, and play the remembered source for a
+/// Continue Watching press.
+fn settle(mut t: TitleView, mut effects: Vec<Effect>) {
+    if t.moved { return }
+    if t.is_series() {
+        let video = if !t.wanted.is_empty() { t.wanted.clone() } else if !t.focus.is_empty() { t.focus.clone() } else { t.resume_video() }
+        place_on(mut t, video)
+        if !t.wanted.is_empty() && t.page is .Some { t.wanted = ""; open_sources(mut t, video, mut effects) }
+        if t.autoplay && t.mine is .Some(m) && m.time_offset > 0 && m.video == video { open_sources(mut t, video, mut effects) }
+    }
+    if remembered(t) is .Some(i) {
+        t.source = i
+        if t.autoplay && t.mine is .Some(m) && m.video == t.sources_for && m.time_offset > 0 {
+            t.autoplay = false
+            play(t, t.sources()[i], mut effects)
+        }
+    }
+    if t.autoplay && !t.sources_for.is_empty() && t.pending() == 0 && t.mine is .Some { t.autoplay = false }
+}
+
+/// Keys on the title screen; `false` asks to leave it.
+pub fn TitleView.press(mut t: TitleView, key: Key, mut effects: Vec<Effect>) -> bool {
+    t.moved = true
+    t.autoplay = false
+    if key is .Back {
+        // Back from an episode's sources returns to the episodes.
+        if !t.sources_for.is_empty() && t.is_series() { close_sources(mut t); return true }
+        return false
+    }
+    let listed = if t.sources_for.is_empty() { t.episodes().len() } else { t.sources().len() }
+    match t.pane {
+        .Buttons => {
+            let buttons = t.buttons()
+            match key {
+                .Up => if t.button > 0 { t.button -= 1 }
+                .Down => if t.button + 1 < buttons.len() { t.button += 1 }
+                .Right => t.pane = .List
+                .Ok => if t.button < buttons.len() { press_button(mut t, buttons[t.button], mut effects) }
+                _ => {}
+            }
+        }
+        .Season => {
+            let seasons = t.seasons()
+            let at: u64 = 0
+            for i in 0..seasons.len() { if seasons[i] == t.season { at = i } }
+            let n = seasons.len()
+            match key {
+                .Left => if n > 1 { t.season = seasons[(at + n - 1) % n]; t.episode = 0 }
+                .Right => if n > 1 { t.season = seasons[(at + 1) % n]; t.episode = 0 }
+                .Down => t.pane = .List
+                _ => {}
+            }
+        }
+        .List => {
+            let at = if t.sources_for.is_empty() { t.episode } else { t.source }
+            match key {
+                .Up => if at > 0 { select(mut t, at - 1) } else if t.sources_for.is_empty() && t.is_series() { t.pane = .Season }
+                .Down => if at + 1 < listed { select(mut t, at + 1) }
+                .Left => if !t.sources_for.is_empty() && t.is_series() { close_sources(mut t) } else { t.pane = .Buttons }
+                .Ok => if t.sources_for.is_empty() {
+                    let episodes = t.episodes()
+                    if at < episodes.len() && t.page is .Some(p) { open_sources(mut t, p.videos[episodes[at]].id.clone(), mut effects) }
+                } else if at < listed {
+                    play(t, t.sources()[at], mut effects)
+                }
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
+fn select(mut t: TitleView, at: u64) {
+    if t.sources_for.is_empty() { t.episode = at } else { t.source = at }
+}
+
+fn press_button(mut t: TitleView, button: Button, mut effects: Vec<Effect>) {
+    match button {
+        .Play => {
+            let video = t.resume_video()
+            if t.sources_for == video {
+                let list = t.sources()
+                if list.len() > 0 { play(t, list[remembered(t) ?? 0], mut effects) }
+            } else {
+                place_on(mut t, video)
+                t.moved = false
+                t.autoplay = true
+                open_sources(mut t, video, mut effects)
+                settle(mut t, mut effects)
+            }
+        }
+        .Library => if std.mem.take(mut t.mine) is .Some(m) {
+            let add = !m.in_library
+            let name = if t.page is .Some(p) { p.card.name.clone() } else { t.card.name.clone() }
+            let poster = t.card.poster.clone()
+            effects.push(Effect { op: "write", kind: t.card.kind.clone(), id: t.card.id.clone(), video: if add { "add" } else { "remove" }, label: move name, poster })
+            m.in_library = add
+            t.mine = .Some(move m)
+        }
+    }
+}
+
+/// Starts the screen for `card`; `resume` is a Continue Watching press.
+pub fn open_title(card: Card, resume: bool, video: str, mut effects: Vec<Effect>) -> TitleView {
+    let t = TitleView { card: copy_card(card), autoplay: resume, wanted: video.clone() }
+    effects.push(Effect { op: "title", kind: t.card.kind.clone(), id: t.card.id.clone() })
+    if !t.is_series() { open_sources(mut t, card.id, mut effects) }
+    t
+}
+
+/// Takes the answers for the open title from an update.
+pub fn TitleView.update(mut t: TitleView, u: Update, mut effects: Vec<Effect>) {
+    if u.title is .Some(page) && page.card.id == t.card.id {
+        if t.card.kind.is_empty() { t.card.kind = page.card.kind.clone() }
+        if t.card.name.is_empty() { t.card.name = page.card.name.clone() }
+        if t.card.poster.is_empty() { t.card.poster = page.card.poster.clone() }
+        t.page = .Some(copy_title(page))
+        // Opened by an agent without a type: a film's sources are asked now.
+        if !t.is_series() { open_sources(mut t, t.card.id.clone(), mut effects) }
+    }
+    if u.mine is .Some(m) && m.id == t.card.id { t.mine = .Some(copy_mine(m)) }
+    if u.sources is .Some(b) && b.video == t.sources_for { add_batch(mut t, b) }
+    settle(mut t, mut effects)
+}
+
+fn add_batch(mut t: TitleView, b: SourceBatch) {
+    let out: Vec<SourceBatch> = []
+    let added = false
+    for old in t.batches {
+        if old.rank == b.rank { continue }
+        if !added && old.rank > b.rank {
+            out.push(copy_batch(b))
+            added = true
+        }
+        out.push(copy_batch(old))
+    }
+    if !added { out.push(copy_batch(b)) }
+    t.batches = move out
+}
+
+fn copy_batch(b: SourceBatch) -> SourceBatch {
+    let list: Vec<Source> = []
+    for s in b.list {
+        list.push(Source { addon: s.addon.clone(), provider: s.provider.clone(), name: s.name.clone(), detail: s.detail.clone(), url: s.url.clone(), binge: s.binge.clone() })
+    }
+    SourceBatch { video: b.video.clone(), rank: b.rank, total: b.total, list: move list, torrents: b.torrents }
+}
+
+fn copy_title(p: Title) -> Title {
+    let videos: Vec<Episode> = []
+    for e in p.videos {
+        videos.push(Episode { id: e.id.clone(), season: e.season, number: e.number, name: e.name.clone(), released: e.released.clone(), thumbnail: e.thumbnail.clone() })
+    }
+    Title { card: copy_card(p.card), videos: move videos }
+}
+
+fn copy_mine(m: Mine) -> Mine {
+    let watched: Vec<str> = []
+    for v in m.watched { watched.push(v.clone()) }
+    Mine {
+        id: m.id.clone(), in_library: m.in_library, video: m.video.clone(), time_offset: m.time_offset
+        duration: m.duration, watched: move watched, addon: m.addon.clone(), binge: m.binge.clone()
+    }
+}

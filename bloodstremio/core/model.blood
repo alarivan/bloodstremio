@@ -1,0 +1,159 @@
+/// What the screens show, as the app holds it and as the loader caches it. Only `Effect` and
+/// `Source` carry addon URLs (debrid keys): they stay in memory.
+namespace bloodstremio.core
+
+/// One title. A meta reply fills the same shape, keyed by the id it was asked for.
+@derive(std.Json)
+pub struct Card {
+    pub id: str
+    pub kind: str = ""
+    pub name: str = ""
+    pub poster: str = ""
+    pub background: str = ""
+    pub description: str = ""
+    pub runtime: str = ""
+    pub year: str = ""
+    pub rating: str = ""
+    pub genres: Vec<str> = []
+    /// Thousandths watched.
+    pub progress: u64 = 0
+    /// Episodes released since it was last watched.
+    pub badge: u64 = 0
+    /// An upcoming card's episode, and what it says about it ("Tue 29 Dec · S3E4").
+    pub episode: str = ""
+    pub label: str = ""
+    /// A film released in the last weeks, still in cinemas.
+    pub cinema: bool = false
+    /// Library order (`core/library.blood`).
+    pub last_watched: str = ""
+    pub times_watched: u64 = 0
+    pub created: str = ""
+}
+
+@derive(std.Json)
+pub struct Row {
+    pub key: str
+    pub title: str
+    pub cards: Vec<Card> = []
+}
+
+/// What the loader pushes into the screen. `plan`, when not empty, is every row the account has now,
+/// in order: rows outside it are dropped. A row with no cards is removed.
+@derive(std.Json)
+pub struct Update {
+    pub plan: Vec<str> = []
+    pub rows: Vec<Row> = []
+    pub metas: Vec<Card> = []
+    /// The whole library, newest watched first.
+    pub library: Option<Vec<Card>> = .None
+    /// A title's record, for its screen.
+    pub title: Option<Title> = .None
+    /// The account's state of a title.
+    pub mine: Option<Mine> = .None
+    pub sources: Option<SourceBatch> = .None
+    /// An agent's intents: show a title (or one of its videos), or a screen ("home", "library", "settings").
+    pub open: Option<Open> = .None
+    pub screen: str = ""
+    /// With `screen` = "library": the sort (stremio-core's name) and type, when not empty.
+    pub sort: str = ""
+    pub kind: str = ""
+    pub settings: Option<Settings> = .None
+    pub release: Option<Release> = .None
+    /// The theme's accent, by preset name.
+    pub accent: str = ""
+    /// The app is on screen again (after the player, say).
+    pub resumed: bool = false
+    pub signed_out: bool = false
+}
+
+/// The installed version, a newer one if there is any, and what is being done about it.
+@derive(std.Json)
+pub struct Release {
+    pub installed: u64 = 0
+    pub available: u64 = 0
+    pub status: str = ""
+}
+
+@derive(std.Json)
+pub struct Episode {
+    pub id: str
+    pub season: u64 = 0
+    pub number: u64 = 0
+    pub name: str = ""
+    /// ISO 8601, or empty.
+    pub released: str = ""
+    pub thumbnail: str = ""
+}
+
+@derive(std.Json)
+pub struct Title {
+    pub card: Card
+    /// A series' episodes; empty for a movie.
+    pub videos: Vec<Episode> = []
+}
+
+/// What the account holds for one title.
+@derive(std.Json)
+pub struct Mine {
+    pub id: str
+    pub in_library: bool = false
+    /// The video it is part-way through, and where (milliseconds).
+    pub video: str = ""
+    pub time_offset: u64 = 0
+    pub duration: u64 = 0
+    pub watched: Vec<str> = []
+    /// The source last played on this TV.
+    pub addon: str = ""
+    pub binge: str = ""
+}
+
+@derive(std.Json)
+pub struct Source {
+    pub addon: str
+    pub provider: str = ""
+    pub name: str
+    pub detail: str
+    pub url: str
+    /// Same for the same release across episodes: `bingeGroup`, else the file name from its
+    /// resolution on.
+    pub binge: str = ""
+}
+
+/// One addon's answer for a video; `rank` of `total` in the account's order.
+@derive(std.Json)
+pub struct SourceBatch {
+    pub video: str
+    pub rank: u64
+    pub total: u64
+    pub list: Vec<Source> = []
+    /// Offers that need a torrent client, which this app has not.
+    pub torrents: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Open {
+    pub kind: str
+    pub id: str
+    pub video: str = ""
+}
+
+/// What the screens ask of the platform.
+@derive(std.Json)
+pub struct Effect {
+    /// `meta` (a card's details), `title`, `sources`, `play`, `accent` or `write` (an account change,
+    /// named in `video`: `add`, `remove`, `watched`, `unwatched`, `dismiss` or `dismiss_new`).
+    pub op: str
+    pub kind: str = ""
+    pub id: str = ""
+    pub video: str = ""
+    pub url: str = ""
+    /// `play`: what the player calls it.
+    pub label: str = ""
+    pub position: u64 = 0
+    pub addon: str = ""
+    pub binge: str = ""
+    pub poster: str = ""
+}
+
+pub const CONTINUE_KEY: str = "continue"
+pub const UPCOMING_KEY: str = "upcoming"

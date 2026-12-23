@@ -1,0 +1,61 @@
+package app.bloodstremio.tv;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/** What the settings screen keeps (`bloodstremio.core.Settings`), read by the screen and the player. */
+final class Options {
+    private static SharedPreferences saved(Context context) {
+        return context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+    }
+
+    static String get(Context context, String name) {
+        return saved(context).getString(name, name.equals("autoplay") ? "on" : name.equals("skip") ? "button"
+                : name.equals("audio") || name.equals("subtitles") ? "en" : "");
+    }
+
+    /**
+     * False when there is no such setting or value. `hidden` is every hidden Home row's key, a line
+     * each; `hide` and `show` change one.
+     */
+    static boolean set(Context context, String name, String value) {
+        String allowed;
+        switch (name) {
+            case "autoplay": allowed = "on|off"; break;
+            case "skip": allowed = "button|auto|off"; break;
+            case "audio": allowed = "original|[a-z]{2,3}"; break;
+            case "subtitles": allowed = "off|[a-z]{2,3}"; break;
+            case "hidden": case "hide": case "show": case "email": allowed = "(?s).*"; break;
+            default: return false;
+        }
+        if (!value.matches(allowed)) return false;
+        if (name.equals("hide") || name.equals("show")) {
+            List<String> hidden = hidden(context);
+            hidden.remove(value);
+            if (name.equals("hide")) hidden.add(value);
+            name = "hidden";
+            value = String.join("\n", hidden);
+        }
+        saved(context).edit().putString(name, value).apply();
+        return true;
+    }
+
+    private static List<String> hidden(Context context) {
+        String all = get(context, "hidden");
+        return new ArrayList<>(all.isEmpty() ? Arrays.asList() : Arrays.asList(all.split("\n")));
+    }
+
+    static JSONObject json(Context context) throws JSONException {
+        JSONObject out = new JSONObject().put("hidden", new JSONArray(hidden(context)));
+        for (String name : new String[] {"autoplay", "skip", "audio", "subtitles", "email"}) out.put(name, get(context, name));
+        return out;
+    }
+}

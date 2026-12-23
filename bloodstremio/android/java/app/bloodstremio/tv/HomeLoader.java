@@ -1,0 +1,373 @@
+package app.bloodstremio.tv;
+
+import android.content.Intent;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+/**
+ * Fetches what the screens show and does what they ask: what to request and what answers mean is
+ * Blood's business ({@code bloodstremio.core}). Home updates are cached as they arrive and replayed at the
+ * next start. A request that fails keeps what was there.
+ */
+final class HomeLoader {
+    private static final String TAG = "BloodstremioHome";
+    private static final long STALE_NS = 30_000_000_000L;
+
+    private final HomeActivity screen;
+    private final File cache;
+    private final ExecutorService net = Executors.newFixedThreadPool(4);
+    private final ExecutorService refresher = Executors.newSingleThreadExecutor();
+    // UI thread only.
+    private boolean refreshing, stale;
+    private long refreshedAt;
+    private int account;
+
+    HomeLoader(HomeActivity screen) {
+        this.screen = screen;
+        this.cache = new File(screen.getFilesDir(), "home");
+    }
+
+    /** The last home, before the network is asked; UI thread, so it is in the first frame. */
+    void showCached() {
+        if (Account.key(screen) == null) {
+            screen.deliver(bytes("{\"signed_out\":true}"));
+            return;
+        }
+        File[] files = cache.listFiles();
+        if (files == null) return;
+        // The plan first: rows take their places from it.
+        replay(new File(cache, "plan"));
+        for (File f : files) {
+            String n = f.getName();
+            if (!n.equals("plan") && !n.startsWith("title-") && !n.endsWith(".tmp")) replay(f);
+        }
+    }
+
+    private void replay(File f) {
+        try {
+            screen.deliver(Http.read(f));
+        } catch (IOException ignored) {
+            // Not cached yet.
+        }
+    }
+
+    /** Refetches the account's home when it is older than half a minute, or at once with `now`. */
+    void refresh(boolean now) {
+        String key = Account.key(screen);
+        if (key == null) return;
+        if (refreshing) {
+            stale |= now; // what was fetched may miss a change made meanwhile
+            return;
+        }
+        if (!now && refreshedAt != 0 && System.nanoTime() - refreshedAt < STALE_NS) return;
+        refreshing = true;
+        int of = account;
+        refresher.execute(() -> {
+            boolean ok = load(key, of);
+            screen.runOnUiThread(() -> {
+                refreshing = false;
+                if (ok) refreshedAt = System.nanoTime();
+                boolean again = stale || of != account;
+                stale = false;
+                if (again) refresh(true);
+            });
+        });
+    }
+
+    /** A new key: nothing of the old account stays on screen or on disk. */
+    void accountChanged() {
+        account++;
+        refreshedAt = 0;
+        File[] files = cache.listFiles();
+        if (files != null) for (File f : files) f.delete();
+        Stremio.forgetPlan(screen);
+        Options.set(screen, "email", "");
+        screen.showSettings();
+        screen.deliver(bytes("{\"signed_out\":true}"));
+        refresh(true);
+    }
+
+    void close() {
+        net.shutdownNow();
+        refresher.shutdownNow();
+    }
+
+    private boolean load(String key, int of) {
+        long start = System.nanoTime();
+        try {
+            Future<byte[]> addons = net.submit(() -> Http.post(Stremio.API + "addonCollectionGet", new JSONObject()
+                    .put("authKey", key).put("type", "AddonCollectionGet").put("update", true)));
+            Future<byte[]> library = net.submit(() -> Stremio.library(key));
+            byte[] addonsReply = addons.get(), libraryReply = library.get();
+            byte[] planned = Brain.digest(Brain.PLAN, addonsReply, libraryReply, null);
+            if (planned == null) {
+                Log.w(TAG, "account replies were not understood");
+                return false;
+            }
+            Log.i(TAG, "account_ms=" + ms(start));
+            backUp(libraryReply);
+            signedInAs(key);
+            Stremio.setPlan(screen, planned);
+            JSONObject p = new JSONObject(Stremio.text(planned));
+            keep("plan", bytes(new JSONObject().put("plan", p.getJSONArray("plan")).toString()), of);
+            forget(p.getJSONArray("plan"));
+
+            List<Future<?>> rows = new ArrayList<>();
+            JSONArray catalogs = p.getJSONArray("catalogs");
+            for (int i = 0; i < catalogs.length(); i++) {
+                JSONObject c = catalogs.getJSONObject(i);
+                String url = c.getString("url"), rowKey = c.getString("key"), title = c.getString("title");
+                rows.add(net.submit(() -> {
+                    try {
+                        byte[] row = Brain.digest(Brain.CATALOG, Http.get(url), Stremio.about("id", rowKey, "name", title),
+                                bytes(Stremio.now()));
+                        if (row != null) keep("row-" + Http.name(rowKey), row, of);
+                        else Log.w(TAG, "catalog " + title + ": not understood");
+                    } catch (IOException e) {
+                        Log.w(TAG, "catalog " + title + ": " + e.getClass().getSimpleName());
+                    }
+                }));
+            }
+            byte[] continued = Brain.digest(Brain.CONTINUE, libraryReply, joined(p.getJSONArray("last_videos")),
+                    bytes(Stremio.now()));
+            if (continued != null) keep("continue", continued, of);
+            byte[] shelf = Brain.digest(Brain.LIBRARY, libraryReply, null, null);
+            if (shelf != null) keep("library", shelf, of);
+            byte[] upcoming = Brain.digest(Brain.UPCOMING, libraryReply, joined(p.getJSONArray("calendar")),
+                    bytes(Stremio.now()));
+            if (upcoming != null) keep("upcoming", upcoming, of);
+            for (Future<?> f : rows) f.get();
+            Log.i(TAG, "fresh_ms=" + ms(start) + " catalogs=" + catalogs.length());
+            return true;
+        } catch (ExecutionException e) {
+            Log.w(TAG, "refresh failed: " + e.getCause().getClass().getSimpleName());
+        } catch (JSONException | IOException e) {
+            Log.w(TAG, "refresh failed: " + e.getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
+    }
+
+    /** Fetched once, for the settings screen. */
+    private void signedInAs(String key) {
+        if (!Options.get(screen, "email").isEmpty()) return;
+        try {
+            JSONObject about = new JSONObject().put("authKey", key).put("type", "GetUser");
+            String email = new JSONObject(Stremio.text(Http.post(Stremio.API + "getUser", about)))
+                    .getJSONObject("result").getString("email");
+            Options.set(screen, "email", email);
+            screen.runOnUiThread(screen::showSettings);
+        } catch (IOException | JSONException e) {
+            Log.w(TAG, "account name not fetched: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** One copy of the library as it was before this app first wrote to it. */
+    private void backUp(byte[] libraryReply) {
+        File f = new File(screen.getFilesDir(), "library-backup.json");
+        if (f.exists()) return;
+        try {
+            Http.write(f, libraryReply);
+        } catch (IOException e) {
+            Log.w(TAG, "library not backed up: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** The replies to `urls`, fetched together, as one JSON array; a failed one is left out. */
+    private byte[] joined(JSONArray urls) throws JSONException, IOException, InterruptedException {
+        List<Future<byte[]>> replies = new ArrayList<>();
+        for (int i = 0; i < urls.length(); i++) {
+            String url = urls.getString(i);
+            replies.add(net.submit(() -> Http.get(url)));
+        }
+        ByteArrayOutputStream all = new ByteArrayOutputStream();
+        all.write('[');
+        for (Future<byte[]> f : replies) {
+            try {
+                byte[] reply = f.get();
+                if (all.size() > 1) all.write(',');
+                all.write(reply);
+            } catch (ExecutionException e) {
+                Log.w(TAG, "episodes not fetched: " + e.getCause().getClass().getSimpleName());
+            }
+        }
+        all.write(']');
+        return all.toByteArray();
+    }
+
+    /** What a screen asked for (`bloodstremio.core.Effect`), from the UI thread. */
+    void effect(JSONObject e) {
+        String kind = e.optString("kind"), id = e.optString("id"), video = e.optString("video");
+        switch (e.optString("op")) {
+            case "accent": Theme.setAccent(screen, id); break;
+            case "check": screen.updater().check(); break;
+            case "update": screen.updater().install(); break;
+            case "set": Options.set(screen, id, e.optString("label")); break;
+            case "meta": meta(kind, id); break;
+            case "title": title(kind, id); break;
+            case "sources":
+                int of = account;
+                net.execute(() -> Stremio.sources(screen, kind, video, net, batch -> {
+                    if (of == account) screen.deliver(batch);
+                }));
+                break;
+            case "play": play(e); break;
+            case "write": change(kind, id, e.optString("label"), e.optString("poster"), video); break;
+            default: Log.w(TAG, "unknown effect");
+        }
+    }
+
+    /** Fetches what the hero shows of a title. */
+    private void meta(String kind, String id) {
+        int of = account;
+        net.execute(() -> {
+            byte[] card = Stremio.meta(screen, Brain.META_CARD, kind, id, "");
+            if (card != null) keep("meta-" + Http.name(id), card, of);
+        });
+    }
+
+    /** The title page (cached one first) and the account's state of it. */
+    private void title(String kind, String id) {
+        String key = Account.key(screen);
+        if (key == null) return;
+        int of = account;
+        net.execute(() -> {
+            File cached = new File(cache, "title-" + Http.name(id));
+            byte[] shown = null;
+            try {
+                shown = Http.read(cached);
+                screen.deliver(shown);
+            } catch (IOException ignored) {
+                // First time.
+            }
+            JSONObject item;
+            String video = "";
+            try {
+                item = new JSONObject(Stremio.text(Stremio.library(key, id)));
+                JSONArray result = item.getJSONArray("result");
+                if (result.length() > 0 && result.getJSONObject(0).optJSONObject("state") != null) {
+                    video = result.getJSONObject(0).getJSONObject("state").optString("video_id");
+                }
+            } catch (IOException | JSONException e) {
+                Log.w(TAG, "title state not fetched: " + e.getClass().getSimpleName());
+                item = null;
+            }
+            byte[] fresh = Stremio.meta(screen, Brain.TITLE, kind, id, video);
+            if (fresh != null) keep(cached.getName(), fresh, of);
+            byte[] page = fresh != null ? fresh : shown;
+            if (page != null && item != null) mine(item, page, id, of);
+        });
+    }
+
+    private void mine(JSONObject item, byte[] page, String id, int of) {
+        try {
+            String[] chosen = Account.choice(screen, id);
+            item.put("addon", chosen[0]).put("binge", chosen[1]);
+            byte[] mine = Brain.digest(Brain.MINE, page, bytes(item.toString()), null);
+            if (mine != null && of == account) screen.deliver(mine);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void play(JSONObject e) {
+        Intent intent = new Intent(screen, PlayerActivity.class)
+                .putExtra("url", e.optString("url"))
+                .putExtra("title", e.optString("label"))
+                .putExtra("id", e.optString("video"))
+                .putExtra("meta", e.optString("id"))
+                .putExtra("type", e.optString("kind"))
+                .putExtra("position", e.optLong("position"))
+                .putExtra("addon", e.optString("addon"))
+                .putExtra("binge", e.optString("binge"));
+        screen.startActivity(intent);
+    }
+
+    /**
+     * A change the viewer chose (`bloodstremio.core.Effect` `write`), made on the account's current item,
+     * then show what the account now holds.
+     */
+    private void change(String kind, String id, String name, String poster, String what) {
+        String key = Account.key(screen);
+        if (key == null) return;
+        refresher.execute(() -> {
+            try {
+                byte[] now = bytes(Stremio.now());
+                byte[] item = Brain.digest(Brain.FIRST_ITEM, Stremio.library(key, id), null, null);
+                boolean fresh = item == null;
+                if (fresh && (what.equals("add") || what.equals("watched"))) {
+                    // Saved for good, or the hidden entry that only carries the mark.
+                    item = Brain.digest(Brain.NEW_ITEM, null, Stremio.about("id", id, "kind", kind, "name", name,
+                            "poster", poster, "video", what.equals("add") ? "keep" : ""), now);
+                }
+                if (item == null) return;
+                byte[] changed;
+                switch (what) {
+                    case "add": changed = fresh ? item : Brain.digest(Brain.ADD, item, null, now); break;
+                    case "remove": changed = Brain.digest(Brain.REMOVE, item, null, now); break;
+                    case "watched":
+                    case "unwatched": changed = Brain.digest(Brain.MARK, item, bytes(what), now); break;
+                    case "dismiss": changed = Brain.digest(Brain.DISMISS, item, bytes(""), now); break;
+                    case "dismiss_new": changed = Brain.digest(Brain.DISMISS, item, bytes("seen"), now); break;
+                    default: return;
+                }
+                if (changed != null) Stremio.put(key, changed);
+            } catch (IOException e) {
+                Log.w(TAG, "library not changed: " + e.getClass().getSimpleName());
+            }
+            screen.runOnUiThread(() -> {
+                refresh(true);
+                title(kind, id);
+            });
+        });
+    }
+
+    /** Shows an update and caches it, unless the account changed meanwhile. */
+    private void keep(String name, byte[] update, int of) {
+        screen.runOnUiThread(() -> {
+            if (of != account) return;
+            screen.deliver(update);
+            refresher.execute(() -> write(name, update));
+        });
+    }
+
+    private void write(String name, byte[] data) {
+        try {
+            Http.write(new File(cache, name), data);
+        } catch (IOException e) {
+            Log.w(TAG, "home not cached: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Drops cached rows of catalogs the account no longer has. */
+    private void forget(JSONArray keys) throws JSONException {
+        Set<String> wanted = new HashSet<>();
+        for (int i = 0; i < keys.length(); i++) wanted.add("row-" + Http.name(keys.getString(i)));
+        File[] files = cache.listFiles();
+        if (files != null) for (File f : files) if (f.getName().startsWith("row-") && !wanted.contains(f.getName())) f.delete();
+    }
+
+    private static byte[] bytes(String s) {
+        return Stremio.bytes(s);
+    }
+
+    private static long ms(long since) {
+        return (System.nanoTime() - since) / 1_000_000;
+    }
+}

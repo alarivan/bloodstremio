@@ -1,0 +1,428 @@
+namespace bloodstremio.core
+
+const ADDONS: str = """
+{"result":{"addons":[
+ {"transportUrl":"https://meta.example/key/manifest.json","manifest":{"id":"meta","types":["movie","series"],
+  "idPrefixes":["tt","mal:"],"resources":["catalog",{"name":"meta","types":["series"],"idPrefixes":["mal:"]}],
+  "catalogs":[{"type":"movie","id":"top","name":"TMDB Popular","extra":[{"name":"skip"}]},
+   {"type":"movie","id":"year","name":"By Year","extra":[{"name":"genre","isRequired":true}]},
+   {"type":"series","id":"old","extraRequired":["search"]}]}},
+ {"transportUrl":"http://127.0.0.1:11470/local/manifest.json","manifest":{"id":"local","resources":["meta"],
+  "catalogs":[{"type":"movie","id":"files"}]}},
+ {"transportUrl":"https://v3-cinemeta.strem.io/manifest.json","manifest":{"id":"cinemeta","types":["movie","series"],
+  "idPrefixes":["tt"],"resources":["catalog","meta"],
+  "catalogs":[{"type":"series","id":"last-videos","extra":[{"name":"lastVideosIds","isRequired":true,"optionsLimit":2}]},
+   {"type":"series","id":"calendar-videos","extra":[{"name":"calendarVideosIds","isRequired":true,"optionsLimit":2}]}]}}
+]}}
+"""
+
+const LIBRARY: str = """
+{"result":[
+ {"_id":"tt1","type":"series","name":"Old but new episodes","poster":"p1","removed":false,"temp":false,
+  "_mtime":"2026-01-01T00:00:00.123456789Z","state":{"lastWatched":"2026-05-01T00:00:00Z","timeOffset":0,"duration":0}},
+ {"_id":"mal:7","type":"series","name":"Newest watched","poster":"p2","removed":true,"temp":true,
+  "_mtime":"2026-12-01T00:00:00Z","state":{"lastWatched":"2026-12-01T00:00:00Z","timeOffset":300,"duration":1200}},
+ {"_id":"tt3","type":"movie","name":"Part way","poster":"p3","removed":false,"temp":false,
+  "_mtime":"2026-03-01T00:00:00Z","state":{"timeOffset":900,"duration":1000}},
+ {"_id":"tt4","type":"movie","name":"Removed","poster":"p4","removed":true,"temp":false,
+  "_mtime":"2026-12-09T00:00:00Z","state":{"timeOffset":5,"duration":10}},
+ {"_id":"tt5","type":"series","name":"Caught up","poster":"p5","removed":false,"temp":false,
+  "_mtime":"2026-11-01T00:00:00Z","state":{"lastWatched":"2026-11-01T00:00:00Z","timeOffset":0,"duration":0}},
+ {"_id":"tt6","type":"series","name":"Muted","poster":"p6","removed":false,"temp":false,
+  "_mtime":"2026-02-01T00:00:00Z","state":{"lastWatched":"2026-02-01T00:00:00Z","timeOffset":0,"noNotif":true}}
+]}
+"""
+
+const LAST_VIDEOS: str = """
+[{"metasDetailed":[
+ {"id":"tt1","videos":[{"season":1,"released":"2026-04-01T00:00:00.000Z"},{"season":1,"released":"2026-06-01T00:00:00.000Z"},
+  {"season":0,"released":"2026-07-01T00:00:00.000Z"},{"season":2,"released":"2026-07-02T00:00:00.000Z"},
+  {"season":2,"released":"2027-06-01T00:00:00.000Z"}]},
+ {"id":"tt5","videos":[{"season":1,"released":"2026-10-01T00:00:00.000Z"}]}
+]}]
+"""
+
+fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+fn names(r: Row) -> str {
+    let out: Vec<str> = []
+    for c in r.cards { out.push(c.name.clone()) }
+    std.text.join(out, ",")
+}
+
+test "the board takes catalogs with no required extra, in addon order, and skips loopback addons" {
+    let p = plan(bytes(ADDONS), bytes(LIBRARY))?
+    assert std.text.join(p.plan, " ") == "continue upcoming meta:movie:top"
+    assert p.catalogs.len() == 1
+    assert p.catalogs[0].url == "https://meta.example/key/catalog/movie/top.json"
+    assert p.catalogs[0].title == "TMDB Popular - Movie"
+    // Series still in the library, not muted, that this addon's prefixes take: two per request.
+    assert p.last_videos.len() == 1
+    assert p.last_videos[0] == "https://v3-cinemeta.strem.io/catalog/series/last-videos/lastVideosIds=tt1,tt5.json"
+    // The calendar asks about the saved series changed last, muted ones too.
+    assert p.calendar.len() == 1
+    assert p.calendar[0] == "https://v3-cinemeta.strem.io/catalog/series/calendar-videos/calendarVideosIds=tt5,tt6.json"
+    assert p.meta.len() == 2
+}
+
+test "continue watching orders by newest new episode, else last change" {
+    let row = continue_row(bytes(LIBRARY), bytes(LAST_VIDEOS), "2026-12-22T00:00:00.000Z")?
+    // tt1's newest unseen episode (July) places it between December's and March's titles.
+    assert names(row) == "Newest watched,Old but new episodes,Part way"
+    assert row.cards[0].progress == 250 && row.cards[0].badge == 0
+    // Two new episodes: the earlier one was seen, the special and the unreleased one do not count.
+    assert row.cards[1].badge == 2
+}
+
+test "catalog metas fill the card, with genres and rating from links when that is all there is" {
+    let reply = r#"{"metas":[
+      {"id":"tt9","type":"movie","name":"A","poster":"x","year":2026,"imdbRating":"7.1","genres":["Action","Drama"],"description":"d"},
+      {"id":"tt8","type":"movie","name":"B","poster":"y","releaseInfo":"2020","links":[{"category":"Genres","name":"Comedy"},{"category":"imdb","name":"6.0"}]},
+      {"id":"tt7","type":"movie","name":"no poster"}
+    ]}"#
+    let row = catalog_row(bytes(reply), "k", "T", "2026-12-22T00:00:00.000Z")?
+    assert row.cards.len() == 2
+    assert row.cards[0].year == "2026" && row.cards[0].rating == "7.1" && row.cards[0].genres.len() == 2
+    assert row.cards[1].year == "2020" && row.cards[1].rating == "6.0" && row.cards[1].genres[0] == "Comedy"
+}
+
+test "a title is asked from the account's meta addons in installed order, then Cinemeta for IMDb ids" {
+    let p = plan(bytes(ADDONS), bytes(LIBRARY))?
+    let anime = meta_urls(p.meta, "series", "mal:7")
+    assert std.text.join(anime, " ") == "https://meta.example/key/meta/series/mal:7.json"
+    // The first addon serves series only; the movie id goes to Cinemeta under its own type first.
+    let imdb = meta_urls(p.meta, "movie", "tt3")
+    assert imdb[0] == "https://v3-cinemeta.strem.io/meta/movie/tt3.json"
+    assert meta_urls(p.meta, "series", "../x").len() == 0
+    let reply = r#"{"meta":{"id":"kitsu:1","name":"N","background":"b","runtime":"24 min"}}"#
+    let .Some(card) = meta_card(bytes(reply), "mal:7")? else { assert false; return }
+    assert card.id == "mal:7" && card.background == "b"
+}
+
+fn row_of(key: str, ids: [str]) -> Row {
+    let r = Row { key: key.clone(), title: key.clone() }
+    for id in ids { r.cards.push(Card { id: id.clone(), name: id.clone(), poster: "p", kind: "movie" }) }
+    r
+}
+
+fn keys(s: App) -> str {
+    let out: Vec<str> = []
+    for r in s.rows { out.push(r.key.clone()) }
+    std.text.join(out, " ")
+}
+
+test "rows arrive in any order but stand in plan order, and focus follows its row once moved" {
+    let s = App {}
+    s.update(Update { plan: ["a", "b", "c"], rows: [row_of("c", ["1", "2"])] })
+    assert keys(s) == "c" && s.row == 0
+    s.update(Update { rows: [row_of("a", ["3"])] })
+    // Not moved yet: focus stays at the top of the board.
+    assert keys(s) == "a c" && s.row == 0
+    assert s.press(.Down) && s.press(.Right)
+    assert s.row == 1 && s.col() == 1
+    s.update(Update { rows: [row_of("b", ["4"])] })
+    assert keys(s) == "a b c" && s.row == 2 && s.col() == 1
+    // An empty row leaves the board; a row outside a new plan too.
+    s.update(Update { rows: [row_of("b", [])] })
+    assert keys(s) == "a c" && s.row == 1
+    s.update(Update { plan: ["c"] })
+    assert keys(s) == "c" && s.row == 0
+}
+
+test "Back returns to the start of the board before it leaves the app" {
+    let s = App {}
+    s.update(Update { plan: ["a", "b"], rows: [row_of("a", ["1", "2"]), row_of("b", ["3", "4"])] })
+    assert !s.press(.Back)
+    assert s.press(.Down) && s.press(.Right) && s.press(.Ok)
+    assert s.screen is .Title
+    assert s.press(.Back) && s.screen is .Home && s.row == 1
+    assert s.press(.Back) && s.col() == 0 && s.row == 1
+    assert s.press(.Back) && s.row == 0
+    assert !s.press(.Back)
+}
+
+test "long descriptions wrap to the line limit and end in an ellipsis" {
+    let lines = wrap("aaaa bbbb cccc dddd eeee ffff", 10.0, 2) { w => w.len().to_f64().to_f32() }
+    assert lines.len() == 2
+    assert lines[0] == "aaaa bbbb"
+    assert lines[1].ends_with("…") && lines[1].starts_with("cccc")
+    assert wrap("short", 10.0, 2) { w => w.len().to_f64().to_f32() }.len() == 1
+}
+
+fn shown(s: App) -> Scene { s.scene({ text, size, face => text.len().to_f64().to_f32() + size * 0.0 + face.to_f64().to_f32() * 0.0 }) }
+
+fn texts(scene: Scene) -> str {
+    let out: Vec<str> = []
+    for g in scene.groups { for item in g.items { if item is .Text { text: t, .. } { out.push(t.clone()) } } }
+    std.text.join(out, "|")
+}
+
+test "the home scene scrolls the focused row to the first slot under a fixed ring" {
+    let s = App {}
+    let a = row_of("a", ["1", "2", "3"])
+    a.cards[1].background = "art"
+    a.cards[1].badge = 2
+    s.update(Update { plan: ["a", "b"], rows: [move a, row_of("b", ["4"])] })
+    assert s.press(.Right)
+    let scene = shown(s)
+    assert scene.backdrop == "art"
+    assert scene.groups.len() == 6
+    // Fixed text, then each row's title and cards, then the ring.
+    assert scene.groups[1].dy == scene.groups[2].dy && scene.groups[2].dx == -138.0
+    assert scene.groups[3].dy > scene.groups[2].dy && scene.groups[4].dx == 0.0
+    assert scene.groups[5].lane == 0
+    assert texts(scene).contains("+2")
+}
+
+test "the settings change values, hide Home rows and ask the TV to remember them" {
+    let s = App {}
+    s.update(Update { plan: ["a", "b"], rows: [row_of("a", ["1"]), row_of("b", ["2"])] })
+    let _ = s.take_effects()
+    // Up to the switch, round to the gear, into the settings.
+    assert s.press(.Up) && s.press(.Left) && s.press(.Ok) && s.screen is .Settings
+    // Opening them looks for a newer release.
+    assert ops(s.take_effects()) == "check:"
+    for _ in 0..4 { assert s.press(.Down) }
+    assert s.press(.Right) && texts(shown(s)).contains("‹  Violet  ›")
+    let accent = s.take_effects()
+    assert accent.len() == 1 && accent[0].op == "accent" && accent[0].id == "violet"
+    // The Home rows list hides and shows.
+    assert s.press(.Down) && s.press(.Down) && s.press(.Ok) && s.press(.Ok)
+    let hidden = s.take_effects()
+    assert hidden.len() == 1 && hidden[0].op == "set" && hidden[0].id == "hidden" && hidden[0].label == "a"
+    assert s.rows.len() == 1 && s.rows[0].key == "b"
+    // A refresh of a hidden row keeps it hidden.
+    s.update(Update { rows: [row_of("a", ["3"])] })
+    assert s.rows.len() == 1
+    assert s.press(.Ok) && s.rows.len() == 2 && s.rows[0].key == "a" && s.rows[0].cards[0].id == "3"
+    // With every row hidden the settings are still in reach.
+    assert s.press(.Ok) && s.press(.Down) && s.press(.Ok) && s.press(.Back) && s.press(.Back) && s.screen is .Home
+    assert s.rows.len() == 0 && s.press(.Up) && s.bar is .Some(.Home)
+    s.update(Update { settings: .Some(Settings {}) })
+    assert s.rows.len() == 2
+    // The last row installs the release the platform reports.
+    s.update(Update { screen: "settings", release: .Some(Release { installed: 3, available: 4 }) })
+    let _ = s.take_effects()
+    for _ in 0..9 { assert s.press(.Down) }
+    assert texts(shown(s)).contains("Install version 4")
+    assert s.press(.Ok) && ops(s.take_effects()) == "update:"
+}
+
+test "the library lists what is saved, newest watched first, and Back walks out of it" {
+    let cards = library_cards(bytes(LIBRARY))?
+
+    let s = App {}
+    s.update(Update { plan: ["a"], rows: [row_of("a", ["1"])], library: .Some(move cards) })
+    // Up from the first row reaches the switch; Right, OK opens the library.
+    assert s.press(.Up) && s.press(.Right) && s.press(.Ok)
+    assert s.screen is .Library && s.order.len() == 4
+    assert s.press(.Right) && s.press(.Right) && s.press(.Right)
+    assert s.pick == 3
+    // Past the end of a row is its start again, and back.
+    assert s.press(.Right) && s.pick == 0 && s.press(.Left) && s.pick == 3
+    // The type filter: Up from the first row of posters lands on "All", Right twice for series.
+    assert s.press(.Up) && s.chip == 0 && s.press(.Right) && s.press(.Right)
+    assert s.chips && s.filter == "series" && s.order.len() == 3 && s.pick == 0
+    // The sort list after the last type: Ok opens it, Ok picks "Name A-Z".
+    assert s.press(.Right) && s.press(.Ok) && s.press(.Down) && s.press(.Ok)
+    assert s.sort is .Name && s.menu is .None && s.chips
+    assert s.press(.Down) && s.press(.Right) && s.press(.Back) && s.pick == 0
+    assert s.press(.Back) && s.screen is .Home
+    assert !s.press(.Back)
+}
+
+const META: str = r#"
+{"meta":{"id":"tt1","type":"series","name":"Show","description":"About it","videos":[
+ {"id":"tt1:0:1","season":0,"episode":1,"name":"Special"},
+ {"id":"tt1:2:1","season":2,"episode":1,"name":"Later","released":"2026-03-12T00:00:00.000Z"},
+ {"id":"tt1:1:2","season":1,"episode":2,"title":"Two"},
+ {"id":"tt1:1:1","season":1,"episode":1,"name":"One"}]}}
+"#
+
+fn sources_of(video: str, rank: u64, binge: str) -> SourceBatch {
+    SourceBatch {
+        video: video.clone(), rank, total: 2
+        list: [Source { addon: "a$rank", name: "A\n4K", detail: "d", url: "https://x/$rank", binge: binge.clone() }]
+    }
+}
+
+fn ops(effects: Vec<Effect>) -> str {
+    let out: Vec<str> = []
+    for e in effects { out.push("${e.op}:${e.video}") }
+    std.text.join(out, " ")
+}
+
+test "a title page lists episodes in season order, specials last" {
+    let .Some(page) = title_page(bytes(META), "tt1")? else { assert false; return }
+    let out: Vec<str> = []
+    for e in page.videos { out.push("${e.id} ${e.name}") }
+    assert std.text.join(out, ",") == "tt1:1:1 One,tt1:1:2 Two,tt1:2:1 Later,tt1:0:1 Special"
+}
+
+test "the account's marks and position come from its library item" {
+    let .Some(page) = title_page(bytes(META), "tt1")? else { assert false; return }
+    let item = r#"{"result":[{"_id":"tt1","removed":false,"state":{"video_id":"tt1:1:2","timeOffset":5000,"duration":100000,"watched":null,"timesWatched":0}}]}"#
+    let m = mine(bytes(item), page, "a0", "tag")?
+    assert m.in_library && m.video == "tt1:1:2" && m.time_offset == 5000 && m.watched.len() == 0 && m.binge == "tag"
+    let none = mine(bytes(r#"{"result":[]}"#), page, "", "")?
+    assert !none.in_library && none.video == ""
+}
+
+test "a Continue Watching press plays the source played before, from where it stopped" {
+    let .Some(page) = title_page(bytes(META), "tt1")? else { assert false; return }
+    let card = Card { id: "tt1", kind: "series", name: "Show" }
+    let s = App {}
+    s.update(Update { plan: [CONTINUE_KEY.clone()], rows: [Row { key: CONTINUE_KEY.clone(), title: "c", cards: [move card] }] })
+    assert s.press(.Ok) && s.screen is .Title
+    assert ops(s.take_effects()) == "title:"
+    s.update(Update { title: .Some(move page) })
+    s.update(Update { mine: .Some(Mine { id: "tt1", in_library: true, video: "tt1:1:2", time_offset: 5000, duration: 100000, addon: "a1", binge: "tag" }) })
+    assert ops(s.take_effects()) == "sources:tt1:1:2"
+    s.update(Update { sources: .Some(sources_of("tt1:1:2", 1, "tag")) })
+    let played = s.take_effects()
+    assert ops(played.slice(0, played.len())) == "play:tt1:1:2"
+    assert played[0].url == "https://x/1" && played[0].position == 5000 && played[0].label == "Show S1E2" && played[0].id == "tt1"
+}
+
+test "release row preserves repeated flag groups and leaves unknown addon labels alone" {
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "movie", id: "tt1" }) })
+    let batch = SourceBatch { video: "tt1", rank: 0, total: 1, list: [
+        Source { addon: "a", name: "2160p ⚡ 👤1 | WEB-DL", detail: "4 GiB | HEVC | DV | AAC | Name | 🇬🇧🇮🇹🇬🇧🇮🇹", url: "u" },
+        Source { addon: "a", name: "Live ⚡", detail: "Original details", url: "v" }
+    ] }
+    s.update(Update { sources: .Some(move batch) })
+    let scene = shown(s)
+    let labels = texts(scene)
+    assert labels.contains("4K") && labels.contains("Cached") && labels.contains("1 seeder")
+    assert labels.contains("WEB-DL · HEVC · DV · AAC") && labels.contains("Live ⚡") && labels.contains("Original details")
+    let groups: u64 = 0
+    for g in scene.groups {
+        for item in g.items {
+            if item is .Picture { url: url, .. } && url.ends_with("🇬🇧🇮🇹") { groups += 1 }
+        }
+    }
+    assert groups == 2
+}
+
+test "the remote walks episodes, seasons and sources, and Back returns step by step" {
+    let .Some(page) = title_page(bytes(META), "tt1")? else { assert false; return }
+    let s = App {}
+    s.update(Update { plan: ["a"], rows: [row_of("a", ["1"])] })
+    s.update(Update { open: .Some(Open { kind: "series", id: "tt1" }) })
+    s.update(Update { title: .Some(move page), mine: .Some(Mine { id: "tt1", watched: ["tt1:1:1"] }) })
+    // Placed on the first episode not watched.
+    assert s.title.season == 1 && s.title.episode == 1
+    assert s.press(.Up) && s.press(.Up) && s.press(.Right)
+    assert s.press(.Down) && s.press(.Ok)
+    assert ops(s.take_effects()).ends_with("sources:tt1:2:1")
+    s.update(Update { sources: .Some(sources_of("tt1:2:1", 1, "x")) })
+    s.update(Update { sources: .Some(sources_of("tt1:2:1", 0, "y")) })
+    // Answers stand in the account's addon order.
+    assert s.press(.Down) && s.press(.Ok)
+    let played = s.take_effects()
+    assert played[0].url == "https://x/1" && played[0].position == 0
+    assert s.press(.Back) && s.screen is .Title
+    // The seasons go round: 1, 2, specials.
+    assert s.press(.Up) && s.press(.Up) && s.title.pane is .Season
+    assert s.press(.Right) && s.title.season == 0 && s.press(.Right) && s.title.season == 1
+    assert s.press(.Back) && s.screen is .Home
+}
+
+fn saved(id: str, kind: str, name: str, watched: u64, last: str, created: str) -> Card {
+    Card { id: id.clone(), kind: kind.clone(), name: name.clone(), times_watched: watched, last_watched: last.clone(), created: created.clone() }
+}
+
+fn ids(all: [Card], order: Vec<u64>) -> str {
+    let out: Vec<str> = []
+    for i in order { out.push(all[i].id.clone()) }
+    std.text.join(out, "")
+}
+
+test "upcoming shows each saved series' next episode from today on, soonest first" {
+    let replies = r#"[{"metasDetailed":[
+      {"id":"tt5","videos":[{"id":"tt5:1:1","season":1,"episode":1,"released":"2026-12-20T00:00:00.000Z"},
+        {"id":"tt5:1:3","season":1,"episode":3,"released":"2027-01-05T00:00:00.000Z"},
+        {"id":"tt5:1:2","season":1,"episode":2,"released":"2026-12-29T02:00:00.000Z"}]},
+      {"id":"tt1","videos":[{"id":"tt1:0:9","season":0,"episode":9,"released":"2026-12-23T00:00:00.000Z"},
+        {"id":"tt1:2:3","season":2,"episode":3,"released":"2026-12-22T01:00:00.000Z"}]},
+      {"id":"mal:7","videos":[{"id":"mal:7:1","season":1,"episode":1,"released":"2026-12-24T00:00:00.000Z"}]},
+      {"id":"tt6","videos":[{"id":"tt6:1:1","season":1,"episode":1,"released":"2026-01-01T00:00:00.000Z"}]}
+    ]}]"#
+    let row = upcoming_row(bytes(LIBRARY), bytes(replies), "2026-12-22T12:00:00.000Z")?
+    assert names(row) == "Old but new episodes,Caught up"
+    assert row.cards[0].episode == "tt1:2:3" && row.cards[0].label == "Tue 22 Dec · S2E3" && row.cards[0].poster == "p1"
+    assert row.cards[1].episode == "tt5:1:2" && row.cards[1].label == "Tue 29 Dec · S1E2"
+}
+
+test "holding OK opens the quick menu, which writes only what is chosen" {
+    let s = App {}
+    let continuing = row_of(CONTINUE_KEY, ["1", "2"])
+    s.update(Update { plan: [CONTINUE_KEY.clone()], rows: [move continuing], library: .Some([Card { id: "1", name: "1", kind: "movie" }]) })
+    let _ = s.take_effects()
+    assert s.wants_hold() && s.press(.Hold) && s.quick is .Some
+    assert s.take_effects().is_empty() && !s.wants_hold()
+    assert s.press(.Back) && s.quick is .None && s.take_effects().is_empty()
+    assert s.press(.Hold)
+    let labels: Vec<str> = []
+    for a in s.actions() { labels.push(a.label().clone()) }
+    assert std.text.join(labels, ",") == "Open,Mark as watched,Remove from library,Remove from Continue Watching"
+    assert s.press(.Down) && s.press(.Down) && s.press(.Down) && s.press(.Ok)
+    assert ops(s.take_effects()) == "write:dismiss"
+    assert s.quick is .None && s.rows[0].cards.len() == 1 && s.rows[0].cards[0].id == "2"
+    // Not saved: it can be added, and nothing is part-way once watched.
+    assert s.press(.Hold) && s.press(.Down) && s.press(.Ok)
+    assert ops(s.take_effects()) == "write:watched" && s.rows.len() == 0
+}
+
+test "left and right go round the rows, the switch" {
+    let s = App {}
+    s.update(Update { plan: ["a"], rows: [row_of("a", ["1", "2", "3"])] })
+    assert s.press(.Left) && s.col() == 2 && s.press(.Right) && s.col() == 0
+    // Home, Library, the settings gear, and round again.
+    assert s.press(.Up) && s.press(.Left) && s.gear && s.press(.Right) && !s.gear && s.bar is .Some(.Home)
+}
+
+test "the library sorts as stremio-core does" {
+    let all = [
+        saved("a", "movie", "banana", 0, "2026-03-01T00:00:00Z", "2026-01-01T00:00:00Z"),
+        saved("b", "series", "Apple", 2, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"),
+        saved("c", "movie", "cherry", 5, "", "2026-03-01T00:00:00Z"),
+        saved("d", "movie", "apple pie", 0, "2026-02-01T00:00:00Z", "2026-04-01T00:00:00Z"),
+    ]
+    assert ids(all, arrange(all, "", .LastWatched)) == "adbc"
+    assert ids(all, arrange(all, "", .Name)) == "bdac"
+    assert ids(all, arrange(all, "", .NameReverse)) == "cadb"
+    assert ids(all, arrange(all, "", .TimesWatched)) == "cbad"
+    assert ids(all, arrange(all, "", .Watched)) == "bcad"
+    assert ids(all, arrange(all, "", .NotWatched)) == "dacb"
+    assert ids(all, arrange(all, "movie", .Name)) == "dac"
+    assert std.text.join(types_of(all), ",") == "movie,series"
+}
+
+test "cards keep the poster the addon serves, and only recent films are in cinema" {
+    let reply = r#"{"metas":[
+      {"id":"tt1","type":"movie","name":"A","poster":"https://a.example/poster-cache/proxy/poster/movie/tt1?fallback=https%3A%2F%2Fimage.tmdb.org%2Ft%2Fp%2Fw600%2Fx.jpg&lang=en","released":"2026-12-01T00:00:00.000Z"},
+      {"id":"tt2","type":"movie","name":"B","poster":"https://a.example/poster-cache/y","_rawPosterUrl":"https://b.example/raw.jpg","released":"2026-09-01T00:00:00.000Z"},
+      {"id":"tt3","type":"series","name":"C","poster":"https://c.example/p.jpg","released":"2026-12-01T00:00:00.000Z"}
+    ]}"#
+    let row = catalog_row(bytes(reply), "k", "T", "2026-12-22T00:00:00.000Z")?
+    assert row.cards[0].poster.contains("/poster-cache/proxy/poster/movie/tt1?fallback=")
+    assert row.cards[1].poster == "https://a.example/poster-cache/y"
+    // Films released in the past 45 days only; a series never.
+    assert row.cards[0].cinema && !row.cards[1].cinema && !row.cards[2].cinema
+    assert !in_cinema("movie", "2026-12-30T00:00:00.000Z", "2026-12-22T00:00:00.000Z")
+    assert in_cinema("movie", "2026-11-07", "2026-12-22") && !in_cinema("movie", "2026-11-06", "2026-12-22")
+}
+
+fn tag_of(name: str) -> str fails { std.json.Bad } {
+    let reply = "{\"streams\":[{\"url\":\"https://x/1\",\"behaviorHints\":{\"filename\":\"$name\"}}]}"
+    sources(bytes(reply), "a", "A", "v", 0, 1)?.list[0].binge.clone()
+}
+
+test "the same release is found again in the next episode, whatever its checksum" {
+    assert tag_of("[SubsPlease] Show - 03 (1080p) [A30E21BA].mkv")? == tag_of("[SubsPlease] Show - 04 (1080p) [52040493].mkv")?
+    assert tag_of("[SubsPlease] Show - 03 (1080p).mkv")? != tag_of("[Other] Show - 03 (1080p).mkv")?
+    assert tag_of("Show.S01E03.1080p.WEB-DL-GRP.mkv")? == tag_of("Show.S01E04.1080p.WEB-DL-GRP.mkv")?
+    assert tag_of("Show.S01E03.mkv")? == ""
+}
