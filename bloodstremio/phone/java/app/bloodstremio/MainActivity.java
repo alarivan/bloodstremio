@@ -1,0 +1,404 @@
+package app.bloodstremio;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import com.google.mlkit.vision.barcode.common.Barcode;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The phone's screen: blocks the brain draws, stacked in a page, a sheet and the TV's controls above
+ * the tabs, and a text field (the phone's keyboard, so its voice typing too). What it shows and does
+ * is decided in Blood; the account, sources and player are the TV app's own classes.
+ */
+public final class MainActivity extends Activity implements Host, TvLink.Listener, Model.Listener {
+    private static final String TAG = "BloodstremioPhone";
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private long app;
+    private Session session;
+    private TvLink link;
+    private Model model;
+    private Pictures pictures;
+    private ScrollView scroll;
+    private LinearLayout page;
+    private PaneView sheet, dock, bar;
+    private LinearLayout inputRow;
+    private EditText field;
+    /** The page's blocks by id, so a row keeps where it was scrolled to. */
+    private final Map<String, View> blocks = new HashMap<>();
+    private String screen = "";
+    private boolean back;
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            event("tick");
+            main.postDelayed(this, 1000);
+        }
+    };
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        float dp = getResources().getDisplayMetrics().density;
+        app = Core.open();
+        link = new TvLink(this, this);
+        model = new Model(this, main::post);
+        pictures = new Pictures();
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF0E0E0E);
+        // Somewhere for focus to go when the keyboard is put away.
+        root.setFocusableInTouchMode(true);
+        root.setDefaultFocusHighlightEnabled(false);
+        scroll = new ScrollView(this);
+        scroll.setDefaultFocusHighlightEnabled(false);
+        page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(page);
+        // Blocks draw only what is in sight: draw again when that changes.
+        scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> redraw(page));
+        scroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> scroll.post(() -> redraw(page)));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        sheet = pane();
+        root.addView(sheet, new LinearLayout.LayoutParams(-1, -2));
+        dock = pane();
+        root.addView(dock, new LinearLayout.LayoutParams(-1, -2));
+        inputRow = inputRow(dp);
+        inputRow.setVisibility(View.GONE);
+        root.addView(inputRow, new LinearLayout.LayoutParams(-1, -2));
+        bar = pane();
+        root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        setContentView(root);
+
+        float width = getResources().getDisplayMetrics().widthPixels / dp;
+        try {
+            event(new JSONObject().put("t", "start").put("width", width).put("text", name())
+                    .put("saved", preferences().getString("tv", "")));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        session = new Session(this);
+        session.start();
+        model.check();
+        open(getIntent());
+    }
+
+    private PaneView pane() {
+        return new PaneView(this, pictures, (type, block, x, y) -> {
+            putKeyboardAway();
+            try {
+                event(new JSONObject().put("t", type).put("block", block).put("x", x).put("y", y));
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
+    private void putKeyboardAway() {
+        if (!field.hasFocus()) return;
+        ((View) inputRow.getParent()).requestFocus();
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(field.getWindowToken(), 0);
+    }
+
+    private static void redraw(ViewGroup views) {
+        for (int i = 0; i < views.getChildCount(); i++) {
+            View v = views.getChildAt(i);
+            v.invalidate();
+            if (v instanceof ViewGroup) redraw((ViewGroup) v);
+        }
+    }
+
+    /** The page's blocks, in order; views are reused by block id. */
+    private void show(JSONArray all, float screenWidth) throws JSONException {
+        Set<String> kept = new HashSet<>();
+        List<View> order = new ArrayList<>(all.length());
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject block = all.getJSONObject(i);
+            String id = block.getString("id");
+            boolean wide = block.optDouble("width", 0) > screenWidth;
+            View view = blocks.get(id);
+            if (view == null || wide != view instanceof HorizontalScrollView) {
+                PaneView pane = pane();
+                if (wide) {
+                    HorizontalScrollView row = new HorizontalScrollView(this);
+                    row.setHorizontalScrollBarEnabled(false);
+                    row.addView(pane);
+                    row.setOnScrollChangeListener((v, x, y, oldX, oldY) -> pane.invalidate());
+                    view = row;
+                } else view = pane;
+                blocks.put(id, view);
+            }
+            ((PaneView) (wide ? ((HorizontalScrollView) view).getChildAt(0) : view)).set(block);
+            kept.add(id);
+            order.add(view);
+        }
+        blocks.keySet().retainAll(kept);
+        boolean same = order.size() == page.getChildCount();
+        for (int i = 0; same && i < order.size(); i++) same = page.getChildAt(i) == order.get(i);
+        if (same) return;
+        page.removeAllViews();
+        for (View view : order) page.addView(view, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private LinearLayout inputRow(float dp) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int pad = Math.round(10 * dp);
+        row.setPadding(pad, pad, pad, pad);
+        field = new EditText(this);
+        field.setHintTextColor(0xFF94949E);
+        field.setTextColor(0xFFF5F5F7);
+        field.setTextSize(16);
+        field.setSingleLine();
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        field.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        field.setFilters(new InputFilter[] {new InputFilter.LengthFilter(200)});
+        GradientDrawable round = new GradientDrawable();
+        round.setColor(0xFF1C1C22);
+        round.setCornerRadius(24 * dp);
+        field.setBackground(round);
+        field.setPadding(Math.round(18 * dp), Math.round(12 * dp), Math.round(18 * dp), Math.round(12 * dp));
+        row.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView send = new TextView(this);
+        send.setText("➤");
+        send.setContentDescription("Send");
+        send.setTextSize(22);
+        send.setTextColor(0xFFDC1F3A);
+        send.setGravity(Gravity.CENTER);
+        row.addView(send, new LinearLayout.LayoutParams(Math.round(48 * dp), Math.round(48 * dp)));
+        Runnable submit = () -> {
+            String text = field.getText().toString().trim();
+            if (text.isEmpty()) return;
+            field.setText("");
+            putKeyboardAway();
+            event("submit", "text", text);
+        };
+        send.setOnClickListener(v -> submit.run());
+        field.setOnEditorActionListener((v, action, key) -> {
+            submit.run();
+            return true;
+        });
+        return row;
+    }
+
+    /** The phone's model name, in the characters the TV accepts. */
+    private static String name() {
+        String model = Build.MODEL.replaceAll("[^A-Za-z0-9 ._-]", " ").trim();
+        return model.isEmpty() ? "Phone" : model.substring(0, Math.min(40, model.length()));
+    }
+
+    private SharedPreferences preferences() {
+        return getSharedPreferences("remote", MODE_PRIVATE);
+    }
+
+    private void open(Intent intent) {
+        if (intent == null) return;
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            event("link", "url", intent.getData().toString());
+            intent.setData(null);
+        }
+        // The player found no source for the next episode: its title, to choose one.
+        String title = intent.getStringExtra("open");
+        if (title != null) {
+            intent.removeExtra("open");
+            try {
+                JSONObject open = new JSONObject().put("id", title).put("kind", String.valueOf(intent.getStringExtra("type")))
+                        .put("video", intent.hasExtra("video") ? intent.getStringExtra("video") : "");
+                event("update", "line", new JSONObject().put("open", open).toString());
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        open(intent);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        session.resume();
+        // "Watch on TV" was tapped in the player.
+        JSONObject handoff = PlayerActivity.handoff;
+        PlayerActivity.handoff = null;
+        if (handoff != null) event("handoff", "line", handoff.toString());
+        main.post(tick);
+    }
+
+    @Override protected void onPause() {
+        main.removeCallbacks(tick);
+        link.pause();
+        session.pause();
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        session.close();
+        super.onDestroy();
+    }
+
+    @Override public Activity activity() {
+        return this;
+    }
+
+    @Override public String asset() {
+        return "bloodstremio-phone.apk";
+    }
+
+    @Override public void deliver(byte[] update) {
+        main.post(() -> event("update", "line", new String(update, StandardCharsets.UTF_8)));
+    }
+
+    @Override public void effect(JSONObject e) {
+        Log.w(TAG, "unknown effect");
+    }
+
+    private void event(String type, String... pairs) {
+        try {
+            JSONObject e = new JSONObject().put("t", type);
+            for (int i = 0; i + 1 < pairs.length; i += 2) e.put(pairs[i], pairs[i + 1]);
+            event(e);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void event(JSONObject e) {
+        byte[] in = e.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] out = Core.step(app, in);
+        if (out == null) return;
+        try {
+            JSONObject frame = new JSONObject(new String(out, StandardCharsets.UTF_8));
+            if (!screen.equals(frame.getString("screen"))) {
+                screen = frame.getString("screen");
+                blocks.clear();
+                scroll.scrollTo(0, 0);
+            }
+            show(frame.getJSONArray("blocks"), getResources().getDisplayMetrics().widthPixels
+                    / getResources().getDisplayMetrics().density);
+            sheet.set(frame.getJSONObject("sheet"));
+            dock.set(frame.getJSONObject("dock"));
+            bar.set(frame.getJSONObject("bar"));
+            inputRow.setVisibility(frame.getBoolean("input") ? View.VISIBLE : View.GONE);
+            field.setHint(frame.getString("hint"));
+            PlayerActivity.castTo = frame.getString("cast");
+            back = frame.getBoolean("back");
+            JSONArray effects = frame.getJSONArray("effects");
+            for (int i = 0; i < effects.length(); i++) perform(effects.getJSONObject(i));
+        } catch (JSONException bad) {
+            Log.w(TAG, "frame not understood");
+        }
+    }
+
+    private void perform(JSONObject e) throws JSONException {
+        switch (e.getString("op")) {
+            case "loader": session.loader.effect(new JSONObject(e.getString("text"))); break;
+            case "browse": browse(e.getString("text")); break;
+            case "target": link.target(e.getString("host"), e.getInt("port"), e.getString("fingerprint")); break;
+            case "send": link.send(e.getString("line")); break;
+            case "find": link.find(); break;
+            case "save": preferences().edit().putString("tv", e.getString("text")).apply(); break;
+            case "scan": scan(); break;
+            case "ask_model": model.ask(e.getString("text")); break;
+            case "load_model": model.download(); break;
+            default: Log.w(TAG, "unknown effect");
+        }
+    }
+
+    /** Stremio's sign-in page, and nothing else. */
+    private void browse(String url) {
+        if (!url.startsWith("https://link.stremio.com/")) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (ActivityNotFoundException e) {
+            Log.w(TAG, "no browser");
+        }
+    }
+
+    private void scan() {
+        GmsBarcodeScannerOptions options = new GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE).build();
+        GmsBarcodeScanning.getClient(this, options).startScan()
+                .addOnSuccessListener(code -> event("link", "url", String.valueOf(code.getRawValue())))
+                .addOnFailureListener(e -> Log.w(TAG, "scanner: " + e.getClass().getSimpleName()));
+    }
+
+    @SuppressWarnings("deprecation") // The manifest keeps this rather than the predictive callback.
+    @Override public void onBackPressed() {
+        if (back) event("back");
+        else super.onBackPressed();
+    }
+
+    @Override public void line(String reply) {
+        event("reply", "line", reply);
+    }
+
+    @Override public void lost() {
+        event("lost");
+    }
+
+    @Override public void found(String host, int port) {
+        try {
+            event(new JSONObject().put("t", "found").put("host", host).put("port", port));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Override public void status(String status) {
+        event("model", "status", status);
+    }
+
+    @Override public void said(String answer) {
+        if (answer == null) event("said_failed");
+        else event("said", "text", answer);
+    }
+}

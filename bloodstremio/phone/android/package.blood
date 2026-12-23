@@ -1,0 +1,10 @@
+/// The phone app's native library: `bloodstremio.phone.core` behind a plain C interface (what an
+/// iPhone host would call from Swift), and the few lines of C that Android's JNI needs.
+Package {
+    name: "bloodstremio.phone.android"
+    deps: [Dep { name: "bloodstremio.phone.core" }, Dep { name: "bloodstremio.core" }]
+    ffi: Ffi {
+        symbols: ["bloodstremio_phone_*", "bloodstremio_digest", "bloodstremio_emit", "JNI_OnLoad"]
+        common: Link { c_sources: ["jni.c"], c_flags: ["-std=c23"] }
+    }
+}

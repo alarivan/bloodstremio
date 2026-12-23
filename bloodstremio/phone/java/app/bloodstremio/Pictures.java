@@ -1,0 +1,95 @@
+package app.bloodstremio;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.util.LruCache;
+import android.view.View;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URL;
+import java.net.URLConnection;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import javax.net.ssl.HttpsURLConnection;
+
+/** Posters, fetched over https and kept in memory. */
+final class Pictures {
+    private static final int LIMIT = 8 * 1024 * 1024;
+
+    private final LruCache<String, Bitmap> cache = new LruCache<String, Bitmap>(48 * 1024 * 1024) {
+        @Override protected int sizeOf(String key, Bitmap b) {
+            return b.getByteCount();
+        }
+    };
+    // UI thread only.
+    private final Set<String> asked = new HashSet<>();
+    private final ExecutorService net = Executors.newFixedThreadPool(3);
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    /** The picture if it is here; otherwise it is fetched and {@code view} redrawn. UI thread. */
+    Bitmap get(String url, int width, View view) {
+        Bitmap b = cache.get(url);
+        if (b == null && url.startsWith("https://") && asked.add(url)) {
+            net.execute(() -> {
+                Bitmap made = load(url, width);
+                main.post(() -> {
+                    if (made == null) {
+                        // Asked for again later, not on every draw.
+                        main.postDelayed(() -> {
+                            asked.remove(url);
+                            view.invalidate();
+                        }, 20_000);
+                        return;
+                    }
+                    cache.put(url, made);
+                    asked.remove(url);
+                    view.invalidate();
+                });
+            });
+        }
+        return b;
+    }
+
+    private static Bitmap load(String url, int width) {
+        try {
+            URLConnection c = new URL(url).openConnection();
+            if (!(c instanceof HttpsURLConnection)) return null;
+            c.setConnectTimeout(8_000);
+            c.setReadTimeout(12_000);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (InputStream in = c.getInputStream()) {
+                byte[] some = new byte[16384];
+                for (int n; (n = in.read(some)) > 0; ) {
+                    if (bytes.size() + n > LIMIT) return null;
+                    bytes.write(some, 0, n);
+                }
+            }
+            byte[] data = bytes.toByteArray();
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            // Kept at the width drawn: a screen of posters, not all of a library, stays in memory.
+            o.inSampleSize = 1;
+            while (width > 0 && o.outWidth / (o.inSampleSize * 2) >= width) o.inSampleSize *= 2;
+            if (width > 0 && o.outWidth / o.inSampleSize > width) {
+                o.inScaled = true;
+                o.inDensity = o.outWidth / o.inSampleSize;
+                o.inTargetDensity = width;
+            }
+            o.inJustDecodeBounds = false;
+            o.inPreferredConfig = Bitmap.Config.RGB_565;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        } catch (IOException | IllegalArgumentException e) {
+            Log.i("BloodstremioRemote", "picture: " + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+}

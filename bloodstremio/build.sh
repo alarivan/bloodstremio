@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds build/bloodstremio.apk (32- and 64-bit ARM; Gradle for the Java side, Blood for the rest). `./build.sh install` also runs it on $ANDROID_SERIAL.
+# Builds build/bloodstremio.apk (the TV; 32- and 64-bit ARM) and build/bloodstremio-phone.apk (the phone; arm64),
+# Gradle for the Java side, Blood for the rest. `./build.sh install` also runs it on $ANDROID_SERIAL.
 # BLOOD is the compiler with the android-armv7 target, BLOOD_STD_STORE its std store.
 # Signed with ~/.config/bloodstremio/release.jks when it is there, else with the debug key.
 set -eu
@@ -17,13 +18,18 @@ for pair in android-armv7:armeabi-v7a android-arm64:arm64-v8a; do
     mkdir -p "$gen/jniLibs/${pair#*:}"
     "$blood" build bloodstremio.android --emit cdylib --target "${pair%:*}" -o "$gen/jniLibs/${pair#*:}/libbloodstremio.so"
 done
-./gradlew --quiet :app:assembleRelease
+# The phone app's library: arm64 only.
+phone=phone/build/blood/jniLibs/arm64-v8a
+rm -rf phone/build/blood && mkdir -p "$phone"
+"$blood" build bloodstremio.phone.android --emit cdylib --target android-arm64 -o "$phone/libbloodstremio.so"
+./gradlew --quiet :app:assembleRelease :phone:assembleRelease
 cp app/build/outputs/apk/release/app-release.apk build/bloodstremio.apk
-echo build/bloodstremio.apk
+cp phone/build/outputs/apk/release/phone-release.apk build/bloodstremio-phone.apk
+echo build/bloodstremio.apk build/bloodstremio-phone.apk
 
 if [ "${1:-}" = install ]; then
     adb=$sdk/platform-tools/adb
     : "${ANDROID_SERIAL:?set ANDROID_SERIAL to the target device}"
     "$adb" install -r build/bloodstremio.apk
-    "$adb" shell am start -n app.bloodstremio.tv/.HomeActivity
+    "$adb" shell am start -n app.bloodstremio.tv/app.bloodstremio.HomeActivity
 fi

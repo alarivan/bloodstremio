@@ -1,0 +1,783 @@
+/// What the phone shows: blocks stacked in a scrolling page (a block wider than the screen scrolls
+/// sideways), a sheet and the TV's controls above a tab bar, all boxes, pictures and text in dp,
+/// with the places a finger can tap. The host draws them and owns the text field.
+namespace bloodstremio.phone.core
+
+@derive(std.Json)
+pub struct Item {
+    /// `box`, `img`, `txt` or `eye`.
+    pub k: str
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32 = 0.0
+    pub r: f32 = 0.0
+    /// RGBA; a box with `e` fades from `c` to `e` downwards.
+    pub c: u32 = 0
+    pub e: u32 = 0
+    /// An image's address.
+    pub u: str = ""
+    pub t: str = ""
+    /// Text size, weight (0 regular, 1 bold), most lines and alignment (0 left, 1 centre, 2 right).
+    pub s: f32 = 0.0
+    pub wt: u32 = 0
+    pub n: u32 = 1
+    pub a: u32 = 0
+}
+
+@derive(std.Json)
+pub struct Block {
+    pub id: str
+    pub height: f32 = 0.0
+    /// Wider than the screen: scrolls sideways. 0 is the screen's width.
+    pub width: f32 = 0.0
+    pub items: Vec<Item> = []
+}
+
+@derive(std.Json)
+pub struct Frame {
+    pub blocks: Vec<Block> = []
+    pub sheet: Block = Block { id: "sheet" }
+    pub dock: Block = Block { id: "dock" }
+    pub bar: Block = Block { id: "bar" }
+    /// Whether the text field shows, and what it says when empty.
+    pub input: bool = false
+    pub hint: str = ""
+    pub effects: Vec<Effect> = []
+    pub back: bool = false
+    /// The paired TV's name, for the player's "Watch on TV"; empty without one.
+    pub cast: str = ""
+    /// Which screen this is, so the host scrolls to the top when it changes.
+    pub screen: str = ""
+}
+
+const TEXT: u32 = 0xF5F5F7FF
+const DIM: u32 = 0xB9B9C3FF
+const FAINT: u32 = 0x94949EFF
+const BG: u32 = 0x0E0E0EFF
+const CARD: u32 = 0x1C1C22FF
+const CHIP: u32 = 0x2C2C34FF
+const SHOWN: u32 = 0xFFFFFF1F
+const GOOD: u32 = 0x63D492FF
+const EDGE: f32 = 16.0
+const POSTER_W: f32 = 112.0
+
+fn float(n: u64) -> f32 { n.to_f64().to_f32() }
+
+fn box(mut b: Block, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) { b.items.push(Item { k: "box", x, y, w, h, r, c }) }
+
+fn fade(mut b: Block, x: f32, y: f32, w: f32, h: f32, c: u32, e: u32) { b.items.push(Item { k: "box", x, y, w, h, c, e }) }
+
+fn image(mut b: Block, x: f32, y: f32, w: f32, h: f32, r: f32, u: str) {
+    if !u.is_empty() { b.items.push(Item { k: "img", x, y, w, h, r, u: u.clone() }) }
+}
+
+fn line(mut b: Block, x: f32, y: f32, w: f32, size: f32, weight: u32, color: u32, align: u32, t: str) {
+    b.items.push(Item { k: "txt", x, y, w, s: size, wt: weight, c: color, a: align, t: t.clone() })
+}
+
+fn lines(mut b: Block, x: f32, y: f32, w: f32, size: f32, color: u32, most: u32, t: str) {
+    b.items.push(Item { k: "txt", x, y, w, s: size, c: color, n: most, t: t.clone() })
+}
+
+/// The watched mark, 16 by 12, as on the TV.
+fn eye(mut b: Block, x: f32, y: f32, color: u32) { b.items.push(Item { k: "eye", x, y, w: 16.0, h: 12.0, c: color }) }
+
+fn hit(mut a: App, b: Block, x: f32, y: f32, w: f32, h: f32, act: str, n: i64) {
+    a.hits.push(Hit { block: b.id.clone(), x, y, w, h, act: act.clone(), n })
+}
+
+/// A rounded button, 48 dp tall: a finger's size.
+fn button(mut a: App, mut b: Block, x: f32, y: f32, w: f32, label: str, color: u32, act: str, n: i64) {
+    box(mut b, x, y, w, 48.0, 24.0, color)
+    line(mut b, x + 4.0, y + 15.0, w - 8.0, 15.0, 1, TEXT, 1, label)
+    hit(mut a, b, x, y, w, 48.0, act, n)
+}
+
+fn accent(a: App) -> u32 { bloodstremio.core.palette(a.tv.accent).accent }
+
+/// The page's name, with back on the left of pages over the tabs, and the target switch on the right.
+fn header(mut a: App, mut f: Frame, title: str, over: bool) {
+    let b = Block { id: "header", height: 60.0 }
+    let x = EDGE
+    if over {
+        line(mut b, EDGE, 10.0, 24.0, 28.0, 0, TEXT, 0, "‹")
+        hit(mut a, b, 0.0, 0.0, 56.0, 60.0, "back", 0)
+        x += 32.0
+    }
+    let chip: f32 = 132.0
+    line(mut b, x, 18.0, a.width - x - chip - EDGE - 8.0, 22.0, 1, TEXT, 0, title)
+    let cx = a.width - EDGE - chip
+    box(mut b, cx, 14.0, chip, 32.0, 16.0, if a.on_tv() { accent(a) } else { CHIP })
+    line(mut b, cx + 8.0, 21.0, chip - 16.0, 13.0, 1, TEXT, 1, if a.on_tv() { "TV: ${a.saved.name}" } else { "This phone" })
+    hit(mut a, b, cx, 8.0, chip, 44.0, "target", 0)
+    f.blocks.push(move b)
+}
+
+/// A poster with what the TV draws on it: new episodes or a watched eye, IN CINEMA, an upcoming
+/// date and the progress line.
+fn poster(mut a: App, mut b: Block, c: bloodstremio.core.Card, x: f32, y: f32, w: f32, act: str) {
+    let h = w * 1.5
+    let tones = bloodstremio.core.palette(a.tv.accent)
+    box(mut b, x, y, w, h, 8.0, CARD)
+    image(mut b, x, y, w, h, 8.0, c.poster)
+    if c.cinema {
+        box(mut b, x + 5.0, y + 5.0, 66.0, 16.0, 4.0, 0x000000B8)
+        line(mut b, x + 8.0, y + 7.0, 60.0, 9.0, 1, 0xFFC24BF0, 1, "IN CINEMA")
+    }
+    if c.badge > 0 {
+        box(mut b, x + w - 30.0, y + 4.0, 26.0, 17.0, 4.0, tones.accent - 153)
+        box(mut b, x + w - 33.0, y + 7.0, 26.0, 17.0, 4.0, tones.accent - 102)
+        box(mut b, x + w - 36.0, y + 10.0, 26.0, 17.0, 4.0, tones.accent)
+        line(mut b, x + w - 36.0, y + 11.0, 26.0, 11.0, 0, tones.ink, 1, "+${c.badge}")
+    } else if c.times_watched > 0 && c.label.is_empty() {
+        box(mut b, x + w - 27.0, y + 5.0, 22.0, 18.0, 9.0, 0x000000A8)
+        eye(mut b, x + w - 24.0, y + 8.0, 0xFFFFFFE8)
+    }
+    if !c.label.is_empty() {
+        box(mut b, x + 4.0, y + h - 40.0, w - 8.0, 18.0, 5.0, 0x000000C8)
+        line(mut b, x + 6.0, y + h - 38.0, w - 12.0, 10.0, 1, TEXT, 1, c.label)
+    }
+    if c.progress > 0 {
+        box(mut b, x + 6.0, y + h - 8.0, w - 12.0, 4.0, 2.0, 0x000000A8)
+        box(mut b, x + 6.0, y + h - 8.0, (w - 12.0) * float(c.progress) / 1000.0, 4.0, 2.0, tones.accent)
+    }
+    hit(mut a, b, x, y, w, h, act, a.shown.len().to_i64())
+    a.shown.push(bloodstremio.core.copy_card(c))
+}
+
+/// A titled row of posters that scrolls sideways.
+fn strip(mut a: App, mut f: Frame, id: str, title: str, cards: [bloodstremio.core.Card], act: str) {
+    let head = Block { id: "h:$id", height: 36.0 }
+    line(mut head, EDGE, 8.0, a.width - EDGE * 2.0, 16.0, 1, TEXT, 0, title)
+    f.blocks.push(move head)
+    let n = std.num.min(30u64, cards.len())
+    let b = Block { id: "s:$id", height: POSTER_W * 1.5 + 8.0, width: EDGE * 2.0 + float(n) * (POSTER_W + 10.0) - 10.0 }
+    for i in 0..n { poster(mut a, mut b, cards[i], EDGE + float(i) * (POSTER_W + 10.0), 0.0, POSTER_W, act) }
+    f.blocks.push(move b)
+}
+
+/// Posters three across.
+fn grid(mut a: App, mut f: Frame, cards: [bloodstremio.core.Card], act: str) {
+    let w = (a.width - EDGE * 2.0 - 20.0) / 3.0
+    let h = w * 1.5
+    let b = Block { id: "grid", height: float((cards.len() + 2) / 3) * (h + 32.0) + 8.0 }
+    for i in 0..cards.len() {
+        let x = EDGE + float(i % 3) * (w + 10.0)
+        let y = float(i / 3) * (h + 32.0)
+        poster(mut a, mut b, cards[i], x, y, w, act)
+        line(mut b, x, y + h + 6.0, w, 12.0, 0, DIM, 0, cards[i].name)
+    }
+    f.blocks.push(move b)
+}
+
+fn note(mut a: App, mut f: Frame, id: str, color: u32, t: str) {
+    let b = Block { id: id.clone(), height: 72.0 }
+    lines(mut b, EDGE, 10.0, a.width - EDGE * 2.0, 14.0, color, 3, t)
+    f.blocks.push(move b)
+}
+
+fn signin(mut a: App, mut f: Frame) {
+    let inner = a.width - EDGE * 2.0
+    let b = Block { id: "signin", height: 420.0 }
+    let s = a.tv.signin
+    line(mut b, EDGE, 90.0, inner, 28.0, 1, TEXT, 1, "Bloodstremio")
+    lines(mut b, EDGE, 144.0, inner, 15.0, DIM, 3, "Sign in with your Stremio account to see your library and addons.")
+    if s.link.is_empty() {
+        line(mut b, EDGE, 236.0, inner, 14.0, 0, FAINT, 1, "Getting a sign-in link…")
+    } else {
+        button(mut a, mut b, EDGE + 30.0, 224.0, inner - 60.0, "Sign in with Stremio", accent(a), "browse", 0)
+        line(mut b, EDGE, 290.0, inner, 13.0, 0, FAINT, 1, "Code ${s.code}. Come back here afterwards.")
+    }
+    if !s.note.is_empty() { lines(mut b, EDGE, 320.0, inner, 14.0, TEXT, 3, s.note) }
+    button(mut a, mut b, EDGE + 90.0, 360.0, inner - 180.0, "New code", CHIP, "newcode", 0)
+    f.blocks.push(move b)
+}
+
+fn home(mut a: App, mut f: Frame) {
+    header(mut a, mut f, "Bloodstremio", false)
+    if a.tv.rows.len() == 0 {
+        if a.tv.offline {
+            note(mut a, mut f, "offline", TEXT, "Can't reach Stremio. Check your internet.")
+            let b = Block { id: "retry", height: 64.0 }
+            button(mut a, mut b, EDGE + 90.0, 8.0, a.width - EDGE * 2.0 - 180.0, "Try again", CHIP, "retry", 0)
+            f.blocks.push(move b)
+        } else {
+            note(mut a, mut f, "loading", DIM, "Loading your home…")
+        }
+        return
+    }
+    for i in 0..a.tv.rows.len() {
+        let key = a.tv.rows[i].key.clone()
+        let title = a.tv.rows[i].title.clone()
+        let cards: Vec<bloodstremio.core.Card> = []
+        for c in a.tv.rows[i].cards { cards.push(bloodstremio.core.copy_card(c)) }
+        let act = if key == bloodstremio.core.CONTINUE_KEY { "resume" } else { "card" }
+        strip(mut a, mut f, key, title, cards.view_of(), act)
+    }
+}
+
+fn search_tab(mut a: App, mut f: Frame) {
+    header(mut a, mut f, "Search", false)
+    let q = a.tv.search.query.clone()
+    if q.is_empty() { note(mut a, mut f, "hint", DIM, "Type below what you're looking for."); return }
+    if a.tv.search.found != q || (a.tv.search.rows.len() == 0 && !a.tv.search.done) {
+        note(mut a, mut f, "searching", DIM, "Searching for $q…")
+    } else if a.tv.search.failed {
+        note(mut a, mut f, "failed", TEXT, "Couldn't reach your addons. Check your internet.")
+    } else if a.tv.search.rows.len() == 0 {
+        note(mut a, mut f, "none", DIM, "Nothing found for $q.")
+    }
+    for i in 0..a.tv.search.rows.len() {
+        let key = a.tv.search.rows[i].key.clone()
+        let title = a.tv.search.rows[i].title.clone()
+        let cards: Vec<bloodstremio.core.Card> = []
+        for c in a.tv.search.rows[i].cards { cards.push(bloodstremio.core.copy_card(c)) }
+        strip(mut a, mut f, key, title, cards.view_of(), "card")
+    }
+}
+
+/// A row of chips; the chosen one is filled.
+fn chips(mut a: App, mut f: Frame, id: str, labels: [str], chosen: u64, act: str, values: [i64]) {
+    let b = Block { id: id.clone(), height: 48.0 }
+    let x = EDGE
+    for i in 0..labels.len() {
+        let w = float(labels[i].len()) * 7.2 + 26.0
+        box(mut b, x, 6.0, w, 34.0, 17.0, if i == chosen { accent(a) } else { CHIP })
+        line(mut b, x, 15.0, w, 13.0, 1, TEXT, 1, labels[i])
+        hit(mut a, b, x, 2.0, w, 44.0, act, values[i])
+        x += w + 8.0
+    }
+    if x > a.width { b.width = x + EDGE - 8.0 }
+    f.blocks.push(move b)
+}
+
+fn library(mut a: App, mut f: Frame) {
+    header(mut a, mut f, "Library", false)
+    let types = a.tv.types()
+    let labels: Vec<str> = ["All"]
+    let values: Vec<i64> = [0]
+    let chosen: u64 = 0
+    for i in 0..types.len() {
+        labels.push(bloodstremio.core.type_label(types[i]))
+        values.push(i.to_i64() + 1)
+        if types[i] == a.tv.filter { chosen = i + 1 }
+    }
+    labels.push("Sort: ${a.tv.sort.label()}")
+    values.push(-1)
+    chips(mut a, mut f, "filters", labels.view_of(), chosen, "filter", values.view_of())
+    if a.tv.library is .None { note(mut a, mut f, "loading", DIM, "Loading your library…"); return }
+    if a.tv.order.len() == 0 { note(mut a, mut f, "empty", DIM, "Nothing saved here yet."); return }
+    let cards: Vec<bloodstremio.core.Card> = []
+    if a.tv.library is .Some(all) { for i in a.tv.order { cards.push(bloodstremio.core.copy_card(all[i])) } }
+    grid(mut a, mut f, cards.view_of(), "card")
+}
+
+fn title_page(mut a: App, mut f: Frame) {
+    let inner = a.width - EDGE * 2.0
+    let t = a.tv.title
+    let card = if t.page is .Some(p) { bloodstremio.core.copy_card(p.card) } else { bloodstremio.core.copy_card(t.card) }
+    header(mut a, mut f, card.name, true)
+    if t.is_series() && !t.sources_for.is_empty() { sources(mut a, mut f); return }
+
+    let top = Block { id: "art", height: 190.0 }
+    let art = if card.background.is_empty() { card.poster.clone() } else { card.background.clone() }
+    image(mut top, 0.0, 0.0, a.width, 190.0, 0.0, art)
+    fade(mut top, 0.0, 90.0, a.width, 100.0, 0x0E0E0E00, BG)
+    lines(mut top, EDGE, 130.0, inner, 24.0, TEXT, 2, card.name)
+    f.blocks.push(move top)
+
+    let about = Block { id: "about", height: 122.0 }
+    line(mut about, EDGE, 6.0, inner, 13.0, 0, DIM, 0, bloodstremio.core.meta_line(card, "  ·  "))
+    lines(mut about, EDGE, 28.0, inner, 13.5, TEXT, 4, card.description)
+    f.blocks.push(move about)
+
+    let actions = Block { id: "actions", height: 112.0 }
+    let y: f32 = 0.0
+    for button_kind in t.buttons() {
+        match button_kind {
+            .Play => {
+                let video = t.resume_video()
+                let tag = t.episode_tag(video)
+                let resumes = t.mine is .Some(m) && m.time_offset > 1 && m.video == video
+                let word = if resumes { "Resume" } else { "Play" }
+                let where_ = if a.on_tv() { " on TV" } else { "" }
+                button(mut a, mut actions, EDGE, y, inner, if tag.is_empty() { "▶  $word$where_" } else { "▶  $word $tag$where_" }, accent(a), "play", 0)
+            }
+            .Library => {
+                let saved = t.mine is .Some(m) && m.in_library
+                button(mut a, mut actions, EDGE, y, inner, if saved { "−  Remove from library" } else { "+  Add to library" }, CHIP, "save", 0)
+            }
+        }
+        y += 56.0
+    }
+    actions.height = y + 4.0
+    f.blocks.push(move actions)
+
+    if t.sources_for.is_empty() { episodes(mut a, mut f) } else { sources(mut a, mut f) }
+}
+
+fn episodes(mut a: App, mut f: Frame) {
+    let inner = a.width - EDGE * 2.0
+    let t = a.tv.title
+    if !t.is_series() { return }
+    let .Some(p) = t.page else {
+        note(mut a, mut f, "loading", DIM, if t.unloaded { "Couldn't load this title. Check your internet and try again." } else { "Loading episodes…" })
+        return
+    }
+    let seasons = t.seasons()
+    let labels: Vec<str> = []
+    let values: Vec<i64> = []
+    let chosen: u64 = 0
+    for i in 0..seasons.len() {
+        labels.push(if seasons[i] == 0 { "Specials" } else { "Season ${seasons[i]}" })
+        values.push(seasons[i].to_i64())
+        if seasons[i] == t.season { chosen = i }
+    }
+    chips(mut a, mut f, "seasons", labels.view_of(), chosen, "season", values.view_of())
+    let list = t.episodes()
+    let b = Block { id: "episodes", height: float(list.len()) * 72.0 + 8.0 }
+    for k in 0..list.len() {
+        let e = p.videos[list[k]]
+        let y = float(k) * 72.0
+        let watched = t.mine is .Some(m) && m.watched.contains(e.id.clone())
+        let part = t.mine is .Some(m) && m.video == e.id && m.time_offset > 1 && m.duration > 0 && m.time_offset < m.duration
+        box(mut b, EDGE, y + 4.0, 104.0, 58.0, 6.0, CARD)
+        if !e.thumbnail.is_empty() { image(mut b, EDGE, y + 4.0, 104.0, 58.0, 6.0, "${e.thumbnail}#thumb") }
+        if part && t.mine is .Some(m) {
+            box(mut b, EDGE + 4.0, y + 54.0, 96.0, 4.0, 2.0, 0x000000A8)
+            box(mut b, EDGE + 4.0, y + 54.0, 96.0 * float(m.time_offset) / float(m.duration), 4.0, 2.0, accent(a))
+        }
+        let name = if e.name.is_empty() { "Episode ${e.number}" } else { e.name.clone() }
+        lines(mut b, EDGE + 116.0, y + 10.0, inner - 116.0 - 24.0, 14.0, if watched { DIM } else { TEXT }, 2, "${e.number}. $name")
+        line(mut b, EDGE + 116.0, y + 48.0, inner - 140.0, 12.0, 0, FAINT, 0, bloodstremio.core.date(e.released))
+        if watched { eye(mut b, a.width - EDGE - 16.0, y + 28.0, accent(a)) }
+        hit(mut a, b, 0.0, y, a.width, 72.0, "episode", k.to_i64())
+    }
+    f.blocks.push(move b)
+}
+
+fn sources(mut a: App, mut f: Frame) {
+    let inner = a.width - EDGE * 2.0
+    let t = a.tv.title
+    let found = t.sources()
+    let waiting = t.pending()
+    let tag = t.episode_tag(t.sources_for)
+    let head = Block { id: "h:sources", height: 40.0 }
+    let name = if tag.is_empty() { "Sources" } else { "$tag  ·  Sources" }
+    line(mut head, EDGE, 10.0, inner - 110.0, 16.0, 1, TEXT, 0, name)
+    line(mut head, a.width - EDGE - 110.0, 13.0, 110.0, 12.0, 0, FAINT, 2, if waiting > 0 { "Asking the addons…" } else { "${found.len()} sources" })
+    f.blocks.push(move head)
+    if waiting == 0 && found.len() == 0 {
+        let torrents: u64 = 0
+        let failed: u64 = 0
+        for batch in t.batches { torrents += batch.torrents; if batch.failed { failed += 1 } }
+        let asked = if t.batches.len() > 0 { t.batches[0].total } else { 0 }
+        let why = if asked == 0 {
+            "None of your addons provides sources. Add one in Stremio."
+        } else if failed == asked {
+            "Couldn't reach your addons. Check your internet."
+        } else if torrents > 0 {
+            "Only torrents, which this app can't play. A debrid addon makes them playable."
+        } else {
+            "No addon offers a source."
+        }
+        note(mut a, mut f, "why", TEXT, why)
+        return
+    }
+    let b = Block { id: "sources" }
+    let y: f32 = 0.0
+    let multiple = t.batches.len() > 1
+    for k in 0..std.num.min(60u64, found.len()) {
+        let s = t.batches[found[k].batch].list[found[k].index]
+        let h: f32 = 0.0
+        box(mut b, EDGE, y + 4.0, inner, 0.0, 10.0, CARD)
+        let card = b.items.len() - 1
+        if bloodstremio.core.offer_of(s, multiple) is .Some(o) {
+            box(mut b, EDGE + 10.0, y + 14.0, 48.0, 22.0, 6.0, if o.quality == "4K" { TEXT } else { CHIP })
+            line(mut b, EDGE + 10.0, y + 18.0, 48.0, 12.0, 1, if o.quality == "4K" { BG } else { TEXT }, 1, o.quality)
+            if o.cached { line(mut b, EDGE + 6.0, y + 40.0, 56.0, 10.0, 1, GOOD, 1, "Cached") }
+            let x = EDGE + 68.0
+            line(mut b, x, y + 12.0, inner - 160.0, 14.0, 1, TEXT, 0, o.group)
+            line(mut b, a.width - EDGE - 90.0, y + 12.0, 80.0, 13.0, 1, TEXT, 2, o.size)
+            line(mut b, x, y + 32.0, inner - 160.0, 12.0, 0, DIM, 0, o.tech)
+            line(mut b, a.width - EDGE - 90.0, y + 32.0, 80.0, 11.0, 0, FAINT, 2, o.seeders)
+            h = 58.0
+            if o.flags.len() > 0 {
+                let run = ""
+                for i in 0..o.flags.len() { if i > 0 { run.push("  |  ") } ; run.push(o.flags[i]) }
+                line(mut b, x, y + 52.0, inner - 80.0, 13.0, 0, TEXT, 0, run)
+                h = 74.0
+            }
+        } else {
+            lines(mut b, EDGE + 12.0, y + 12.0, inner - 24.0, 13.0, TEXT, 2, s.name)
+            lines(mut b, EDGE + 12.0, y + 48.0, inner - 24.0, 11.0, DIM, 3, s.detail)
+            h = 98.0
+        }
+        b.items[card].h = h - 6.0
+        hit(mut a, b, 0.0, y, a.width, h, "source", k.to_i64())
+        y += h
+    }
+    b.height = y + 8.0
+    f.blocks.push(move b)
+}
+
+/// A settings row: name on the left, value on the right.
+fn row(mut a: App, mut b: Block, y: f32, name: str, value: str, act: str, n: i64) {
+    line(mut b, EDGE, y + 16.0, a.width - EDGE * 2.0 - 130.0, 15.0, 0, TEXT, 0, name)
+    line(mut b, a.width - EDGE - 170.0, y + 16.0, 170.0, 14.0, 0, DIM, 2, value)
+    hit(mut a, b, 0.0, y, a.width, 52.0, act, n)
+}
+
+fn model_name(status: str) -> str {
+    match status {
+        "ready" => "Ready"
+        "loading" => "Downloading…"
+        "download" => "Tap to download"
+        _ => "Not on this phone"
+    }
+}
+
+fn settings_tab(mut a: App, mut f: Frame) {
+    header(mut a, mut f, "Settings", false)
+    let b = Block { id: "settings" }
+    let y: f32 = 0.0
+    row(mut a, mut b, y, "Watch on", if a.on_tv() { a.saved.name.clone() } else { "This phone" }, "target", 0)
+    y += 52.0
+    row(mut a, mut b, y, "TV", if a.paired() { "Forget ${a.saved.name}" } else { "Scan its code" }, if a.paired() { "forget" } else { "scan" }, 0)
+    y += 52.0
+    row(mut a, mut b, y, "Gemini Nano", model_name(a.model), if a.model == "download" { "load" } else if a.model == "ready" { "trial" } else { "" }, 0)
+    y += 52.0
+    if a.model == "ready" { line(mut b, EDGE, y - 8.0, a.width - EDGE * 2.0, 12.0, 0, FAINT, 0, "Tap it to test what it understands.") ; y += 16.0 }
+    box(mut b, EDGE, y + 6.0, a.width - EDGE * 2.0, 1.0, 0.0, CHIP)
+    y += 14.0
+    for i in 0..bloodstremio.core.SETTINGS {
+        let setting = bloodstremio.core.setting_at(i)
+        if setting is .Phones { continue }
+        let value = a.tv.value(setting)
+        if setting is .SignOut { value = if a.leaving { "Tap again" } else { a.tv.settings.email.clone() } }
+        row(mut a, mut b, y, setting.label(), value, "setting", i.to_i64())
+        y += 52.0
+    }
+    b.height = y + 16.0
+    f.blocks.push(move b)
+}
+
+fn rows_page(mut a: App, mut f: Frame) {
+    header(mut a, mut f, "Home rows", true)
+    let rows = a.tv.home_rows()
+    let b = Block { id: "rows", height: float(rows.len()) * 52.0 + 16.0 }
+    for i in 0..rows.len() {
+        row(mut a, mut b, float(i) * 52.0, rows[i].title, if a.tv.hides(rows[i].key) { "Hidden" } else { "Shown" }, "togglerow", i.to_i64())
+    }
+    f.blocks.push(move b)
+}
+
+fn confirm_page(mut a: App, mut f: Frame) {
+    let .Some(o) = a.offer else { return }
+    let inner = a.width - EDGE * 2.0
+    let b = Block { id: "confirm", height: 340.0 }
+    line(mut b, EDGE, 80.0, inner, 22.0, 1, TEXT, 1, "Pair with this TV?")
+    line(mut b, EDGE, 128.0, inner, 18.0, 0, TEXT, 1, o.name)
+    line(mut b, EDGE, 156.0, inner, 13.0, 0, FAINT, 1, o.host)
+    button(mut a, mut b, EDGE + 40.0, 204.0, inner - 80.0, "Pair", accent(a), "pair", 0)
+    button(mut a, mut b, EDGE + 40.0, 264.0, inner - 80.0, "Cancel", CHIP, "back", 0)
+    f.blocks.push(move b)
+}
+
+fn choose_page(mut a: App, mut f: Frame) {
+    header(mut a, mut f, "Which one?", true)
+    let cards: Vec<bloodstremio.core.Card> = []
+    for c in a.choices { cards.push(bloodstremio.core.copy_card(c)) }
+    grid(mut a, mut f, cards.view_of(), "choice")
+}
+
+fn trial_page(mut a: App, mut f: Frame) {
+    header(mut a, mut f, "Model test", true)
+    let inner = a.width - EDGE * 2.0
+    let all = trials()
+    let right: u64 = 0
+    for m in a.marks { if m.is_empty() { right += 1 } }
+    let b = Block { id: "trial" }
+    line(mut b, EDGE, 6.0, inner, 15.0, 1, TEXT, 0, "$right of ${a.marks.len()} understood, ${all.len()} sentences")
+    let y: f32 = 38.0
+    for i in 0..a.marks.len() {
+        let ok = a.marks[i].is_empty()
+        box(mut b, EDGE, y + 5.0, 8.0, 8.0, 4.0, if ok { GOOD } else { accent(a) })
+        lines(mut b, EDGE + 18.0, y, inner - 18.0, 14.0, TEXT, 2, all[i].said)
+        y += 40.0
+        if !ok { lines(mut b, EDGE + 18.0, y - 4.0, inner - 18.0, 12.0, FAINT, 2, "got ${a.marks[i]}, wanted ${all[i].want}") ; y += 30.0 }
+    }
+    b.height = y + 16.0
+    f.blocks.push(move b)
+}
+
+/// The held poster's actions, or the sort list, rising from the bottom.
+fn sheet(mut a: App, mut b: Block) {
+    let y: f32 = 8.0
+    if a.holding {
+        box(mut b, 0.0, 0.0, a.width, 1.0, 0.0, CHIP)
+        line(mut b, EDGE, y + 8.0, a.width - EDGE * 2.0, 15.0, 1, TEXT, 0, a.tv.held.name)
+        y += 36.0
+        let actions = a.tv.actions()
+        for i in 0..actions.len() {
+            line(mut b, EDGE, y + 14.0, a.width - EDGE * 2.0, 15.0, 0, TEXT, 0, actions[i].label())
+            hit(mut a, b, 0.0, y, a.width, 46.0, "action", i.to_i64())
+            y += 46.0
+        }
+    } else if a.sorting {
+        box(mut b, 0.0, 0.0, a.width, 1.0, 0.0, CHIP)
+        for i in 0..bloodstremio.core.SORTS {
+            let sort = bloodstremio.core.sort_at(i)
+            line(mut b, EDGE, y + 14.0, a.width - EDGE * 2.0, 15.0, 0, TEXT, 0, sort.label())
+            if sort == a.tv.sort { box(mut b, a.width - EDGE - 8.0, y + 19.0, 8.0, 8.0, 4.0, accent(a)) }
+            hit(mut a, b, 0.0, y, a.width, 46.0, "sort", i.to_i64())
+            y += 46.0
+        }
+    }
+    b.height = if y > 8.0 { y + 8.0 } else { 0.0 }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn clock(ms: u64) -> str {
+    let s = ms / 1000
+    let m = s / 60 % 60
+    if s >= 3600 { "${s / 3600}:${two(m)}:${two(s % 60)}" } else { "$m:${two(s % 60)}" }
+}
+
+/// The last outcome and, while the TV plays, its controls.
+fn dock(mut a: App, mut b: Block) {
+    let inner = a.width - EDGE * 2.0
+    let y: f32 = 0.0
+    if !a.note.is_empty() {
+        lines(mut b, EDGE, y + 8.0, inner, 13.0, DIM, 2, a.note)
+        y += 34.0
+    }
+    if a.on_tv() && a.playing is .Some(now) {
+        box(mut b, 0.0, y, a.width, 1.0, 0.0, CHIP)
+        line(mut b, EDGE, y + 10.0, inner - 110.0, 15.0, 1, TEXT, 0, now.title)
+        line(mut b, a.width - EDGE - 110.0, y + 12.0, 110.0, 12.0, 0, FAINT, 2, if now.duration > 0 { "${clock(now.position)} / ${clock(now.duration)}" } else { "" })
+        box(mut b, EDGE, y + 38.0, inner, 4.0, 2.0, CHIP)
+        if now.duration > 0 { box(mut b, EDGE, y + 38.0, inner * float(std.num.min(now.position * 1000 / now.duration, 1000)) / 1000.0, 4.0, 2.0, accent(a)) }
+        y += 52.0
+        let w = (inner - 32.0) / 5.0
+        button(mut a, mut b, EDGE, y, w, "−30", CHIP, "back30", 0)
+        button(mut a, mut b, EDGE + (w + 8.0), y, w, "+30", CHIP, "forward30", 0)
+        button(mut a, mut b, EDGE + (w + 8.0) * 2.0, y, w, if now.paused { "▶" } else { "❚❚" }, accent(a), if now.paused { "resume" } else { "pause" }, 0)
+        button(mut a, mut b, EDGE + (w + 8.0) * 3.0, y, w, "⏭", CHIP, "next", 0)
+        button(mut a, mut b, EDGE + (w + 8.0) * 4.0, y, w, "■", CHIP, "stop", 0)
+        y += 56.0
+        if now.action == "skip" { button(mut a, mut b, EDGE, y, inner, "Skip intro", CHIP, "skip", 0) ; y += 56.0 }
+        if now.action == "next" { button(mut a, mut b, EDGE, y, inner, "Play next episode", CHIP, "next", 0) ; y += 56.0 }
+    }
+    b.height = y
+}
+
+/// The tabs: the one shown sits on a faint pill; the labels never change colour.
+fn bar(mut a: App, mut b: Block) {
+    let w = a.width / 4.0
+    let names = ["Home", "Search", "Library", "Settings"]
+    let tabs: [Tab; 4] = [.Home, .Search, .Library, .Settings]
+    for i in 0..4 {
+        let x = float(i) * w
+        if a.tab == tabs[i] { box(mut b, x + 8.0, 6.0, w - 16.0, 34.0, 17.0, SHOWN) }
+        line(mut b, x, 15.0, w, 13.0, 1, TEXT, 1, names[i])
+        hit(mut a, b, x, 0.0, w, 48.0, "tab", i.to_i64())
+    }
+    // A newer release waits in the settings.
+    if a.tv.release.available > 0 { box(mut b, w * 3.5 + 28.0, 10.0, 8.0, 8.0, 4.0, accent(a)) }
+    b.height = 48.0
+}
+
+/// Draws the current state; taps are resolved against what this drew.
+pub fn App.frame(mut a: App) -> Frame {
+    a.hits = []
+    a.shown = []
+    let f = Frame {}
+    f.screen = "signin"
+    if a.page is .Confirm {
+        f.screen = "confirm"
+        confirm_page(mut a, mut f)
+    } else if a.tv.signed_out {
+        signin(mut a, mut f)
+    } else {
+        if a.page is .Choose { f.screen = "choose"; choose_page(mut a, mut f) }
+        else if a.page is .Trial { f.screen = "trial"; trial_page(mut a, mut f) }
+        else if a.page is .Rows { f.screen = "rows"; rows_page(mut a, mut f) }
+        else if a.in_title() {
+            f.screen = "title ${a.tv.title.card.id} ${a.tv.title.sources_for}"
+            title_page(mut a, mut f)
+        } else {
+            match a.tab {
+                .Home => { f.screen = "home"; home(mut a, mut f) }
+                .Search => { f.screen = "search"; search_tab(mut a, mut f) }
+                .Library => { f.screen = "library ${a.tv.filter} ${a.tv.sort.index()}"; library(mut a, mut f) }
+                .Settings => { f.screen = "settings"; settings_tab(mut a, mut f) }
+            }
+        }
+        sheet(mut a, mut f.sheet)
+        dock(mut a, mut f.dock)
+        bar(mut a, mut f.bar)
+        f.input = a.page is .None && !a.holding && !a.sorting && (a.in_title() || a.tab != .Settings)
+        f.hint = if a.tab is .Search && !a.in_title() { "Search movies and series" } else { "Say what to watch…" }
+    }
+    f.back = a.wants_back()
+    f.cast = a.saved.name.clone()
+    for e in a.effects { f.effects.push(copy_effect(e)) }
+    a.effects = []
+    f
+}
+
+fn copy_effect(e: Effect) -> Effect {
+    Effect { op: e.op.clone(), line: e.line.clone(), host: e.host.clone(), port: e.port, fingerprint: e.fingerprint.clone(), text: e.text.clone() }
+}
+
+fn found_hit(a: App, block: str, x: f32, y: f32) -> (str, i64) {
+    let act = ""
+    let n: i64 = 0
+    // The last drawn is on top.
+    for h in a.hits {
+        if h.block == block && x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h {
+            act = h.act.clone()
+            n = h.n
+        }
+    }
+    (move act, n)
+}
+
+fn shown_card(a: App, n: i64) -> Option<bloodstremio.core.Card> {
+    if n < 0 || n.to_u64() >= a.shown.len() { return .None }
+    .Some(bloodstremio.core.copy_card(a.shown[n.to_u64()]))
+}
+
+fn hold(mut a: App, block: str, x: f32, y: f32) {
+    let found = found_hit(a, block, x, y)
+    let act = found.0.clone()
+    if act != "card" && act != "resume" { return }
+    if shown_card(a, found.1) is .Some(card) {
+        a.tv.held = move card
+        a.holding = true
+        a.sorting = false
+    }
+}
+
+fn tap(mut a: App, block: str, x: f32, y: f32) {
+    let found = found_hit(a, block, x, y)
+    let act = found.0.clone()
+    let n = found.1
+    // A tap anywhere else puts the sheet away.
+    if (a.holding || a.sorting) && block != "sheet" && act != "tab" { a.holding = false; a.sorting = false; return }
+    match act {
+        "back" => back(mut a)
+        "tab" => {
+            let tabs: [Tab; 4] = [.Home, .Search, .Library, .Settings]
+            if n >= 0 && n < 4 { go_tab(mut a, tabs[n.to_u64()]) }
+        }
+        "target" => switch_target(mut a)
+        "scan" => effect(mut a, "scan")
+        "forget" => forget_tv(mut a, "")
+        "pair" => if a.offer is .Some(o) && !waiting(a, "pair") {
+            target(mut a, o.host, o.port, o.fingerprint)
+            a.note = "Pairing…"
+            // Answers still owed by another TV will not come.
+            a.pending = Map.new<u64, str>()
+            send(mut a, bloodstremio.remote.Request { cmd: "pair", secret: o.secret.clone(), name: a.device.clone() })
+        }
+        "browse" => a.effects.push(Effect { op: "browse", text: "https://${a.tv.signin.link}" })
+        "newcode" => a.tv.effects.push(bloodstremio.core.Effect { op: "signin", id: "" })
+        "retry" => { a.tv.offline = false; a.tv.effects.push(bloodstremio.core.Effect { op: "retry", id: "" }) }
+        "card" => if shown_card(a, n) is .Some(card) { a.open(card, false) }
+        "resume" => if shown_card(a, n) is .Some(card) { a.open(card, true) }
+        "choice" => choose(mut a, n)
+        "action" => if n >= 0 {
+            let actions = a.tv.actions()
+            if n.to_u64() < actions.len() {
+                a.holding = false
+                if actions[n.to_u64()] is .Open {
+                    let card = bloodstremio.core.copy_card(a.tv.held)
+                    a.open(card, false)
+                } else {
+                    bloodstremio.core.act(mut a.tv, actions[n.to_u64()])
+                }
+            }
+        }
+        "filter" => if n < 0 {
+            a.sorting = true
+        } else {
+            let types = a.tv.types()
+            let kind = if n == 0 || n.to_u64() > types.len() { "" } else { types[n.to_u64() - 1].clone() }
+            bloodstremio.core.set_filter(mut a.tv, kind)
+        }
+        "sort" => if n >= 0 {
+            a.sorting = false
+            bloodstremio.core.set_sort(mut a.tv, bloodstremio.core.sort_at(n.to_u64()))
+        }
+        "play" => {
+            a.tv.title.moved = true
+            bloodstremio.core.press_button(mut a.tv.title, .Play, mut a.tv.effects)
+        }
+        "save" => {
+            a.tv.title.moved = true
+            bloodstremio.core.press_button(mut a.tv.title, .Library, mut a.tv.effects)
+        }
+        "season" => if n >= 0 {
+            a.tv.title.moved = true
+            a.tv.title.season = n.to_u64()
+        }
+        "episode" => if n >= 0 && a.tv.title.page is .Some(p) {
+            let list = a.tv.title.episodes()
+            if n.to_u64() < list.len() {
+                let video = p.videos[list[n.to_u64()]].id.clone()
+                a.tv.title.moved = true
+                a.tv.title.autoplay = false
+                a.tv.title.episode = n.to_u64()
+                bloodstremio.core.open_sources(mut a.tv.title, video, mut a.tv.effects)
+            }
+        }
+        "source" => if n >= 0 {
+            let list = a.tv.title.sources()
+            if n.to_u64() < list.len() {
+                a.tv.title.moved = true
+                a.tv.title.source = n.to_u64()
+                bloodstremio.core.play_source(a.tv.title, list[n.to_u64()], mut a.tv.effects)
+            }
+        }
+        "setting" => if n >= 0 {
+            let setting = bloodstremio.core.setting_at(n.to_u64())
+            if !(setting is .SignOut) { a.leaving = false }
+            match setting {
+                .Rows => a.page = .Rows
+                .Update => a.tv.effects.push(bloodstremio.core.Effect { op: "update", id: "" })
+                .SignOut => {
+                    if a.leaving { a.tv.effects.push(bloodstremio.core.Effect { op: "signout", id: "" }) }
+                    a.leaving = !a.leaving
+                }
+                .Phones => {}
+                other => bloodstremio.core.change(mut a.tv, other, false)
+            }
+        }
+        "togglerow" => if n >= 0 {
+            let rows = a.tv.home_rows()
+            if n.to_u64() < rows.len() { bloodstremio.core.toggle_row(mut a.tv, rows[n.to_u64()].key.clone()) }
+        }
+        "trial" => start_trials(mut a)
+        "load" => effect(mut a, "load_model")
+        "back30" => control(mut a, "seek", -30)
+        "forward30" => control(mut a, "seek", 30)
+        "pause" => control(mut a, "pause", 0)
+        "resume_tv" => control(mut a, "resume", 0)
+        "next" => control(mut a, "next", 0)
+        "stop" => control(mut a, "stop", 0)
+        "skip" => control(mut a, "skip", 0)
+        _ => {}
+    }
+}
+
+/// A tapped answer to "which one?".
+fn choose(mut a: App, n: i64) {
+    let .Some(card) = shown_card(a, n) else { return }
+    let wanted = std.mem.take(mut a.wanted)
+    a.page = .None
+    if wanted is .Some(c) { act(mut a, card, c) } else { a.open(card, false) }
+}

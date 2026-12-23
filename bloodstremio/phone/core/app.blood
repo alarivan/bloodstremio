@@ -1,0 +1,567 @@
+/// The phone app's state. The library, titles, sources and settings are the TV's own
+/// (`bloodstremio.core.App`), fed by the same updates; this adds what a finger does to them, where
+/// playback goes (this phone or a paired TV), and the sentences typed or spoken.
+///
+/// The host sends one `Event` at a time and draws the `Frame` it gets back.
+namespace bloodstremio.phone.core
+
+/// What the host keeps between runs: the paired TV and where playback goes.
+@derive(std.Json)
+pub struct Saved {
+    pub host: str = ""
+    pub port: u64 = 0
+    pub fingerprint: str = ""
+    pub token: str = ""
+    pub name: str = ""
+    pub on_tv: bool = false
+}
+
+/// `start` (width, saved, text: the phone's name), `update` (line: the loader's update), `tick`
+/// (once a second while on screen), `tap` and `hold` (block, x, y), `submit` (text), `link` (url),
+/// `reply` (line: from the TV), `lost`, `found` (host, port), `model` (status), `said` (text),
+/// `said_failed`, `handoff` (line: what the player was playing), `back`.
+@derive(std.Json)
+pub struct Event {
+    pub t: str
+    pub width: f32 = 0.0
+    pub saved: str = ""
+    pub block: str = ""
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub text: str = ""
+    pub line: str = ""
+    pub url: str = ""
+    pub host: str = ""
+    pub port: u64 = 0
+    pub status: str = ""
+}
+
+/// What the host is to do: `loader` (`text` is a TV effect for the shared loader), `browse`
+/// (open `text`), `target` (connect to host, port, accepting only that certificate), `send` (a
+/// line to the TV), `find` (look the TV up), `save` (keep `text`), `scan`, `ask_model` (`text`),
+/// `load_model`.
+@derive(std.Json)
+pub struct Effect {
+    pub op: str
+    pub line: str = ""
+    pub host: str = ""
+    pub port: u64 = 0
+    pub fingerprint: str = ""
+    pub text: str = ""
+}
+
+/// A player's report of what it was showing, to carry on with on the TV.
+@derive(std.Json)
+struct Handoff {
+    meta: str = ""
+    kind: str = ""
+    video: str = ""
+    addon: str = ""
+    binge: str = ""
+    position: u64 = 0
+}
+
+@derive(Copy, Eq) pub enum Tab { Home, Search, Library, Settings }
+
+/// What lies over the tabs, other than a title.
+@derive(Copy, Eq) pub enum Page { None, Confirm, Choose, Rows, Trial }
+
+struct Hit {
+    block: str
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    act: str
+    n: i64 = 0
+}
+
+pub struct App {
+    pub tv: bloodstremio.core.App = bloodstremio.core.App {}
+    pub width: f32 = 411.0
+    pub tab: Tab = .Home
+    pub page: Page = .None
+    pub saved: Saved = Saved {}
+    /// What this phone calls itself to the TV.
+    device: str = "Phone"
+    /// The pairing scanned and not yet confirmed or answered.
+    offer: Option<bloodstremio.remote.Pairing> = .None
+    /// Requests sent to the TV and not yet answered, by id.
+    pending: Map<u64, str> = Map.new<u64, str>()
+    next_id: u64 = 1
+    pub online: bool = false
+    pub playing: Option<bloodstremio.remote.Playing> = .None
+    /// The sort list, the held poster's actions.
+    pub sorting: bool = false
+    pub holding: bool = false
+    /// Sign out was tapped once.
+    pub leaving: bool = false
+    pub choices: Vec<bloodstremio.core.Card> = []
+    /// A sentence's play or open, waiting for a search or an episode list.
+    wanted: Option<Command> = .None
+    /// The outcome of the last thing asked.
+    pub note: str = ""
+    pub model: str = "missing"
+    /// The sentence the model is reading.
+    asked: str = ""
+    pub marks: Vec<str> = []
+    pub trying: bool = false
+    pub effects: Vec<Effect> = []
+    /// Posters drawn this frame, by the index a tap gives.
+    shown: Vec<bloodstremio.core.Card> = []
+    hits: Vec<Hit> = []
+}
+
+fn effect(mut a: App, op: str) { a.effects.push(Effect { op: op.clone() }) }
+
+/// Sends a request to the paired TV; its reply is handled by the command's name. While a pairing
+/// waits, the link is at a TV not yet trusted: nothing else is sent, and the pairing carries no token.
+fn send(mut a: App, move r: bloodstremio.remote.Request) {
+    if r.cmd != "pair" {
+        if waiting(a, "pair") { return }
+        r.token = a.saved.token.clone()
+    }
+    r.id = a.next_id
+    a.next_id += 1
+    a.pending.insert(r.id, r.cmd.clone())
+    a.effects.push(Effect { op: "send", line: std.json.encode(r) })
+}
+
+fn waiting(a: App, cmd: str) -> bool {
+    for k in a.pending.keys_view() { if a.pending.lookup(k) is .Some(c) && c == cmd { return true } }
+    false
+}
+
+pub fn App.paired(a: App) -> bool { !a.saved.token.is_empty() }
+
+/// Whether playback goes to the TV.
+pub fn App.on_tv(a: App) -> bool { a.saved.on_tv && a.paired() }
+
+/// A pairing that failed: the link goes back to the TV already paired, if any.
+fn unpaired(mut a: App) {
+    a.offer = .None
+    a.page = .None
+    if a.paired() { target(mut a, a.saved.host, a.saved.port, a.saved.fingerprint) }
+}
+
+fn save(mut a: App) { a.effects.push(Effect { op: "save", text: std.json.encode(a.saved) }) }
+
+fn target(mut a: App, host: str, port: u64, fingerprint: str) {
+    a.effects.push(Effect { op: "target", host: host.clone(), port, fingerprint: fingerprint.clone() })
+}
+
+/// Switches where playback goes; without a paired TV, asks to scan one.
+pub fn switch_target(mut a: App) {
+    if !a.paired() { effect(mut a, "scan"); return }
+    a.saved.on_tv = !a.saved.on_tv
+    a.playing = .None
+    a.note = if a.saved.on_tv { "Playing on ${a.saved.name}" } else { "Playing on this phone" }
+    save(mut a)
+}
+
+pub fn forget_tv(mut a: App, why: str) {
+    a.saved = Saved {}
+    a.pending = Map.new<u64, str>()
+    a.playing = .None
+    a.online = false
+    a.page = .None
+    a.note = why.clone()
+    save(mut a)
+}
+
+/// Whether a title's page shows.
+pub fn App.in_title(a: App) -> bool { a.tv.screen is .Title }
+
+pub fn App.open(mut a: App, card: bloodstremio.core.Card, resume: bool) {
+    a.wanted = .None
+    a.page = .None
+    a.holding = false
+    a.note = ""
+    a.tv.show_title(bloodstremio.core.copy_card(card), resume, "")
+}
+
+pub fn go_tab(mut a: App, tab: Tab) {
+    a.tab = tab
+    a.tv.screen = .Home
+    a.page = .None
+    a.sorting = false
+    a.holding = false
+    a.leaving = false
+    a.wanted = .None
+    a.note = ""
+    if tab is .Settings { a.tv.effects.push(bloodstremio.core.Effect { op: "check", id: "" }) }
+}
+
+pub fn App.wants_back(a: App) -> bool {
+    a.holding || a.sorting || a.page != .None || a.in_title() || a.tab != .Home
+}
+
+pub fn back(mut a: App) {
+    a.note = ""
+    if a.holding { a.holding = false; return }
+    if a.sorting { a.sorting = false; return }
+    if a.page != .None {
+        if a.page is .Confirm { a.offer = .None }
+        if a.page is .Trial { a.trying = false }
+        a.page = .None
+        a.wanted = .None
+        return
+    }
+    if a.in_title() {
+        // From a series' sources, back to its episodes.
+        if !a.tv.title.sources_for.is_empty() && a.tv.title.is_series() {
+            a.tv.title.moved = true
+            bloodstremio.core.close_sources(mut a.tv.title)
+        } else {
+            a.tv.screen = .Home
+        }
+        return
+    }
+    if a.tab != .Home { go_tab(mut a, .Home) }
+}
+
+pub fn App.event(mut a: App, e: Event) {
+    match e.t {
+        "start" => {
+            if e.width > 200.0 { a.width = e.width }
+            if bloodstremio.remote.is_name(e.text) { a.device = e.text.clone() }
+            if !e.saved.is_empty() {
+                let s = std.json.decode<Saved>(e.saved) catch { std.json.Bad { .. } => Saved {} }
+                if bloodstremio.remote.is_home_address(s.host) && !s.token.is_empty() {
+                    a.saved = move s
+                    target(mut a, a.saved.host, a.saved.port, a.saved.fingerprint)
+                }
+            }
+        }
+        "update" => loaded(mut a, e.line)
+        "tick" => tick(mut a)
+        "tap" => tap(mut a, e.block, e.x, e.y)
+        "hold" => hold(mut a, e.block, e.x, e.y)
+        "submit" => submit(mut a, e.text)
+        "link" => if waiting(a, "pair") {
+        } else if bloodstremio.remote.parse_pairing(e.url) is .Some(p) {
+            a.offer = .Some(move p)
+            a.page = .Confirm
+        } else {
+            a.note = "That code isn't a Bloodstremio TV."
+        }
+        "reply" => reply(mut a, e.line)
+        "lost" => {
+            a.online = false
+            let pairing = waiting(a, "pair")
+            a.pending = Map.new<u64, str>()
+            if pairing { a.note = "Couldn't reach the TV. Is your phone on the same Wi-Fi?"; unpaired(mut a) }
+            if a.on_tv() { effect(mut a, "find") }
+        }
+        "found" => if a.paired() && bloodstremio.remote.is_home_address(e.host) && e.port > 0 && e.port < 65536 {
+            a.saved.host = e.host.clone()
+            a.saved.port = e.port
+            save(mut a)
+            target(mut a, a.saved.host, a.saved.port, a.saved.fingerprint)
+        }
+        "model" => a.model = e.status.clone()
+        "said" => said(mut a, read_answer(e.text))
+        "said_failed" => said(mut a, .None)
+        "handoff" => handoff(mut a, e.line)
+        "back" => back(mut a)
+        _ => {}
+    }
+    deliver(mut a)
+}
+
+/// Passes on what the title, search and settings logic asked for: playback to the TV when that is
+/// the target, the rest to the loader.
+fn deliver(mut a: App) {
+    let out = a.tv.take_effects()
+    for e in out {
+        // The TV's home shows details of the focused poster; the phone has no such place.
+        if e.op == "meta" { continue }
+        if e.op == "play" && a.on_tv() {
+            a.note = "Playing ${e.label} on ${a.saved.name}"
+            send(mut a, bloodstremio.remote.Request {
+                cmd: "play", title: e.id.clone(), kind: e.kind.clone(), video: e.video.clone()
+                addon: e.addon.clone(), binge: e.binge.clone(), seconds: (e.position / 1000).to_i64()
+            })
+            continue
+        }
+        a.effects.push(Effect { op: "loader", text: std.json.encode(e) })
+    }
+}
+
+fn loaded(mut a: App, line: str) {
+    let u = std.json.decode<bloodstremio.core.Update>(line) catch { std.json.Bad { .. } => return }
+    if u.signed_out is .Some(gone) && gone {
+        a.page = .None
+        a.tab = .Home
+        a.wanted = .None
+        a.holding = false
+    }
+    a.tv.update(move u)
+    // A sentence may be waiting for this: an episode list, or a search's results.
+    let .Some(c) = a.wanted else { return }
+    if a.in_title() {
+        if c.episode > 0 && a.tv.title.page is .Some(page) {
+            let season = c.season
+            let number = c.episode
+            a.wanted = .None
+            for v in page.videos {
+                if v.season == season && v.number == number {
+                    let video = v.id.clone()
+                    bloodstremio.core.place_on(mut a.tv.title, video)
+                    bloodstremio.core.open_sources(mut a.tv.title, video, mut a.tv.effects)
+                    a.tv.title.play_now = true
+                    return
+                }
+            }
+            a.note = "No S${season}E${number} here"
+        }
+        return
+    }
+    if a.tab is .Search && a.tv.search.done && a.tv.search.found == a.tv.search.query { searched(mut a) }
+}
+
+/// A search that answers a play or open: act when one result clearly is it, else let the viewer tap.
+fn searched(mut a: App) {
+    let .Some(c) = std.mem.take(mut a.wanted) else { return }
+    for row in a.tv.search.rows {
+        for card in row.cards {
+            if score(card.name, c.title) >= 95 {
+                let chosen = bloodstremio.core.copy_card(card)
+                act(mut a, chosen, c)
+                return
+            }
+        }
+    }
+    a.note = if a.tv.search.rows.is_empty() { "Nothing found for \"${c.title}\"" } else { "Tap the one you meant" }
+}
+
+fn tick(mut a: App) {
+    if a.on_tv() && !waiting(a, "status") { send(mut a, bloodstremio.remote.Request { cmd: "status" }) }
+}
+
+/// The input: on the search tab a search, elsewhere a sentence.
+fn submit(mut a: App, text: str) {
+    if a.tab is .Search && !a.in_title() {
+        let q = text.trim().lower()
+        if !q.is_empty() { a.wanted = .None; search(mut a, q) }
+        return
+    }
+    a.ask(text)
+}
+
+fn search(mut a: App, query: str) {
+    let q = query.clone()
+    if q.len() > 60 { q = q[0..q.floor_char_boundary(60)].clone() }
+    a.tab = .Search
+    a.tv.screen = .Home
+    a.page = .None
+    a.note = ""
+    a.tv.ask(q)
+}
+
+/// Continue Watching and the library, without repeats.
+fn known(a: App) -> Vec<bloodstremio.core.Card> {
+    let out: Vec<bloodstremio.core.Card> = []
+    let seen = Set.new<str>()
+    for r in a.tv.rows {
+        if r.key != bloodstremio.core.CONTINUE_KEY { continue }
+        for c in r.cards { if seen.insert(c.id.clone()) { out.push(bloodstremio.core.copy_card(c)) } }
+    }
+    if a.tv.library is .Some(all) { for c in all { if seen.insert(c.id.clone()) { out.push(bloodstremio.core.copy_card(c)) } } }
+    out
+}
+
+fn knows(a: App, title: str) -> bool {
+    for c in known(a) { if score(c.name, title) >= 70 { return true } }
+    false
+}
+
+/// A sentence. A plain command runs at once; one naming a title nobody here knows ("that hospital
+/// show") and anything unread goes to the model; without one, to the rules or a search.
+pub fn App.ask(mut a: App, text: str) {
+    let said = text.trim().clone()
+    if said.is_empty() || said.len() > 200 { return }
+    let model = a.model == "ready" && a.asked.is_empty()
+    if understand(said) is .Some(c) {
+        let vague = (c.do == "play" || c.do == "open") && !c.title.is_empty() && !knows(a, c.title)
+        if !(model && vague) {
+            run(mut a, move c)
+            return
+        }
+    }
+    if model {
+        a.asked = said.clone()
+        a.note = "Thinking…"
+        let titles: Vec<str> = []
+        for r in a.tv.rows {
+            if r.key == bloodstremio.core.CONTINUE_KEY { for c in r.cards { titles.push(c.name.clone()) } }
+        }
+        a.effects.push(Effect { op: "ask_model", text: prompt(said, titles.view_of()) })
+        return
+    }
+    search(mut a, said)
+}
+
+fn said(mut a: App, move answer: Option<Command>) {
+    if a.trying { mark(mut a, answer); return }
+    let text = a.asked.clone()
+    if text.is_empty() { return }
+    a.asked = ""
+    a.note = ""
+    let got = move answer
+    if got is .None { got = understand(text) }
+    if std.mem.take(mut got) is .Some(c) {
+        run(mut a, move c)
+    } else {
+        search(mut a, text)
+    }
+}
+
+/// Playback controls act on the TV; a phone playing is not on this screen.
+fn control(mut a: App, action: str, seconds: i64) {
+    if !a.on_tv() { a.note = "Nothing is playing on a TV."; return }
+    send(mut a, bloodstremio.remote.Request { cmd: "control", action: action.clone(), seconds })
+}
+
+fn track(mut a: App, cmd: str, language: str) {
+    if !a.on_tv() { a.note = "Choose it in the player, or in Settings."; return }
+    send(mut a, bloodstremio.remote.Request { cmd: cmd.clone(), language: language.clone() })
+}
+
+pub fn run(mut a: App, move c: Command) {
+    a.note = ""
+    match c.do {
+        "pause" => control(mut a, "pause", 0)
+        "resume" => control(mut a, "resume", 0)
+        "stop" => control(mut a, "stop", 0)
+        "next" => control(mut a, "next", 0)
+        "previous" => control(mut a, "previous", 0)
+        "skip" => control(mut a, "skip", 0)
+        "forward" => control(mut a, "seek", c.seconds)
+        "back" => control(mut a, "seek", -c.seconds)
+        "subtitles" => track(mut a, "subtitles", c.language)
+        "audio" => track(mut a, "audio", c.language)
+        "home" => go_tab(mut a, .Home)
+        "library" => go_tab(mut a, .Library)
+        "search" => { a.wanted = .None; search(mut a, c.title) }
+        "play" => resolve(mut a, move c)
+        "open" => resolve(mut a, move c)
+        _ => a.note = "I didn't get that."
+    }
+}
+
+/// Which title was meant: one the viewer is watching or saved, else the best of a search. Two
+/// equally good are asked about.
+fn resolve(mut a: App, move c: Command) {
+    if c.title.is_empty() {
+        if c.do == "play" { control(mut a, "resume", 0) }
+        return
+    }
+    let best: u64 = 0
+    let top: Vec<bloodstremio.core.Card> = []
+    for card in known(a) {
+        let s = score(card.name, c.title)
+        if s > best { best = s; top = [] }
+        if s == best && s >= 70 { top.push(bloodstremio.core.copy_card(card)) }
+    }
+    if top.len() == 1 { act(mut a, bloodstremio.core.copy_card(top[0]), c); return }
+    if top.len() > 1 {
+        a.choices = move top
+        a.wanted = .Some(move c)
+        a.page = .Choose
+        return
+    }
+    let title = c.title.clone()
+    a.wanted = .Some(move c)
+    search(mut a, title)
+}
+
+/// Opens the chosen title and, for a play, starts it once its sources are in.
+fn act(mut a: App, card: bloodstremio.core.Card, c: Command) {
+    a.open(card, false)
+    if c.do != "play" { return }
+    // A numbered episode needs the episode list to know its id.
+    if c.episode > 0 && card.kind != "movie" {
+        a.wanted = .Some(Command { do: "play", season: c.season, episode: c.episode })
+        return
+    }
+    a.tv.title.play_now = true
+}
+
+/// The player hands what it was showing to the TV.
+fn handoff(mut a: App, line: str) {
+    let h = std.json.decode<Handoff>(line) catch { std.json.Bad { .. } => return }
+    if !a.paired() || !bloodstremio.remote.is_id(h.meta) { return }
+    a.saved.on_tv = true
+    save(mut a)
+    a.note = "Continuing on ${a.saved.name}"
+    send(mut a, bloodstremio.remote.Request {
+        cmd: "play", title: h.meta.clone(), kind: h.kind.clone(), video: h.video.clone()
+        addon: h.addon.clone(), binge: h.binge.clone(), seconds: (h.position / 1000).to_i64()
+    })
+}
+
+fn reply(mut a: App, line: str) {
+    let r = std.json.decode<bloodstremio.remote.Reply>(line) catch { std.json.Bad { .. } => return }
+    let .Some(cmd) = a.pending.remove(r.id) else {
+        // A refusal the TV could not tie to a request.
+        if !r.ok && r.error == "not paired" { forget_tv(mut a, "This TV no longer knows this phone. Scan its code again.") }
+        return
+    }
+    if !r.ok {
+        // A refused pairing says nothing about the TV already paired.
+        if cmd == "pair" { a.note = r.error.clone(); unpaired(mut a); return }
+        if r.error == "not paired" { forget_tv(mut a, "This TV no longer knows this phone. Scan its code again."); return }
+        a.online = true
+        a.note = r.error.clone()
+        return
+    }
+    a.online = true
+    if cmd == "pair" {
+        let .Some(o) = a.offer else { return }
+        a.saved = Saved { host: o.host.clone(), port: o.port, fingerprint: o.fingerprint.clone(), token: r.token.clone(), name: o.name.clone(), on_tv: true }
+        a.offer = .None
+        a.page = .None
+        save(mut a)
+        a.note = "Playing on ${a.saved.name}"
+        return
+    }
+    if cmd == "status" {
+        let status = std.json.decode<bloodstremio.remote.Status>(data_of(line)) catch { std.json.Bad { .. } => return }
+        a.playing = std.mem.take(mut status.playing)
+        return
+    }
+    if !waiting(a, "status") { send(mut a, bloodstremio.remote.Request { cmd: "status" }) }
+}
+
+/// The `data` object of a reply, or an empty one.
+fn data_of(line: str) -> str {
+    let bytes = std.bytes.of_str(line)
+    let raw = try {
+        if std.json.Cursor.new(bytes.view_of()).opt_field("data")? is .Some(d) { std.text.from_utf8_slice(d.raw()?) ?? "{}" } else { "{}" }
+    } catch {
+        std.json.Bad { .. } => "{}"
+    }
+    raw
+}
+
+fn start_trials(mut a: App) {
+    a.page = .Trial
+    a.trying = true
+    a.marks = []
+    next_trial(mut a)
+}
+
+fn next_trial(mut a: App) {
+    let all = trials()
+    if a.marks.len() >= all.len() { a.trying = false; return }
+    a.effects.push(Effect { op: "ask_model", text: prompt(all[a.marks.len()].said, TRIAL_TITLES) })
+}
+
+fn mark(mut a: App, answer: Option<Command>) {
+    let all = trials()
+    if a.marks.len() >= all.len() { return }
+    let got = if answer is .Some(c) { summary(c) } else { "nothing" }
+    a.marks.push(if got == all[a.marks.len()].want { "" } else { move got })
+    next_trial(mut a)
+}

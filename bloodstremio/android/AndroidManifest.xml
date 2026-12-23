@@ -3,12 +3,16 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- The settings' Update row. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- The phone remote: its server runs only while a phone is paired or being paired. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <!-- Addons may hand out plain http links. -->
     <application android:label="Bloodstremio" android:allowBackup="false" android:icon="@drawable/icon" android:banner="@drawable/banner" android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
-        <activity android:name="app.bloodstremio.tv.HomeActivity" android:exported="true" android:launchMode="singleTask"
+        <activity android:name="app.bloodstremio.HomeActivity" android:exported="true" android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
             <meta-data android:name="android.app.lib_name" android:value="bloodstremio" />
             <meta-data android:name="android.app.func_name" android:value="bloodstremio_create" />
@@ -18,12 +22,21 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
-        <receiver android:name="app.bloodstremio.tv.UpdateReceiver" android:exported="false" />
+        <receiver android:name="app.bloodstremio.UpdateReceiver" android:exported="false" />
+        <service android:name="app.bloodstremio.RemoteService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Remote control from a paired phone on the home network" />
+        </service>
+        <receiver android:name="app.bloodstremio.BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
         <!-- `bloodstremio tv-link` hands over the Stremio session key. -->
-        <receiver android:name="app.bloodstremio.tv.AccountReceiver" android:exported="true"
+        <receiver android:name="app.bloodstremio.AccountReceiver" android:exported="true"
             android:permission="android.permission.DUMP" />
         <!-- Started by a computer over adb: only DUMP holders (shell, system) and this app. -->
-        <activity android:name="app.bloodstremio.tv.PlayerActivity" android:exported="true"
+        <activity android:name="app.bloodstremio.PlayerActivity" android:exported="true"
             android:permission="android.permission.DUMP" android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density" />
     </application>

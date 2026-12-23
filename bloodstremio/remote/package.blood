@@ -1,0 +1,3 @@
+/// What a paired phone and the TV say to each other: one JSON line each way over TLS. The TV runs
+/// `parse` on everything it receives; nothing here carries a URL or an account key.
+Package { name: "bloodstremio.remote" }

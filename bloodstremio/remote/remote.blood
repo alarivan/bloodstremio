@@ -1,0 +1,186 @@
+/// The protocol of the phone remote.
+///
+/// Pairing: the TV shows a QR code of `Pairing.url` while its phone screen is open. The phone
+/// connects over TLS, accepts only the certificate whose SHA-256 the code gave, sends `pair` with
+/// the one-time secret and gets a token that every later request carries.
+namespace bloodstremio.remote
+
+pub const PORT: u64 = 47400
+/// A request is one line no longer than this.
+pub const MAX_LINE: u64 = 4096
+pub const SERVICE: str = "_bloodstremio._tcp"
+const MAX_SECONDS: i64 = 86400
+
+/// `title` is a title's id, `video` an episode's; `addon` and `binge` name the source picked on the
+/// phone, and `seconds` is where to start or how far to seek. What each command takes is in `check`.
+@derive(std.Json)
+pub struct Request {
+    pub id: u64 = 0
+    pub cmd: str = ""
+    pub token: str = ""
+    pub secret: str = ""
+    pub name: str = ""
+    pub title: str = ""
+    pub kind: str = ""
+    pub video: str = ""
+    pub addon: str = ""
+    pub binge: str = ""
+    /// `subtitles` and `audio`: the language.
+    pub language: str = ""
+    pub action: str = ""
+    pub seconds: i64 = 0
+}
+
+/// The answer to a request, with the command's result in `data` beside these fields.
+@derive(std.Json)
+pub struct Reply {
+    pub id: u64 = 0
+    pub ok: bool = false
+    pub error: str = ""
+    pub token: str = ""
+}
+
+/// What is playing on the TV.
+@derive(std.Json)
+pub struct Playing {
+    pub id: str = ""
+    pub title: str = ""
+    /// Milliseconds.
+    pub position: u64 = 0
+    pub duration: u64 = 0
+    pub paused: bool = false
+    /// `skip` while an intro or recap can be skipped, `next` while the next episode is offered.
+    pub action: str = ""
+}
+
+@derive(std.Json)
+pub struct Status {
+    pub playing: Option<Playing> = .None
+    /// False while the TV is in standby: nothing can be started on it.
+    pub awake: bool = true
+}
+
+pub struct Invalid {
+    pub why: str
+}
+
+fn invalid(why: str) -> Invalid { Invalid { why: why.clone() } }
+
+fn all(s: str, ok: |u8| -> bool) -> bool {
+    for i in 0..s.len() { if !ok(s.byte(i)) { return false } }
+    true
+}
+
+fn lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+fn alnum(c: u8) -> bool { lower(c) || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') }
+
+/// Stremio ids: `tt0903747`, `tt0903747:1:2`, `kitsu:7442`. No separators of paths or queries.
+pub fn is_id(s: str) -> bool {
+    s.len() >= 1 && s.len() <= 128 && !s.contains("..") && all(s, { c => alnum(c) || c == ':' || c == '_' || c == '-' || c == '.' })
+}
+
+fn is_word(s: str, max: u64) -> bool { s.len() >= 1 && s.len() <= max && all(s, { c => lower(c) }) }
+
+/// Tokens, secrets and fingerprints: URL-safe base64.
+pub fn is_key(s: str, min: u64, max: u64) -> bool {
+    s.len() >= min && s.len() <= max && all(s, { c => alnum(c) || c == '-' || c == '_' })
+}
+
+/// Text a person typed or a device calls itself: no control characters.
+fn is_text(s: str, max: u64) -> bool { s.len() >= 1 && s.len() <= max && all(s, { c => c >= 32 && c != 127 }) }
+
+pub fn is_name(s: str) -> bool { s.len() >= 1 && s.len() <= 40 && all(s, { c => alnum(c) || c == ' ' || c == '-' || c == '_' || c == '.' }) }
+
+/// A request the TV may act on, else why not. Unknown commands and malformed fields are refused.
+pub fn check(r: Request) fails { Invalid } {
+    if r.cmd == "pair" {
+        if !is_key(r.secret, 16, 64) || !is_name(r.name) { fail invalid("bad pairing request") }
+        return
+    }
+    if !is_key(r.token, 32, 64) { fail invalid("not paired") }
+    match r.cmd {
+        "status" => {}
+        "play" => {
+            if !is_id(r.title) || !is_word(r.kind, 16) || !(r.video.is_empty() || is_id(r.video)) { fail invalid("bad title") }
+            if !(r.addon.is_empty() || is_text(r.addon, 200)) || r.binge.len() > 400 || !(r.binge.is_empty() || is_text(r.binge, 400)) { fail invalid("bad source") }
+            if r.seconds < 0 || r.seconds > MAX_SECONDS { fail invalid("bad position") }
+        }
+        "control" => match r.action {
+            "pause" => {}
+            "resume" => {}
+            "stop" => {}
+            "next" => {}
+            "previous" => {}
+            "skip" => {}
+            "seek" => if r.seconds == 0 || r.seconds > MAX_SECONDS || r.seconds < -MAX_SECONDS { fail invalid("bad seek") }
+            _ => fail invalid("unknown control")
+        }
+        "subtitles" => if !is_word(r.language, 8) { fail invalid("bad value") }
+        "audio" => if !is_word(r.language, 8) { fail invalid("bad value") }
+        _ => fail invalid("unknown command")
+    }
+}
+
+pub fn parse(line: [u8]) -> Request fails { Invalid } {
+    if line.len() > MAX_LINE { fail invalid("request too long") }
+    let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => fail invalid("not text") }
+    let r = std.json.decode<Request>(text) catch { std.json.Bad { .. } => fail invalid("not a request") }
+    check(r)?
+    r
+}
+
+/// What the TV's QR code carries.
+@derive(std.Json)
+pub struct Pairing {
+    pub host: str
+    pub port: u64
+    pub fingerprint: str
+    pub secret: str
+    pub name: str
+}
+
+const PREFIX: str = "bloodstremio://pair?"
+
+pub fn Pairing.url(p: Pairing) -> str {
+    "${PREFIX}v=1&h=${p.host}&p=${p.port}&f=${p.fingerprint}&s=${p.secret}&n=${p.name.replace(" ", "+")}"
+}
+
+/// A private or link-local IPv4 address: the only places a TV on the home network can be.
+pub fn is_home_address(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    let b: Vec<u64> = []
+    for p in parts {
+        if p.is_empty() || p.len() > 3 || !all(p, { c => c >= '0' && c <= '9' }) { return false }
+        let n = std.num.parse_u64(p) catch { std.Malformed => return false, std.Overflow => return false }
+        if n > 255 { return false }
+        b.push(n)
+    }
+    b[0] == 10 || (b[0] == 192 && b[1] == 168) || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 169 && b[1] == 254)
+}
+
+/// The pairing a scanned or opened address carries; `None` when it is not one of ours.
+pub fn parse_pairing(url: str) -> Option<Pairing> {
+    if !url.starts_with(PREFIX) || url.len() > 512 { return .None }
+    let p = Pairing { host: "", port: 0, fingerprint: "", secret: "", name: "" }
+    let version = false
+    let query = url[PREFIX.len()..url.len()].clone()
+    for pair in query.split("&") {
+        let eq = pair.find("=") catch { std.NotFound { .. } => return .None }
+        let key = pair[0..eq].clone()
+        let value = pair[eq + 1..pair.len()].clone()
+        match key {
+            "v" => version = value == "1"
+            "h" => p.host = move value
+            "p" => p.port = std.num.parse_u64(value) catch { std.Malformed => return .None, std.Overflow => return .None }
+            "f" => p.fingerprint = move value
+            "s" => p.secret = move value
+            "n" => p.name = value.replace("+", " ")
+            _ => return .None
+        }
+    }
+    let ok = version && is_home_address(p.host) && p.port > 0 && p.port < 65536
+        && is_key(p.fingerprint, 43, 43) && is_key(p.secret, 16, 64) && is_name(p.name)
+    if ok { .Some(move p) } else { .None }
+}

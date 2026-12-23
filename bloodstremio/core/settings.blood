@@ -16,9 +16,9 @@ pub struct Settings {
 }
 
 /// The rows of the settings list, top to bottom.
-@derive(Copy, Eq) pub enum Setting { Autoplay, Skip, Audio, Subtitles, Accent, Upcoming, Rows, Update, SignOut }
+@derive(Copy, Eq) pub enum Setting { Autoplay, Skip, Audio, Subtitles, Accent, Upcoming, Rows, Phones, Update, SignOut }
 
-pub const SETTINGS: u64 = 9
+pub const SETTINGS: u64 = 10
 
 pub fn setting_at(i: u64) -> Setting {
     match i {
@@ -29,7 +29,8 @@ pub fn setting_at(i: u64) -> Setting {
         4 => .Accent
         5 => .Upcoming
         6 => .Rows
-        7 => .Update
+        7 => .Phones
+        8 => .Update
         _ => .SignOut
     }
 }
@@ -43,6 +44,7 @@ pub fn Setting.label(s: Setting) -> str {
         .Accent => "Accent colour"
         .Upcoming => "Show Upcoming"
         .Rows => "Home rows"
+        .Phones => "Phone remote"
         .Update => "Update"
         .SignOut => "Sign out"
     }
@@ -108,7 +110,8 @@ pub fn App.value(s: App, setting: Setting) -> str {
             if r.available > 0 { return "Install version ${r.available}" }
             if r.installed > 0 { "Version ${r.installed}, up to date" } else { "Checking…" }
         }
-        .SignOut => if s.leaving { "Press OK again" } else { "" }
+        .Phones => if s.phones.names.is_empty() { "Off" } else { "${s.phones.names.len()} paired" }
+        .SignOut => if s.leaving { "Press OK again" } else { s.settings.email.clone() }
     }
 }
 
@@ -137,7 +140,7 @@ fn remember(mut s: App, name: str, value: str) {
     s.effects.push(Effect { op: "set", id: name.clone(), label: value.clone() })
 }
 
-fn toggle_row(mut s: App, key: str) {
+pub fn toggle_row(mut s: App, key: str) {
     let hidden: Vec<str> = []
     let was = s.hides(key)
     for k in s.settings.hidden { if k != key { hidden.push(k.clone()) } }
@@ -147,7 +150,7 @@ fn toggle_row(mut s: App, key: str) {
     place_rows(mut s)
 }
 
-fn change(mut s: App, setting: Setting, back: bool) {
+pub fn change(mut s: App, setting: Setting, back: bool) {
     match setting {
         .Autoplay => {
             s.settings.autoplay = if s.settings.autoplay == "off" { "on" } else { "off" }
@@ -174,6 +177,7 @@ fn change(mut s: App, setting: Setting, back: bool) {
         }
         .Upcoming => toggle_row(mut s, UPCOMING_KEY)
         .Rows => {}
+        .Phones => {}
         .Update => {}
         .SignOut => {}
     }
@@ -211,6 +215,11 @@ fn press_settings(mut s: App, key: Key) {
         .Right => change(mut s, setting_at(s.setting), false)
         .Ok => match setting_at(s.setting) {
             .Rows => s.listing = .Some(0)
+            .Phones => {
+                s.screen = .Phone
+                s.leaving = false
+                s.effects.push(Effect { op: "pairing_open", id: "" })
+            }
             .Update => s.effects.push(Effect { op: "update", id: "" })
             .SignOut => {
                 if s.leaving { s.effects.push(Effect { op: "signout", id: "" }) }
@@ -220,5 +229,21 @@ fn press_settings(mut s: App, key: Key) {
         }
         .Back => s.screen = s.came_from
         .Hold => {}
+    }
+}
+
+/// The pairing screen: OK twice removes every paired phone, Back closes pairing.
+fn press_phone(mut s: App, key: Key) {
+    match key {
+        .Ok => if !s.phones.names.is_empty() {
+            if s.leaving { s.effects.push(Effect { op: "unpair", id: "" }) }
+            s.leaving = !s.leaving
+        }
+        .Back => {
+            s.leaving = false
+            s.screen = .Settings
+            s.effects.push(Effect { op: "pairing_close", id: "" })
+        }
+        _ => s.leaving = false
     }
 }

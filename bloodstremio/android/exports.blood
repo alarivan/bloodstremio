@@ -112,139 +112,30 @@ pub fn android_event(
 @export("blood_android_snapshot")
 pub fn android_snapshot(_handle: u64, mut _out: [u8]) -> u64 { 0 }
 
+
+
+
 fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "" }
 
-fn update_json(u: bloodstremio.core.Update) -> str { std.json.encode(u) }
-
-/// What the platform asks for, as JSON: the title a reply is about.
-@derive(std.Json)
-struct About {
-    id: str = ""
-    kind: str = ""
-    video: str = ""
-    name: str = ""
-    poster: str = ""
-    addon: str = ""
-    binge: str = ""
-    rank: u64 = 0
-    total: u64 = 1
-}
-
-/// One playback report, for `account.progress`.
-@derive(std.Json)
-struct Report {
-    video: str
-    position: u64
-    duration: u64
-    jumped: bool = false
-    next: str = ""
-}
-
-fn about(p: [u8]) -> About fails { std.json.Bad } { std.json.decode<About>(utf8(p))? }
-
-/// The ops of `Brain` (Java). `a` is mostly a reply or a library item; `p` a JSON parameter.
-fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad } {
+/// The ops only the TV has, for its phone remote; the rest are the core's.
+fn tv_answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad } {
     match op {
-        0 => std.json.encode(bloodstremio.core.plan(a, p)?)
-        1 => update_json(bloodstremio.core.Update { rows: [bloodstremio.core.continue_row(a, p, now)?] })
-        2 => {
-            let at = about(p)?
-            update_json(bloodstremio.core.Update { rows: [bloodstremio.core.catalog_row(a, at.id, at.name, now)?] })
+        // A phone's request line: as sent when the TV may act on it, else why not.
+        24 => try {
+            std.json.encode(bloodstremio.remote.parse(a)?)
+        } catch {
+            bloodstremio.remote.Invalid { why } => "{\"invalid\":${std.json.encode(why)}}"
         }
-        3 => {
-            let at = about(p)?
-            if bloodstremio.core.meta_card(a, at.id)? is .Some(card) { update_json(bloodstremio.core.Update { metas: [move card] }) } else { "" }
-        }
-        // Where to ask: `a` is the plan.
-        4 => {
-            let plan = std.json.decode<bloodstremio.core.Plan>(utf8(a))?
-            let at = about(p)?
-            std.json.encode(bloodstremio.core.meta_urls(plan.meta, at.kind, at.id))
-        }
-        5 => update_json(bloodstremio.core.Update { library: .Some(bloodstremio.core.library_cards(a)?) })
-        6 => {
-            let at = about(p)?
-            if bloodstremio.core.title_page(a, at.id)? is .Some(page) { update_json(bloodstremio.core.Update { title: .Some(move page) }) } else { "" }
-        }
-        // `a` is the title update op 6 gave, `p` a `datastoreGet` reply for its id.
-        7 => {
-            let u = std.json.decode<bloodstremio.core.Update>(utf8(a))?
-            let item = std.json.Cursor.new(p)
-            let chosen = item.str_or("addon", "")?
-            let binge = item.str_or("binge", "")?
-            if u.title is .Some(page) { update_json(bloodstremio.core.Update { mine: .Some(bloodstremio.core.mine(p, page, chosen, binge)?) }) } else { "" }
-        }
-        8 => {
-            let plan = std.json.decode<bloodstremio.core.Plan>(utf8(a))?
-            let at = about(p)?
-            std.json.encode(bloodstremio.core.stream_addons(plan.stream, at.kind, at.video))
-        }
-        9 => {
-            let at = about(p)?
-            update_json(bloodstremio.core.Update { sources: .Some(bloodstremio.core.sources(a, at.addon, at.name, at.video, at.rank, at.total)?) })
-        }
-        // Account writes (`account/`): `a` is the library item.
-        10 => account.add(a, now)?
-        11 => account.remove(a, now)?
-        12 => {
-            let at = about(p)?
-            account.new_item(at.id, at.kind, at.name, at.poster, at.video == "keep", now)
-        }
-        13 => account.put_body(utf8(p), utf8(a))
-        // `p` is a playback report followed by a newline and the title update of op 6.
-        14 => {
-            let text = utf8(p)
-            let split = text.find("\n") catch { std.NotFound { .. } => return "" }
-            let report = std.json.decode<Report>(text[0..split].clone())?
-            let u = std.json.decode<bloodstremio.core.Update>(text[split + 1..text.len()].clone())?
-            let videos: Vec<account.Video> = []
-            if u.title is .Some(page) {
-                for e in page.videos { videos.push(account.Video { id: e.id.clone(), season: e.season, episode: e.number }) }
-            }
-            account.progress(a, account.Play {
-                video_id: report.video.clone(), videos: account.video_order(videos.view_of())
-                position_ms: report.position, duration_ms: report.duration, jumped: report.jumped
-            }, now)?
-        }
-        15 => account.stopped(a, utf8(p), now)?
-        // Drop from Continue Watching; `p` "seen" when new episodes held it there.
-        20 => {
-            let dropped = account.dismiss(a, now)?
-            if utf8(p) == "seen" { account.seen(std.bytes.of_str(dropped).view_of(), now)? } else { dropped }
-        }
-        // One catalog's answer to a search; `p` names the row, `video` the query.
-        23 => {
-            let at = about(p)?
-            let row = bloodstremio.core.catalog_row(a, at.id, at.name, now)?
-            update_json(bloodstremio.core.Update { found: .Some(bloodstremio.core.Found { query: at.video, rows: [move row] }) })
-        }
-        // Mark the whole title watched (`p` "watched") or not, as Stremio's library does.
-        21 => account.mark(a, "", [], utf8(p) == "watched", now)?
-        // `p` is a JSON array of the calendar replies.
-        22 => update_json(bloodstremio.core.Update { rows: [bloodstremio.core.upcoming_row(a, p, now)?] })
-        // The episode after (16) or before (18) `p` (a video id) in the title update `a`.
-        16 | 18 => {
-            let u = std.json.decode<bloodstremio.core.Update>(utf8(a))?
-            if u.title is .Some(page) { bloodstremio.core.neighbour_video(page, utf8(p), if op == 16 { 1 } else { -1 }) } else { "" }
-        }
-        // Player colours, RGBA in decimal.
-        19 => if bloodstremio.core.accent_named(utf8(a)) is .Some(color) {
-            let theme = bloodstremio.core.palette(color)
-            "$color ${theme.bright} ${theme.fill} ${theme.ink}"
-        } else { "" }
-        // The first item of a `datastoreGet` reply, exactly as sent.
-        17 => {
-            let list = std.json.Cursor.new(a).field("result")?
-            if list.next_elem()? is .Some(item) { utf8(item.raw()?) } else { "" }
-        }
-        _ => ""
+        // The pairing QR code's text; `p` is a `Pairing`.
+        25 => std.json.decode<bloodstremio.remote.Pairing>(utf8(p))?.url()
+        _ => bloodstremio.core.answer(op, a, p, now)?
     }
 }
 
 /// The platform's parsers and account edits (`Brain.java`), callable from any thread.
 @export("bloodstremio_digest")
 pub fn digest(op: u32, a: [u8], b: [u8], c: [u8]) -> bool {
-    let out = answer(op, a, b, utf8(c)) catch { std.json.Bad { .. } => return false }
+    let out = tv_answer(op, a, b, utf8(c)) catch { std.json.Bad { .. } => return false }
     if out.is_empty() { return false }
     provide { Loader } { Loader.emit(out) }
     true

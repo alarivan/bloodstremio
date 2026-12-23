@@ -1,0 +1,59 @@
+namespace bloodstremio.remote
+
+const TOKEN: str = "abcdefghijklmnopqrstuvwxyzABCDEF0123456789-"
+
+fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+fn refused(line: str) -> str {
+    try {
+        let _ = parse(bytes(line).view_of())?
+    } catch {
+        Invalid { why } => return why
+    }
+    ""
+}
+
+fn with(rest: str) -> str { "{\"cmd\":$rest,\"token\":\"$TOKEN\"}" }
+
+test "well-formed requests pass" {
+    for line in [with("\"status\""), with("\"play\",\"title\":\"tt0903747\",\"kind\":\"series\",\"video\":\"tt0903747:1:2\",\"binge\":\"1080p|WEB-DL\",\"seconds\":90"),
+        with("\"control\",\"action\":\"seek\",\"seconds\":-30"), with("\"subtitles\",\"language\":\"en\""),
+        "{\"cmd\":\"pair\",\"secret\":\"abcdefghijklmnop\",\"name\":\"Galaxy S26 Ultra\"}"] {
+        assert refused(line) == ""
+    }
+}
+
+test "everything else is refused" {
+    // No token, a short token, an unknown command.
+    assert refused("{\"cmd\":\"status\"}") == "not paired"
+    assert refused("{\"cmd\":\"status\",\"token\":\"abc\"}") == "not paired"
+    assert refused(with("\"delete\"")) == "unknown command"
+    // The TV no longer reads out the library or searches for a phone.
+    assert refused(with("\"home\"")) == "unknown command" && refused(with("\"search\"")) == "unknown command"
+    // Ids that could walk a path or a query.
+    for bad in ["../x", "tt1/../2", "tt1?x=1", "a b", ""] {
+        assert refused(with("\"play\",\"title\":\"$bad\",\"kind\":\"movie\"")) == "bad title"
+    }
+    assert refused(with("\"control\",\"action\":\"reboot\"")) == "unknown control"
+    assert refused(with("\"control\",\"action\":\"seek\",\"seconds\":99999")) == "bad seek"
+    assert refused(with("\"play\",\"title\":\"tt1\",\"kind\":\"movie\",\"binge\":\"a\\nb\"")) == "bad source"
+    assert refused(with("\"play\",\"title\":\"tt1\",\"kind\":\"movie\",\"seconds\":-1")) == "bad position"
+    assert refused("not json") == "not a request"
+    let long = "{\"cmd\":\""
+    for _ in 0..5000 { long.push("x") }
+    long.push("\"}")
+    assert refused(long) == "request too long"
+}
+
+test "a pairing address goes round and only a home address is accepted" {
+    let p = Pairing { host: "192.168.18.66", port: PORT, fingerprint: "0123456789012345678901234567890123456789abc", secret: "sEcReT-_01234567", name: "BRAVIA 4K" }
+    let url = p.url()
+    let .Some(back) = parse_pairing(url) else { assert false; return }
+    assert back.host == p.host && back.port == p.port && back.fingerprint == p.fingerprint && back.secret == p.secret && back.name == p.name
+    for host in ["8.8.8.8", "172.32.0.1", "192.169.1.1", "example.com", "10.0.0.256", "127.0.0.1"] {
+        assert parse_pairing(url.replace("192.168.18.66", host)).is_none()
+    }
+    assert parse_pairing("https://example.com/pair?v=1").is_none()
+    assert parse_pairing(url.replace("v=1", "v=2")).is_none()
+    assert parse_pairing("$url&x=1").is_none()
+}

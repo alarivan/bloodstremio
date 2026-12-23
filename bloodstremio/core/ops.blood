@@ -1,0 +1,133 @@
+/// The parsers and account edits the Java side calls, by number.
+namespace bloodstremio.core
+
+fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "" }
+
+fn update_json(u: Update) -> str { std.json.encode(u) }
+
+/// What the platform asks for, as JSON: the title a reply is about.
+@derive(std.Json)
+struct About {
+    id: str = ""
+    kind: str = ""
+    video: str = ""
+    name: str = ""
+    poster: str = ""
+    addon: str = ""
+    binge: str = ""
+    rank: u64 = 0
+    total: u64 = 1
+}
+
+/// One playback report, for `account.progress`.
+@derive(std.Json)
+struct Report {
+    video: str
+    position: u64
+    duration: u64
+    jumped: bool = false
+    next: str = ""
+}
+
+fn about(p: [u8]) -> About fails { std.json.Bad } { std.json.decode<About>(utf8(p))? }
+
+/// The ops of `Brain` (Java), the same in both apps. `a` is mostly a reply or a library item; `p` a
+/// JSON parameter; an empty answer means none.
+pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad } {
+    match op {
+        0 => std.json.encode(plan(a, p)?)
+        1 => update_json(Update { rows: [continue_row(a, p, now)?] })
+        2 => {
+            let at = about(p)?
+            update_json(Update { rows: [catalog_row(a, at.id, at.name, now)?] })
+        }
+        3 => {
+            let at = about(p)?
+            if meta_card(a, at.id)? is .Some(card) { update_json(Update { metas: [move card] }) } else { "" }
+        }
+        // Where to ask: `a` is the plan.
+        4 => {
+            let plan = std.json.decode<Plan>(utf8(a))?
+            let at = about(p)?
+            std.json.encode(meta_urls(plan.meta, at.kind, at.id))
+        }
+        5 => update_json(Update { library: .Some(library_cards(a)?) })
+        6 => {
+            let at = about(p)?
+            if title_page(a, at.id)? is .Some(page) { update_json(Update { title: .Some(move page) }) } else { "" }
+        }
+        // `a` is the title update op 6 gave, `p` a `datastoreGet` reply for its id.
+        7 => {
+            let u = std.json.decode<Update>(utf8(a))?
+            let item = std.json.Cursor.new(p)
+            let chosen = item.str_or("addon", "")?
+            let binge = item.str_or("binge", "")?
+            if u.title is .Some(page) { update_json(Update { mine: .Some(mine(p, page, chosen, binge)?) }) } else { "" }
+        }
+        8 => {
+            let plan = std.json.decode<Plan>(utf8(a))?
+            let at = about(p)?
+            std.json.encode(stream_addons(plan.stream, at.kind, at.video))
+        }
+        9 => {
+            let at = about(p)?
+            update_json(Update { sources: .Some(sources(a, at.addon, at.name, at.video, at.rank, at.total)?) })
+        }
+        // Account writes (`account/`): `a` is the library item.
+        10 => account.add(a, now)?
+        11 => account.remove(a, now)?
+        12 => {
+            let at = about(p)?
+            account.new_item(at.id, at.kind, at.name, at.poster, at.video == "keep", now)
+        }
+        13 => account.put_body(utf8(p), utf8(a))
+        // `p` is a playback report followed by a newline and the title update of op 6.
+        14 => {
+            let text = utf8(p)
+            let split = text.find("\n") catch { std.NotFound { .. } => return "" }
+            let report = std.json.decode<Report>(text[0..split].clone())?
+            let u = std.json.decode<Update>(text[split + 1..text.len()].clone())?
+            let videos: Vec<account.Video> = []
+            if u.title is .Some(page) {
+                for e in page.videos { videos.push(account.Video { id: e.id.clone(), season: e.season, episode: e.number }) }
+            }
+            account.progress(a, account.Play {
+                video_id: report.video.clone(), videos: account.video_order(videos.view_of())
+                position_ms: report.position, duration_ms: report.duration, jumped: report.jumped
+            }, now)?
+        }
+        15 => account.stopped(a, utf8(p), now)?
+        // Drop from Continue Watching; `p` "seen" when new episodes held it there.
+        20 => {
+            let dropped = account.dismiss(a, now)?
+            if utf8(p) == "seen" { account.seen(std.bytes.of_str(dropped).view_of(), now)? } else { dropped }
+        }
+        // One catalog's answer to a search; `p` names the row, `video` the query.
+        23 => {
+            let at = about(p)?
+            let row = catalog_row(a, at.id, at.name, now)?
+            update_json(Update { found: .Some(Found { query: at.video, rows: [move row] }) })
+        }
+        // Mark the whole title watched (`p` "watched") or not, as Stremio's library does.
+        21 => account.mark(a, "", [], utf8(p) == "watched", now)?
+        // `p` is a JSON array of the calendar replies.
+        22 => update_json(Update { rows: [upcoming_row(a, p, now)?] })
+        // The episode after (16) or before (18) `p` (a video id) in the title update `a`.
+        16 | 18 => {
+            let u = std.json.decode<Update>(utf8(a))?
+            if u.title is .Some(page) { neighbour_video(page, utf8(p), if op == 16 { 1 } else { -1 }) } else { "" }
+        }
+        // Player colours, RGBA in decimal.
+        19 => if accent_named(utf8(a)) is .Some(color) {
+            let theme = palette(color)
+            "$color ${theme.bright} ${theme.fill} ${theme.ink}"
+        } else { "" }
+        // The first item of a `datastoreGet` reply, exactly as sent.
+        17 => {
+            let list = std.json.Cursor.new(a).field("result")?
+            if list.next_elem()? is .Some(item) { utf8(item.raw()?) } else { "" }
+        }
+        _ => ""
+    }
+}
+

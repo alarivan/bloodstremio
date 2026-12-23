@@ -16,7 +16,7 @@ android {
     sourceSets["main"].apply {
         manifest.srcFile("../android/AndroidManifest.xml")
         res.srcDirs("../android/res")
-        java.srcDirs("../android/java")
+        java.srcDirs("../android/java", "../common/java")
         jniLibs.srcDirs("build/blood/jniLibs")
     }
     // Releases are signed with the publisher's key; other builds with the debug key, which AGP's own
@@ -46,4 +46,5 @@ android {
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.2")
     implementation("androidx.media3:media3-ui:1.11.2")
+    implementation("com.google.zxing:core:3.5.3")
 }

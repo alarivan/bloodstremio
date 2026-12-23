@@ -1,6 +1,6 @@
 # Bloodstremio
 
-A minimal, fast Android TV app for your Stremio account, written in [Blood](https://blood-lang.org).
+A minimal, fast app for your Stremio account on Android TV and Android phones, written in [Blood](https://blood-lang.org).
 
 > **Unofficial.** This project is not affiliated with, endorsed by or supported by Stremio or
 > Smart Code Ltd. "Stremio" is their trademark. It is also not an official Blood or Anomaly project.
@@ -14,6 +14,7 @@ A minimal, fast Android TV app for your Stremio account, written in [Blood](http
 - Your library, with Stremio's sorts and filters. Progress and watched state stay in your account.
 - Episodes and sources, a player with subtitle and audio choice, skip intro and recap, next episode.
 - Sign in by scanning a code with your phone. Everything works with the TV remote.
+- The same on your phone, and it can play on the TV instead: see [Phone](#phone).
 - Optional: drive the TV from a computer with the `bloodstremio` command.
 
 It plays links, not torrents. If your addons only offer torrents, you need a debrid service
@@ -51,9 +52,31 @@ Or from a computer, with ADB debugging on: `adb connect <tv address>:5555`, then
 
 Addons are managed in Stremio itself (phone or web), not in this app.
 
+## Phone
+
+An Android 10 or newer phone with a 64-bit ARM processor. Open this on the phone, allow your browser to
+install apps when Android asks, and sign in to Stremio in the app:
+
+```
+github.com/alarivan/bloodstremio/releases/latest/download/bloodstremio-phone.apk
+```
+
+**Watching on the TV.** On the TV open **Settings, Phone remote**; on the phone tap **This phone** at the
+top and scan the code. Both must be on the same Wi-Fi. While the switch says TV, what you pick on the
+phone plays on the TV, with play, pause, seek and next on the phone. The phone's player also has a
+**Watch on TV** button that carries on where you are.
+
+**Saying what to watch.** The box at the bottom takes typed or dictated sentences ("play The Pitt",
+"back 30"). Plain commands need no AI. For vaguer ones the app uses Gemini Nano, on the phone itself,
+where the phone has it (**Settings, Gemini Nano**).
+
+**Security.** The TV listens on your network only while a phone is paired. The connection is encrypted
+and tied to the code you scanned. A paired phone can start and control playback, nothing else.
+**Settings, Phone remote, Remove paired phones** forgets them all.
+
 ## Update
 
-**Settings, Update** on the TV. A dot on the gear means a newer release is out. The first time,
+**Settings, Update** on the TV or the phone. A dot on the gear means a newer release is out. The first time,
 Android asks you to let Bloodstremio install apps.
 
 ## The computer command (optional)

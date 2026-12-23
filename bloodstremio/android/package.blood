@@ -4,6 +4,7 @@ Package {
     name: "bloodstremio.android"
     deps: [
         Dep { name: "bloodstremio.core" },
+        Dep { name: "bloodstremio.remote" },
         Dep { name: "account", source: .Path { path: "../account" } },
     ]
     ffi: Ffi {

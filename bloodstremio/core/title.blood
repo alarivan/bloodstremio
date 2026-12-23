@@ -36,6 +36,12 @@ pub struct TitleView {
     pub focus: str = ""
     /// The page could not be loaded.
     pub unloaded: bool = false
+    /// Play `wanted`, or what comes next, as soon as a source can be chosen.
+    pub play_now: bool = false
+    /// The source and position a phone asked for.
+    pub asked_addon: str = ""
+    pub asked_binge: str = ""
+    pub asked_position: u64 = 0
 }
 
 pub fn TitleView.is_series(t: TitleView) -> bool { t.card.kind != "movie" }
@@ -98,7 +104,7 @@ pub fn TitleView.episode_tag(t: TitleView, video: str) -> str {
     ""
 }
 
-fn place_on(mut t: TitleView, video: str) {
+pub fn place_on(mut t: TitleView, video: str) {
     if t.page is .Some(p) {
         for i in 0..p.videos.len() {
             if p.videos[i].id != video { continue }
@@ -111,7 +117,7 @@ fn place_on(mut t: TitleView, video: str) {
 }
 
 /// Shows the sources of `video`, asking for them.
-fn open_sources(mut t: TitleView, video: str, mut effects: Vec<Effect>) {
+pub fn open_sources(mut t: TitleView, video: str, mut effects: Vec<Effect>) {
     if video.is_empty() || t.sources_for == video { return }
     t.sources_for = video.clone()
     t.batches = []
@@ -120,7 +126,7 @@ fn open_sources(mut t: TitleView, video: str, mut effects: Vec<Effect>) {
     effects.push(Effect { op: "sources", kind: t.card.kind.clone(), id: t.card.id.clone(), video: video.clone() })
 }
 
-fn close_sources(mut t: TitleView) {
+pub fn close_sources(mut t: TitleView) {
     t.sources_for = ""
     t.batches = []
     t.source = 0
@@ -128,14 +134,14 @@ fn close_sources(mut t: TitleView) {
 }
 
 /// Where the account left off in `video`, unless that is its end.
-fn resume_at(t: TitleView, video: str) -> u64 {
+pub fn resume_at(t: TitleView, video: str) -> u64 {
     if t.mine is .Some(m) && m.video == video && m.time_offset > 1 && (m.duration == 0 || m.time_offset < m.duration / 20 * 19) {
         return m.time_offset
     }
     0
 }
 
-fn play(t: TitleView, at: SourceAt, mut effects: Vec<Effect>) {
+pub fn play_source(t: TitleView, at: SourceAt, mut effects: Vec<Effect>) {
     let source = t.batches[at.batch].list[at.index]
     let tag = t.episode_tag(t.sources_for)
     let name = if t.page is .Some(p) { p.card.name.clone() } else { t.card.name.clone() }
@@ -146,7 +152,7 @@ fn play(t: TitleView, at: SourceAt, mut effects: Vec<Effect>) {
         video: t.sources_for.clone()
         url: source.url.clone()
         label: if tag.is_empty() { move name } else { "$name $tag" }
-        position: resume_at(t, t.sources_for)
+        position: if t.asked_position > 0 { t.asked_position } else { resume_at(t, t.sources_for) }
         addon: source.addon.clone()
         binge: source.binge.clone()
         poster: t.card.poster.clone()
@@ -156,18 +162,51 @@ fn play(t: TitleView, at: SourceAt, mut effects: Vec<Effect>) {
 /// The position among `sources` of the one this TV played last for this title.
 fn remembered(t: TitleView) -> Option<u64> {
     let .Some(m) = t.mine else { return .None }
-    if m.binge.is_empty() { return .None }
+    find_source(t, m.addon, m.binge)
+}
+
+fn find_source(t: TitleView, addon: str, binge: str) -> Option<u64> {
+    if binge.is_empty() { return .None }
     let list = t.sources()
     for i in 0..list.len() {
         let s = t.batches[list[i].batch].list[list[i].index]
-        if s.addon == m.addon && s.binge == m.binge { return .Some(i) }
+        if s.addon == addon && s.binge == binge { return .Some(i) }
     }
     .None
+}
+
+/// Starts what a phone asked for: the source this TV played last when an addon offers it, else the
+/// first one, once no addon that comes before it is still to answer.
+fn play_asked(mut t: TitleView, mut effects: Vec<Effect>) {
+    if t.mine is .None { return }
+    if t.sources_for.is_empty() {
+        if !t.is_series() || t.page is .None { return }
+        let video = if t.wanted.is_empty() { t.resume_video() } else { t.wanted.clone() }
+        place_on(mut t, video)
+        t.wanted = ""
+        open_sources(mut t, video, mut effects)
+        return
+    }
+    let asked = !t.asked_binge.is_empty()
+    let pick: Option<u64> = if asked { find_source(t, t.asked_addon, t.asked_binge) } else { remembered(t) }
+    if pick is .None && t.pending() > 0 {
+        let preferred = asked || (t.mine is .Some(m) && !m.binge.is_empty())
+        let first_answered = t.batches.len() > 0 && t.batches[0].rank == 0 && !t.batches[0].list.is_empty()
+        if preferred || !first_answered { return }
+    }
+    let list = t.sources()
+    t.play_now = false
+    let at = pick ?? 0
+    if at < list.len() {
+        t.source = at
+        play_source(t, list[at], mut effects)
+    }
 }
 
 /// After any answer: place the focus until the remote moves, and play the remembered source for a
 /// Continue Watching press.
 fn settle(mut t: TitleView, mut effects: Vec<Effect>) {
+    if t.play_now { play_asked(mut t, mut effects) }
     if t.moved { return }
     if t.is_series() {
         let video = if !t.wanted.is_empty() { t.wanted.clone() } else if !t.focus.is_empty() { t.focus.clone() } else { t.resume_video() }
@@ -179,7 +218,7 @@ fn settle(mut t: TitleView, mut effects: Vec<Effect>) {
         t.source = i
         if t.autoplay && t.mine is .Some(m) && m.video == t.sources_for && m.time_offset > 0 {
             t.autoplay = false
-            play(t, t.sources()[i], mut effects)
+            play_source(t, t.sources()[i], mut effects)
         }
     }
     if t.autoplay && !t.sources_for.is_empty() && t.pending() == 0 && t.mine is .Some { t.autoplay = false }
@@ -189,6 +228,7 @@ fn settle(mut t: TitleView, mut effects: Vec<Effect>) {
 pub fn TitleView.press(mut t: TitleView, key: Key, mut effects: Vec<Effect>) -> bool {
     t.moved = true
     t.autoplay = false
+    t.play_now = false
     if key is .Back {
         // Back from an episode's sources returns to the episodes.
         if !t.sources_for.is_empty() && t.is_series() { close_sources(mut t); return true }
@@ -228,7 +268,7 @@ pub fn TitleView.press(mut t: TitleView, key: Key, mut effects: Vec<Effect>) -> 
                     let episodes = t.episodes()
                     if at < episodes.len() && t.page is .Some(p) { open_sources(mut t, p.videos[episodes[at]].id.clone(), mut effects) }
                 } else if at < listed {
-                    play(t, t.sources()[at], mut effects)
+                    play_source(t, t.sources()[at], mut effects)
                 }
                 _ => {}
             }
@@ -241,13 +281,13 @@ fn select(mut t: TitleView, at: u64) {
     if t.sources_for.is_empty() { t.episode = at } else { t.source = at }
 }
 
-fn press_button(mut t: TitleView, button: Button, mut effects: Vec<Effect>) {
+pub fn press_button(mut t: TitleView, button: Button, mut effects: Vec<Effect>) {
     match button {
         .Play => {
             let video = t.resume_video()
             if t.sources_for == video {
                 let list = t.sources()
-                if list.len() > 0 { play(t, list[remembered(t) ?? 0], mut effects) }
+                if list.len() > 0 { play_source(t, list[remembered(t) ?? 0], mut effects) }
             } else {
                 place_on(mut t, video)
                 t.moved = false

@@ -203,7 +203,7 @@ test "the settings change values, hide Home rows and ask the TV to remember them
     // The update row installs the release the platform reports.
     s.update(Update { screen: "settings", release: .Some(Release { installed: 3, available: 4 }) })
     let _ = s.take_effects()
-    for _ in 0..7 { assert s.press(.Down) }
+    for _ in 0..8 { assert s.press(.Down) }
     assert texts(shown(s)).contains("Install version 4")
     assert s.press(.Ok) && ops(s.take_effects()) == "update:"
 }
@@ -475,7 +475,7 @@ test "Sign out takes a second press" {
     let s = App {}
     s.update(Update { screen: "settings" })
     let _ = s.take_effects()
-    for _ in 0..8 { assert s.press(.Down) }
+    for _ in 0..9 { assert s.press(.Down) }
     assert s.press(.Ok) && s.take_effects().len() == 0 && texts(shown(s)).contains("Press OK again")
     // Moving away forgets the first press.
     assert s.press(.Up) && s.press(.Down) && s.press(.Ok) && s.take_effects().len() == 0
@@ -501,4 +501,57 @@ test "a title with no sources says why" {
     assert texts(shown(s)).contains("None of your")
     s.update(Update { sources: .Some(SourceBatch { video: "tt1", rank: 0, total: 1, failed: true }) })
     assert texts(shown(s)).contains("Couldn't reach your")
+}
+
+fn mine_of(binge: str) -> Mine { Mine { id: "tt1", addon: "a", binge: binge.clone() } }
+
+fn offer(rank: u64, total: u64, binges: [str]) -> SourceBatch {
+    let list: Vec<Source> = []
+    for b in binges { list.push(Source { addon: "a", name: "n", detail: "", url: "https://x/$b", binge: b.clone() }) }
+    SourceBatch { video: "tt1", rank, total, list: move list }
+}
+
+test "a phone's play starts the remembered source, else the first, and waits only when it must" {
+    // Nothing remembered: the first addon's first source, without waiting for the second.
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "movie", id: "tt1", play: true }), mine: .Some(mine_of("")) })
+    let _ = s.take_effects()
+    s.update(Update { sources: .Some(offer(0, 2, ["x", "y"])) })
+    let played = s.take_effects()
+    assert played.len() == 1 && played[0].op == "play" && played[0].url == "https://x/x"
+    // Remembered in the second addon: wait for it.
+    let w = App {}
+    w.update(Update { open: .Some(Open { kind: "movie", id: "tt1", play: true }), mine: .Some(mine_of("z")) })
+    let _ = w.take_effects()
+    w.update(Update { sources: .Some(offer(0, 2, ["x"])) })
+    assert w.take_effects().len() == 0
+    w.update(Update { sources: .Some(offer(1, 2, ["z"])) })
+    let late = w.take_effects()
+    assert late.len() == 1 && late[0].url == "https://x/z"
+    // The remote taking over cancels it.
+    let r = App {}
+    r.update(Update { open: .Some(Open { kind: "movie", id: "tt1", play: true }), mine: .Some(mine_of("")) })
+    let _ = r.take_effects()
+    assert r.press(.Up)
+    r.update(Update { sources: .Some(offer(0, 1, ["x"])) })
+    assert r.take_effects().len() == 0
+}
+
+test "the phone screen opens and closes pairing, and removing phones takes a second press" {
+    let s = App {}
+    s.update(Update { screen: "settings", phones: .Some(Phones { names: ["Galaxy"] }) })
+    let _ = s.take_effects()
+    for _ in 0..7 { assert s.press(.Down) }
+    assert s.press(.Ok) && s.screen is .Phone && ops(s.take_effects()) == "pairing_open:"
+    assert s.press(.Ok) && s.take_effects().len() == 0 && s.press(.Ok) && ops(s.take_effects()) == "unpair:"
+    assert s.press(.Back) && s.screen is .Settings && ops(s.take_effects()) == "pairing_close:"
+}
+
+test "a phone's named source and position win over what the TV remembers" {
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "movie", id: "tt1", play: true, addon: "a", binge: "y", position: 5000 }), mine: .Some(mine_of("x")) })
+    let _ = s.take_effects()
+    s.update(Update { sources: .Some(offer(0, 1, ["x", "y"])) })
+    let played = s.take_effects()
+    assert played.len() == 1 && played[0].url == "https://x/y" && played[0].position == 5000
 }

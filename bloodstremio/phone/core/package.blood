@@ -1,0 +1,9 @@
+/// The phone remote's brain: its screens, taps, what a sentence means and what the TV answers. No
+/// platform code, so `blood test` runs on this machine and an iPhone host can use it unchanged.
+Package {
+    name: "bloodstremio.phone.core"
+    deps: [
+        Dep { name: "bloodstremio.core", source: .Path { path: "../../core" } },
+        Dep { name: "bloodstremio.remote", source: .Path { path: "../../remote" } },
+    ]
+}

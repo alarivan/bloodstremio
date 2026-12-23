@@ -185,7 +185,7 @@ pub fn wrap(body: str, width: f32, lines: u64, measure: |str| -> f32) -> Vec<str
 }
 
 /// Runtime, years, rating and genres, parted by `gap`.
-fn meta_line(c: Card, gap: str) -> str {
+pub fn meta_line(c: Card, gap: str) -> str {
     let out = ""
     for part in [c.runtime.clone(), c.year.clone()] {
         if part.is_empty() { continue }
@@ -266,8 +266,8 @@ fn icon(mut g: Group, x: f32, y: f32, w: u32, h: u32, color: u32, name: str) {
 
 const LIST_X: f32 = 40.0
 const LIST_W: f32 = 600.0
-const LIST_Y: f32 = 96.0
-const LIST_ROW: f32 = 44.0
+const LIST_Y: f32 = 92.0
+const LIST_ROW: f32 = 42.0
 /// Rows of the list of Home rows on screen at once.
 const LIST_SHOWN: u64 = 9
 
@@ -301,17 +301,14 @@ fn settings_screen(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32
         let setting = setting_at(i)
         let focused = on_list && i == s.setting
         let value = s.value(setting)
-        let turns = !(setting is .Update || setting is .SignOut)
-        let shown = if setting is .Rows { "$value  ›" } else if focused && turns { "‹  $value  ›" } else { value.clone() }
+        let turns = !(setting is .Update || setting is .SignOut || setting is .Phones)
+        let shown = if setting is .Rows || setting is .Phones { "$value  ›" } else if focused && turns { "‹  $value  ›" } else { value.clone() }
         let y = LIST_Y + float(i) * LIST_ROW
         setting_row(mut fixed, y, setting.label(), shown, focused, a, measure)
         if setting is .Accent {
             let w = measure(shown, 15.0, REGULAR)
             gradient(mut fixed, LIST_X + LIST_W - 18.0 - w - 24.0, y + (LIST_ROW - 4.0 - 14.0) / 2.0, 14.0, 14.0, 7.0, a.lead, a.tail)
         }
-    }
-    if !s.settings.email.is_empty() {
-        text(mut fixed, LIST_X + 18.0, 498.0, 13.0, REGULAR, FAINT, "Signed in as ${s.settings.email}")
     }
     scene.groups.push(move fixed)
 }
@@ -491,7 +488,7 @@ fn chip(mut g: Group, x: f32, label: str, chosen: bool, focused: bool, measure: 
     x + w + 36.0
 }
 
-fn type_label(kind: str) -> str {
+pub fn type_label(kind: str) -> str {
     match kind {
         "" => "All"
         "movie" => "Movies"
@@ -601,7 +598,7 @@ const EPISODE_H: f32 = 56.0
 const SOURCE_H: f32 = 76.0
 
 /// Whether a line has flag emoji (pairs of regional indicators, U+1F1E6..U+1F1FF).
-fn has_flags(line: str) -> bool {
+pub fn has_flags(line: str) -> bool {
     let b: [u8] = line
     if b.len() < 4 { return false }
     for i in 0..b.len() - 3 { if regional(b, i) { return true } }
@@ -653,7 +650,7 @@ fn lines_of(body: str, width: f32, max: u64, size: f32, measure: |str, f32, u32|
 }
 
 /// `2026-03-12T…` as `12 Mar 2026`.
-fn date(iso: str) -> str {
+pub fn date(iso: str) -> str {
     if iso.len() < 10 { return "" }
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     let month = std.num.parse_u64(iso[5..7]) catch { std.Malformed => return "", std.Overflow => return "" }
@@ -887,18 +884,31 @@ fn source_panel(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, 
     scene.groups.push(move list)
 }
 
-/// Structured addon convention: resolution ⚡ 👤count | type, then size | codec | audio | group | flags.
-/// Other providers keep their own lines rather than guessing the meaning of arbitrary emoji.
-fn release_row(mut g: Group, s: Source, y: f32, active: bool, multiple: bool, measure: |str, f32, u32| -> f32) -> bool {
+/// What a source's lines say, when they follow the usual addon convention: resolution ⚡ 👤count |
+/// type, then size | codec | audio | group | flags.
+pub struct Offer {
+    pub quality: str
+    pub cached: bool = false
+    pub seeders: str = ""
+    pub size: str
+    /// Release group (or type) and, with several addons, the addon.
+    pub group: str
+    pub tech: str = ""
+    /// Runs of flag emoji: audio, then subtitles.
+    pub flags: Vec<str> = []
+}
+
+/// `None` for other providers, whose own lines are shown as they are.
+pub fn offer_of(s: Source, multiple: bool) -> Option<Offer> {
     let parts = s.name.split(" | ")
     let fields = s.detail.replace("\n", " | ").split(" | ")
-    if parts.len() != 2 || fields.is_empty() { return false }
+    if parts.len() != 2 || fields.is_empty() { return .None }
     let tokens = parts[0].split(" ")
-    if tokens.len() == 0 { return false }
+    if tokens.len() == 0 { return .None }
     let quality = if tokens[0] == "2160p" { "4K" } else { tokens[0].clone() }
-    if quality != "4K" && quality != "1080p" && quality != "720p" && quality != "576p" && quality != "480p" && quality != "360p" && quality != "240p" { return false }
+    if quality != "4K" && quality != "1080p" && quality != "720p" && quality != "576p" && quality != "480p" && quality != "360p" && quality != "240p" { return .None }
     let size = fields[0]
-    if !size.ends_with("B") { return false }
+    if !size.ends_with("B") { return .None }
     let seed = ""
     let cached = false
     for i in 1..tokens.len() {
@@ -906,9 +916,9 @@ fn release_row(mut g: Group, s: Source, y: f32, active: bool, multiple: bool, me
         if token.is_empty() { continue }
         if token == "⚡" || token == "⚡️" { cached = true; continue }
         if token.starts_with("👤") && token.len() > 4 {
-            let n = std.num.parse_u64(token[4..token.len()]) catch { std.Malformed => return false, std.Overflow => return false }
+            let n = std.num.parse_u64(token[4..token.len()]) catch { std.Malformed => return .None, std.Overflow => return .None }
             seed = if n == 1 { "1 seeder" } else { "$n seeders" }
-        } else { return false }
+        } else { return .None }
     }
     let group: Vec<str> = []
     let tech: Vec<str> = []
@@ -937,6 +947,15 @@ fn release_row(mut g: Group, s: Source, y: f32, active: bool, multiple: bool, me
     if !codec.is_empty() { tech.push(move codec) }
     for f in range { tech.push(f.clone()) }
     for f in audio { tech.push(f.clone()) }
+    .Some(Offer { quality: quality.clone(), cached, seeders: move seed, size: size.clone(), group: std.text.join(group, " · "), tech: std.text.join(tech, " · "), flags: move flags })
+}
+
+fn release_row(mut g: Group, s: Source, y: f32, active: bool, multiple: bool, measure: |str, f32, u32| -> f32) -> bool {
+    let .Some(o) = offer_of(s, multiple) else { return false }
+    let quality = o.quality.clone()
+    let size = o.size.clone()
+    let seed = o.seeders.clone()
+    let cached = o.cached
     let sx = 912.0 - measure(size, 16.0, SEMIBOLD)
     let px = 912.0 - measure(seed, 12.0, REGULAR)
     if sx < 640.0 || px < 640.0 || measure(quality, 14.5, BOLD) > 52.0 { return false }
@@ -945,14 +964,14 @@ fn release_row(mut g: Group, s: Source, y: f32, active: bool, multiple: bool, me
     else { stroke(mut g, 476.0, y + 12.0, 54.0, 24.0, 6.0, 1.0, 0xFFFFFF38) }
     center(mut g, 503.0, y + 14.0, 14.5, BOLD, if quality == "4K" { BG } else if quality == "1080p" { WHITE } else { DIM }, quality, measure)
     if cached { center(mut g, 503.0, y + 43.0, 12.0, SEMIBOLD, 0x63D492FF, "Cached", measure) }
-    text(mut g, 546.0, y + 8.0, 16.0, BOLD, WHITE, one(std.text.join(group, " · "), sx - 558.0, 16.0, BOLD, measure))
+    text(mut g, 546.0, y + 8.0, 16.0, BOLD, WHITE, one(o.group, sx - 558.0, 16.0, BOLD, measure))
     text(mut g, sx, y + 8.0, 16.0, SEMIBOLD, WHITE, size)
     if !seed.is_empty() { text(mut g, px, y + 30.0, 12.0, REGULAR, DIM, seed) }
-    if tech.len() > 0 { text(mut g, 546.0, y + 30.0, 13.0, 1, if active { WHITE } else { HEADING }, one(std.text.join(tech, " · "), px - 558.0, 13.0, 1, measure)) }
+    if !o.tech.is_empty() { text(mut g, 546.0, y + 30.0, 13.0, 1, if active { WHITE } else { HEADING }, one(o.tech, px - 558.0, 13.0, 1, measure)) }
     let x: f32 = 546.0
     let shown: u64 = 0
     let hidden: u64 = 0
-    for run in flags {
+    for run in o.flags {
         let line = ""
         let bytes: [u8] = run
         let i: u64 = 0
@@ -977,6 +996,37 @@ fn release_row(mut g: Group, s: Source, y: f32, active: bool, multiple: bool, me
     }
     if hidden > 0 { text(mut g, x, y + 50.0, 12.0, SEMIBOLD, DIM, "+$hidden") }
     true
+}
+
+/// Pairing a phone: the QR code it scans, and who is paired already.
+fn phone_screen(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
+    let g = Group { id: FIXED }
+    switcher(s, mut g, a, measure)
+    text(mut g, LIST_X, 34.0, 24.0, BOLD, WHITE, "Phone remote")
+    box(mut g, LIST_X, 96.0, 300.0, 300.0, 16.0, 0xFFFFFFFF)
+    if s.phones.url.is_empty() {
+        // A note says why there is no code: a phone just paired, or the code ran out.
+        let why = if s.phones.note.is_empty() { "Starting…" } else { "Press Back and OK for a new code" }
+        center(mut g, LIST_X + 150.0, mid(96.0, 300.0, 14.0), 14.0, REGULAR, BG, why, measure)
+    } else {
+        g.items.push(Item.Picture { x: LIST_X + 10.0, y: 106.0, w: 280.0, h: 280.0, radius: 0.0, url: "qr:${s.phones.url}" })
+    }
+    let x = LIST_X + 340.0
+    let steps = ["1.  Open Bloodstremio on your phone.", "2.  Tap This phone, at the top, and scan this code.", "Your phone and TV must be on the same Wi-Fi."]
+    for i in 0..3 { text(mut g, x, 108.0 + float(i) * 34.0, 16.0, REGULAR, if i == 2 { DIM } else { WHITE }, steps[i]) }
+    if !s.phones.note.is_empty() { text(mut g, x, 224.0, 16.0, SEMIBOLD, a.bright, one(s.phones.note, 500.0, 16.0, SEMIBOLD, measure)) }
+    if s.phones.names.is_empty() {
+        text(mut g, x, 270.0, 14.0, REGULAR, FAINT, "No phone is paired.")
+    } else {
+        text(mut g, x, 270.0, 14.0, REGULAR, FAINT, "Paired")
+        for i in 0..std.num.min(s.phones.names.len(), 4) {
+            text(mut g, x, 294.0 + float(i) * 24.0, 15.0, REGULAR, WHITE, one(s.phones.names[i], 500.0, 15.0, REGULAR, measure))
+        }
+        let label = if s.leaving { "Press OK again to remove" } else { "Remove paired phones" }
+        focus(mut g, x, 404.0, 260.0, 36.0, 10.0, a)
+        text(mut g, x + 16.0, mid(404.0, 36.0, 15.0), 15.0, SEMIBOLD, WHITE, label)
+    }
+    scene.groups.push(move g)
 }
 
 /// The code to approve on a phone, as a QR image and as an address to type.
@@ -1010,6 +1060,7 @@ pub fn App.scene(s: App, measure: |str, f32, u32| -> f32) -> Scene {
         .Search => search_screen(s, mut scene, a, measure)
         .Title => title_screen(s.title, mut scene, a, measure)
         .Settings => settings_screen(s, mut scene, a, measure)
+        .Phone => phone_screen(s, mut scene, a, measure)
     }
     if s.quick is .Some(at) { scene.groups.push(quick_menu(s, at, a, measure)) }
     scene

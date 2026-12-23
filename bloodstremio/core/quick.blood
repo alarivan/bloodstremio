@@ -34,6 +34,7 @@ fn focused_card(s: App) -> Option<Card> {
         }
         .Title => .None
         .Settings => .None
+        .Phone => .None
     }
 }
 
@@ -99,7 +100,7 @@ fn write(mut s: App, what: str) {
     })
 }
 
-fn act(mut s: App, action: Action) {
+pub fn act(mut s: App, action: Action) {
     let id = s.held.id.clone()
     match action {
         // Unlike a short OK on Continue Watching, the menu's Open never starts playing.

@@ -1,0 +1,148 @@
+package app.bloodstremio;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.util.Log;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * What a paired phone may ask: play a title, and control what is playing. Every line is checked by
+ * Blood ({@code bloodstremio.remote.check}) and, but for pairing, carries a token the TV knows.
+ * Requests name titles by id only; nothing here takes a URL, reads the library or changes the account.
+ */
+final class RemoteCommands {
+    private static final String TAG = "BloodstremioRemote";
+
+    /** A request the TV understood and cannot do; the message is shown on the phone. */
+    private static final class Cannot extends Exception {
+        Cannot(String why) {
+            super(why);
+        }
+    }
+
+    private final Context context;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    RemoteCommands(Context context) {
+        this.context = context;
+    }
+
+    JSONObject answer(byte[] line) throws JSONException {
+        byte[] checked = Brain.digest(Brain.REMOTE, line, null, null);
+        JSONObject r = checked == null ? new JSONObject().put("invalid", "not a request") : new JSONObject(Stremio.text(checked));
+        if (r.has("invalid")) return refuse(0, r.getString("invalid"));
+        long id = r.getLong("id");
+        String cmd = r.getString("cmd");
+        if (cmd.equals("pair")) {
+            String token = Phones.pair(context, r.getString("secret"), r.getString("name"));
+            if (token == null) return refuse(id, "That code is no longer valid. Show a new one on the TV.");
+            return ok(id).put("token", token);
+        }
+        if (!Phones.knows(context, r.getString("token"))) return refuse(id, "not paired");
+        try {
+            JSONObject data = run(cmd, r);
+            return ok(id).put("data", data);
+        } catch (Cannot e) {
+            return new JSONObject().put("id", id).put("ok", false).put("error", e.getMessage());
+        }
+    }
+
+    private static JSONObject ok(long id) throws JSONException {
+        return new JSONObject().put("id", id).put("ok", true);
+    }
+
+    private static JSONObject refuse(long id, String why) throws JSONException {
+        return new JSONObject().put("id", id).put("ok", false).put("error", why).put("close", true);
+    }
+
+    private JSONObject run(String cmd, JSONObject r) throws JSONException, Cannot {
+        switch (cmd) {
+            case "status": return status();
+            case "play":
+                show(new JSONObject().put("open", new JSONObject().put("id", r.getString("title"))
+                        .put("kind", r.getString("kind")).put("video", r.getString("video")).put("play", true)
+                        .put("addon", r.getString("addon")).put("binge", r.getString("binge"))
+                        .put("position", r.getLong("seconds") * 1000)));
+                break;
+            case "control": control(r.getString("action"), r.getLong("seconds"), ""); break;
+            case "subtitles": control("sub_lang", 0, r.getString("language")); break;
+            case "audio": control("audio_lang", 0, r.getString("language")); break;
+            default: throw new Cannot("unknown command");
+        }
+        return new JSONObject();
+    }
+
+    private void key() throws Cannot {
+        if (Account.key(context) == null) throw new Cannot("Sign in on the TV first.");
+    }
+
+    private boolean awake() {
+        return context.getSystemService(PowerManager.class).isInteractive();
+    }
+
+    /** Brings the app up showing {@code update}. */
+    private void show(JSONObject update) throws Cannot {
+        key();
+        if (!awake()) throw new Cannot("Turn the TV on first.");
+        boolean blocked = onMain(() -> {
+            // Android 10 and later let an app open itself only while it is on screen.
+            if (Build.VERSION.SDK_INT >= 29 && HomeActivity.current == null && PlayerActivity.current == null) return true;
+            HomeActivity.pending = Stremio.bytes(update.toString());
+            context.startActivity(new Intent(context, HomeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return false;
+        });
+        if (blocked) throw new Cannot("Open Bloodstremio on the TV first.");
+    }
+
+    private void control(String action, long seconds, String value) throws Cannot {
+        String cmd = action.equals("seek") ? "seekby" : action;
+        boolean playing = onMain(() -> {
+            PlayerActivity player = PlayerActivity.current;
+            if (player == null) return false;
+            player.control(cmd, seconds * 1000, value);
+            return true;
+        });
+        if (!playing) throw new Cannot("Nothing is playing.");
+    }
+
+    private JSONObject status() throws Cannot {
+        JSONObject out = onMain(() -> {
+            JSONObject o = new JSONObject();
+            PlayerActivity player = PlayerActivity.current;
+            if (player != null) o.put("playing", player.playing());
+            return o;
+        });
+        try {
+            return out.put("awake", awake());
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Runs on the UI thread, where the screen and the player live, and waits for it. */
+    private <T> T onMain(Callable<T> work) throws Cannot {
+        FutureTask<T> task = new FutureTask<>(work);
+        main.post(task);
+        try {
+            return task.get(5, TimeUnit.SECONDS);
+        } catch (ExecutionException | TimeoutException e) {
+            Log.w(TAG, "screen: " + e.getClass().getSimpleName());
+            throw new Cannot("The TV is busy.");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new Cannot("The TV is busy.");
+        }
+    }
+}

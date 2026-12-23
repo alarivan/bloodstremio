@@ -10,49 +10,13 @@
 
 #include "gles_android.h"
 #include "bloodstremio_home.h"
+#include "../../../../common/native/brain_jni.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "BloodstremioHome", __VA_ARGS__)
-
-// Implemented in Blood (`android/exports.blood`); answers through `bloodstremio_emit`.
-extern bool bloodstremio_digest(uint32_t op, const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len,
-                        const uint8_t *c, size_t c_len);
 
 static JavaVM *g_vm;
 static jobject g_activity;
 static jmethodID g_want_images, g_effect;
-// Where the running `bloodstremio_digest` puts its answer on this thread.
-static _Thread_local JNIEnv *t_env;
-static _Thread_local jbyteArray t_out;
-
-void bloodstremio_emit(const uint8_t *data, size_t len) {
-    if (!t_env) return;
-    t_out = (*t_env)->NewByteArray(t_env, (jsize)len);
-    if (t_out) (*t_env)->SetByteArrayRegion(t_env, t_out, 0, (jsize)len, (const jbyte *)data);
-}
-
-static jbyteArray brain_digest(JNIEnv *env, jclass cls, jint op, jbyteArray a, jbyteArray b, jbyteArray c) {
-    (void)cls;
-    jbyteArray in[3] = { a, b, c };
-    jbyte *p[3] = { NULL, NULL, NULL };
-    jsize n[3] = { 0, 0, 0 };
-    for (int i = 0; i < 3; i++) {
-        if (!in[i]) continue;
-        n[i] = (*env)->GetArrayLength(env, in[i]);
-        p[i] = (*env)->GetByteArrayElements(env, in[i], NULL);
-        if (!p[i]) n[i] = 0;
-    }
-    t_env = env;
-    t_out = NULL;
-    bool ok = bloodstremio_digest((uint32_t)op, (const uint8_t *)p[0], (size_t)n[0], (const uint8_t *)p[1], (size_t)n[1],
-                          (const uint8_t *)p[2], (size_t)n[2]);
-    jbyteArray out = ok ? t_out : NULL;
-    t_env = NULL;
-    t_out = NULL;
-    for (int i = 0; i < 3; i++)
-        if (p[i]) (*env)->ReleaseByteArrayElements(env, in[i], p[i], JNI_ABORT);
-    return out;
-}
-
 static void native_update(JNIEnv *env, jobject self, jbyteArray update) {
     (void)self;
     jsize n = (*env)->GetArrayLength(env, update);
@@ -88,9 +52,7 @@ static void native_image(JNIEnv *env, jobject self, jbyteArray url, jobject bitm
 jint bloodstremio_jni_onload(JavaVM *vm) {
     JNIEnv *env = NULL;
     if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
-    jclass brain = (*env)->FindClass(env, "app/bloodstremio/tv/Brain");
-    const JNINativeMethod natives[] = { { "digest", "(I[B[B[B)[B", (void *)brain_digest } };
-    if (!brain || (*env)->RegisterNatives(env, brain, natives, 1) != 0) return JNI_ERR;
+    if (!brain_register(env)) return JNI_ERR;
     return JNI_VERSION_1_6;
 }
 
@@ -108,7 +70,7 @@ void bloodstremio_home_attach(ANativeActivity *activity) {
     }
     g_want_images = (*env)->GetMethodID(env, cls, "wantImages", "([[B[Z)V");
     if (!g_want_images) (*env)->ExceptionClear(env);
-    g_effect = (*env)->GetMethodID(env, cls, "effect", "([B)V");
+    g_effect = (*env)->GetMethodID(env, cls, "nativeEffect", "([B)V");
     if (!g_effect) (*env)->ExceptionClear(env);
     if (g_activity) (*env)->DeleteGlobalRef(env, g_activity);
     g_activity = (*env)->NewGlobalRef(env, activity->clazz);

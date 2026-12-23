@@ -1,0 +1,52 @@
+/// The phone app's C interface: an app handle, and one step of it (an `Event` in, a `Frame` out,
+/// both JSON, the frame handed to `bloodstremio_phone_emit`). The host calls from one thread.
+namespace bloodstremio.phone.android
+
+extern service Host {
+    fn emit(data: [u8]) = "bloodstremio_phone_emit";
+}
+
+extern service Loader {
+    fn emit(data: [u8]) = "bloodstremio_emit";
+}
+
+/// `jni.c`'s `JNI_OnLoad`: Blood's link script exports only Blood exports, so it comes through here.
+extern service Jni {
+    fn on_load(vm: std.ffi.CSize) -> i32 = "bloodstremio_phone_onload";
+}
+
+@export("JNI_OnLoad")
+pub fn jni_on_load(vm: std.ffi.CSize, _reserved: std.ffi.CSize) -> i32 {
+    provide { Jni } { Jni.on_load(vm) }
+}
+
+@export("bloodstremio_phone_open")
+pub fn open() -> u64 {
+    std.hot.box_new<bloodstremio.phone.core.App>(bloodstremio.phone.core.App {})
+}
+
+/// Applies the event and draws; malformed input changes nothing.
+@export("bloodstremio_phone_step")
+pub fn step(handle: u64, input: [u8]) -> bool {
+    let .Some(app) = std.hot.try_box_take<bloodstremio.phone.core.App>(handle) else { return false }
+    defer { std.hot.box_put<bloodstremio.phone.core.App>(handle, move app) }
+    let text = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => "" }
+    try {
+        app.event(std.json.decode<bloodstremio.phone.core.Event>(text)?)
+    } catch {
+        std.json.Bad { .. } => {}
+    }
+    let out = std.json.encode(app.frame())
+    provide { Host } { Host.emit(out) }
+    true
+}
+
+/// The data operations Java's loader runs on its own threads, as in the TV app.
+@export("bloodstremio_digest")
+pub fn digest(op: u32, a: [u8], b: [u8], c: [u8]) -> bool {
+    let now = std.text.from_utf8_slice(c) ?? ""
+    let out = bloodstremio.core.answer(op, a, b, now) catch { std.json.Bad { .. } => return false }
+    if out.is_empty() { return false }
+    provide { Loader } { Loader.emit(out) }
+    true
+}

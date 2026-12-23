@@ -69,6 +69,7 @@ pub struct Update {
     pub offline: Option<bool> = .None
     /// The id of a title whose page could not be loaded.
     pub unloaded: str = ""
+    pub phones: Option<Phones> = .None
     /// With `screen` = "search": what an agent asked for.
     pub query: str = ""
     /// The app is on screen again (after the player, say).
@@ -165,12 +166,26 @@ pub struct Open {
     pub kind: str
     pub id: str
     pub video: str = ""
+    /// Start playing it, as a paired phone asks: the source it named, else the remembered one, else
+    /// the first; from `position` (milliseconds), else where the account left off.
+    pub play: bool = false
+    pub addon: str = ""
+    pub binge: str = ""
+    pub position: u64 = 0
+}
+
+/// The phone remote: the address the QR code carries while pairing is open, and who is paired.
+@derive(std.Json)
+pub struct Phones {
+    pub url: str = ""
+    pub names: Vec<str> = []
+    pub note: str = ""
 }
 
 /// What the screens ask of the platform.
 @derive(std.Json)
 pub struct Effect {
-    /// `meta` (a card's details), `title`, `sources`, `play`, `accent`, `signin` (a new code), `signout`, `search` (the query in `label`), `retry` or `write` (an account change,
+    /// `meta` (a card's details), `title`, `sources`, `play`, `accent`, `signin` (a new code), `signout`, `search` (the query in `label`), `retry`, `pairing_open`, `pairing_close`, `unpair` or `write` (an account change,
     /// named in `video`: `add`, `remove`, `watched`, `unwatched`, `dismiss` or `dismiss_new`).
     pub op: str
     pub kind: str = ""

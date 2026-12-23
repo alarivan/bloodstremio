@@ -1,0 +1,198 @@
+package app.bloodstremio;
+
+import android.content.Context;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.ExecutorService;
+import java.util.function.Consumer;
+
+/**
+ * Requests to the account and its addons, shared by the screen and the player: what to ask and what
+ * answers mean is Blood's business. All methods block; URLs and the account key are never logged.
+ */
+final class Stremio {
+    private static final String TAG = "BloodstremioHome";
+    static final String API = "https://api.strem.io/api/";
+
+    private static volatile byte[] plan;
+
+    private Stremio() {}
+
+    static byte[] bytes(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    static String text(byte[] b) {
+        return new String(b, StandardCharsets.UTF_8);
+    }
+
+    static String now() {
+        return Instant.now().truncatedTo(ChronoUnit.MILLIS).toString();
+    }
+
+    /** A JSON parameter for an op. */
+    static byte[] about(Object... pairs) {
+        try {
+            JSONObject o = new JSONObject();
+            for (int i = 0; i < pairs.length; i += 2) o.put((String) pairs[i], pairs[i + 1]);
+            return bytes(o.toString());
+        } catch (JSONException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }
+
+    // The account's addons and what they serve, from the last refresh: it holds addon URLs, so it
+    // stays in app-private storage.
+    static byte[] plan(Context context) {
+        byte[] p = plan;
+        if (p == null) {
+            try {
+                p = plan = Http.read(new File(context.getFilesDir(), "plan"));
+            } catch (IOException ignored) {
+                // Not refreshed yet.
+            }
+        }
+        return p;
+    }
+
+    static void setPlan(Context context, byte[] p) {
+        plan = p;
+        try {
+            Http.write(new File(context.getFilesDir(), "plan"), p);
+        } catch (IOException e) {
+            Log.w(TAG, "plan not saved: " + e.getClass().getSimpleName());
+        }
+    }
+
+    static void forgetPlan(Context context) {
+        plan = null;
+        new File(context.getFilesDir(), "plan").delete();
+    }
+
+    private static JSONObject auth(String key) throws JSONException {
+        return new JSONObject().put("authKey", key).put("collection", "libraryItem");
+    }
+
+    /** The library items with these ids, or all of them. */
+    static byte[] library(String key, String... ids) throws IOException {
+        try {
+            JSONArray list = new JSONArray();
+            for (String id : ids) list.put(id);
+            return Http.post(API + "datastoreGet", auth(key).put("ids", list).put("all", ids.length == 0));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Sends one changed item; false when the account did not take it. */
+    static boolean put(String key, byte[] item) {
+        byte[] body = Brain.digest(Brain.PUT_BODY, item, bytes(key), null);
+        if (body == null) return false;
+        try {
+            byte[] reply = Http.post(API + "datastorePut", new JSONObject(text(body)));
+            boolean ok = new JSONObject(text(reply)).getJSONObject("result").optBoolean("success");
+            if (!ok) Log.w(TAG, "account did not accept a change");
+            return ok;
+        } catch (IOException | JSONException e) {
+            Log.w(TAG, "account write failed: " + e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /**
+     * A title's record through the account's meta addons: op META_CARD or TITLE; null when none
+     * knows it. Addons number episodes differently, so one listing {@code video} (the one the
+     * account or the player is at) wins over an earlier one that does not.
+     */
+    static byte[] meta(Context context, int op, String kind, String id, String video) {
+        byte[] p = plan(context);
+        if (p == null) return null;
+        byte[] urls = Brain.digest(Brain.META_URLS, p, about("kind", kind, "id", id), null);
+        if (urls == null) return null;
+        byte[] first = null;
+        try {
+            JSONArray list = new JSONArray(text(urls));
+            for (int i = 0; i < list.length(); i++) {
+                try {
+                    byte[] answer = Brain.digest(op, Http.get(list.getString(i)), about("id", id), null);
+                    if (answer == null) continue;
+                    if (video.isEmpty() || text(answer).contains("\"" + video + "\"")) return answer;
+                    if (first == null) first = answer;
+                } catch (IOException e) {
+                    // The next addon may know it.
+                }
+            }
+        } catch (JSONException e) {
+            Log.w(TAG, "meta urls not understood");
+        }
+        return first;
+    }
+
+    /** The replies to `urls`, fetched together, as one JSON array; a failed one is left out. */
+    static byte[] joined(JSONArray urls, ExecutorService net) throws JSONException, IOException, InterruptedException {
+        List<Future<byte[]>> replies = new ArrayList<>();
+        for (int i = 0; i < urls.length(); i++) {
+            String url = urls.getString(i);
+            replies.add(net.submit(() -> Http.get(url)));
+        }
+        ByteArrayOutputStream all = new ByteArrayOutputStream();
+        all.write('[');
+        for (Future<byte[]> f : replies) {
+            try {
+                byte[] reply = f.get();
+                if (all.size() > 1) all.write(',');
+                all.write(reply);
+            } catch (ExecutionException e) {
+                Log.w(TAG, "episodes not fetched: " + e.getCause().getClass().getSimpleName());
+            }
+        }
+        all.write(']');
+        return all.toByteArray();
+    }
+
+    /** Asks every stream addon at once; each answer goes to `to` as an update, failed ones empty. */
+    static void sources(Context context, String kind, String video, ExecutorService pool, Consumer<byte[]> to) {
+        byte[] p = plan(context);
+        byte[] found = p == null ? null : Brain.digest(Brain.STREAM_ADDONS, p, about("kind", kind, "video", video), null);
+        try {
+            JSONArray addons = found == null ? new JSONArray() : new JSONArray(text(found));
+            int total = addons.length();
+            if (total == 0) {
+                to.accept(bytes(new JSONObject().put("sources",
+                        new JSONObject().put("video", video).put("rank", 0).put("total", 0)).toString()));
+                return;
+            }
+            for (int i = 0; i < total; i++) {
+                JSONObject a = addons.getJSONObject(i);
+                byte[] which = about("addon", a.optString("id"), "name", a.optString("name"), "video", video,
+                        "rank", i, "total", total);
+                String url = a.getString("base");
+                pool.execute(() -> {
+                    byte[] batch = null;
+                    try {
+                        batch = Brain.digest(Brain.SOURCES, Http.get(url), which, null);
+                    } catch (IOException e) {
+                        Log.w(TAG, "an addon did not answer: " + e.getClass().getSimpleName());
+                    }
+                    to.accept(batch != null ? batch : Brain.digest(Brain.SOURCES, bytes("{}"), which, null));
+                });
+            }
+        } catch (JSONException e) {
+            Log.w(TAG, "stream addons not understood");
+        }
+    }
+}

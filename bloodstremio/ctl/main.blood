@@ -6,6 +6,8 @@ const LINK: str = "https://link.stremio.com/api/v2"
 const CINEMETA: str = "https://v3-cinemeta.strem.io"
 const RELEASES: str = "https://api.github.com/repos/alarivan/bloodstremio/releases/latest"
 const PACKAGE: str = "app.bloodstremio.tv"
+/// The Java package of its components, shared with the phone app.
+const CLASSES: str = "app.bloodstremio"
 
 const USAGE: str = """
 bloodstremio link                          connect your Stremio account (open the link it prints)
@@ -563,7 +565,7 @@ fn update() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std
     if release.opt_field("assets")? is .Some(assets) {
         let each = assets
         while each.next_elem()? is .Some(asset) {
-            if asset.str_or("name", "")?.ends_with(".apk") { url = asset.str_or("browser_download_url", "")? }
+            if asset.str_or("name", "")? == "bloodstremio.apk" { url = asset.str_or("browser_download_url", "")? }
         }
     }
     if tag.len() < 2 || url.is_empty() { fail Failed { message: "the latest release has no app" } }
@@ -619,7 +621,7 @@ fn play(id: str, episode: Option<Episode>, pick: Option<u64>) needs { std.sys.En
     let at = resume_at(id, video)?
     // The player saves progress and picks the next episode's source from these.
     let about = "--es meta ${shell_quote(id)} --es type ${shell_quote(t.kind)} --es addon ${shell_quote(found.sources[index].addon)} --es binge ${shell_quote(found.sources[index].binge)} --es file ${shell_quote(found.sources[index].file)}"
-    let started = tv("input keyevent WAKEUP; am start -n $PACKAGE/$PACKAGE.PlayerActivity --es url ${shell_quote(source_url)} --es title ${shell_quote(label)} --es id ${shell_quote(video)} --el position $at $about")?
+    let started = tv("input keyevent WAKEUP; am start -n $PACKAGE/$CLASSES.PlayerActivity --es url ${shell_quote(source_url)} --es title ${shell_quote(label)} --es id ${shell_quote(video)} --el position $at $about")?
     if started.contains("Error") { fail Failed { message: "the TV refused to start the player" } }
     if pick is .Some(_) {
         let kept: Vec<Choice> = []
@@ -655,7 +657,7 @@ fn control(cmd: str, ms: i64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, 
 
 /// Put a screen or a title in front of the viewer.
 fn open_on_tv(extras: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Failed } {
-    let out = tv("input keyevent WAKEUP; am start -n $PACKAGE/.HomeActivity $extras")?
+    let out = tv("input keyevent WAKEUP; am start -n $PACKAGE/$CLASSES.HomeActivity $extras")?
     if out.contains("Error") { fail Failed { message: "the TV app could not open it" } }
     say("On the TV.")?
 }
@@ -701,7 +703,7 @@ fn row(title: str, shown: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process,
 }
 
 fn tv_link() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed } {
-    let out = tv("am broadcast -n $PACKAGE/$PACKAGE.AccountReceiver --es authKey ${shell_quote(auth_key()?)}")?
+    let out = tv("am broadcast -n $PACKAGE/$CLASSES.AccountReceiver --es authKey ${shell_quote(auth_key()?)}")?
     // `am` reports result=0 also when nothing received it; the receiver answers 1.
     if !out.contains("result=1") { fail Failed { message: "the TV app did not accept the account (is it up to date?)" } }
     say("The TV is signed in.")?

@@ -6,7 +6,7 @@ namespace bloodstremio.core
 /// `Hold` is OK held down, on the posters only.
 @derive(Copy, Eq) pub enum Key { Up, Down, Left, Right, Ok, Back, Hold }
 
-@derive(Copy, Eq) pub enum Screen { Home, Library, Search, Title, Settings }
+@derive(Copy, Eq) pub enum Screen { Home, Library, Search, Title, Settings, Phone }
 
 /// Posters per row of the library grid.
 pub const COLS: u64 = 7
@@ -63,6 +63,7 @@ pub struct App {
     pub signed_out: bool = false
     /// The account cannot be reached; what is cached still shows.
     pub offline: bool = false
+    pub phones: Phones = Phones {}
     pub signin: SignIn = SignIn {}
     /// OK was pressed on Sign out once; a second press does it.
     pub leaving: bool = false
@@ -110,13 +111,13 @@ pub fn App.types(s: App) -> Vec<str> {
     []
 }
 
-fn set_sort(mut s: App, sort: Sort) {
+pub fn set_sort(mut s: App, sort: Sort) {
     s.sort = sort
     s.pick = 0
     reorder(mut s)
 }
 
-fn set_filter(mut s: App, kind: str) {
+pub fn set_filter(mut s: App, kind: str) {
     if s.filter == kind { return }
     s.filter = kind.clone()
     s.pick = 0
@@ -272,6 +273,10 @@ pub fn App.press(mut s: App, key: Key) -> bool {
         press_settings(mut s, key)
         return true
     }
+    if s.screen is .Phone {
+        press_phone(mut s, key)
+        return true
+    }
     if s.screen is .Search {
         press_search(mut s, key)
         return true
@@ -332,6 +337,9 @@ pub fn App.update(mut s: App, move u: Update) {
         return
     }
     if std.mem.take(mut u.found) is .Some(found) { s.take_found(move found) }
+    if std.mem.take(mut u.phones) is .Some(phones) { s.phones = move phones }
+    // An agent's intent leaves the pairing screen, and pairing closes with it.
+    if s.screen is .Phone && (!u.screen.is_empty() || u.open is .Some) { s.effects.push(Effect { op: "pairing_close", id: "" }) }
     if u.offline is .Some(lost) {
         s.offline = lost
         // Details that failed to load without a connection are asked for again.
@@ -360,6 +368,10 @@ pub fn App.update(mut s: App, move u: Update) {
     if accent_named(u.accent) is .Some(color) { s.accent = color }
     if u.open is .Some(o) {
         s.show_title(Card { id: o.id.clone(), kind: o.kind.clone() }, false, o.video)
+        s.title.play_now = o.play
+        s.title.asked_addon = o.addon.clone()
+        s.title.asked_binge = o.binge.clone()
+        s.title.asked_position = o.position
     }
     // Back on screen after the player: the title's progress may have moved.
     if s.screen is .Title {

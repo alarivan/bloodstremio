@@ -1,0 +1,280 @@
+/// What a sentence asks for. Common commands are read here, instantly; the rest goes to the phone's
+/// model, whose answer is read into the same `Command` and nothing else.
+namespace bloodstremio.phone.core
+
+/// One thing to do. `do` is one of `ACTIONS`; the other fields are what it takes.
+@derive(std.Json)
+pub struct Command {
+    pub do: str = "unknown"
+    pub title: str = ""
+    pub season: u64 = 0
+    pub episode: u64 = 0
+    pub seconds: i64 = 0
+    /// A subtitle or audio language, or `off`.
+    pub language: str = ""
+}
+
+const ACTIONS: [str; 15] = ["play", "open", "search", "pause", "resume", "stop", "next", "previous", "skip", "forward", "back", "subtitles", "audio", "home", "library"]
+
+/// Lowercase words with no punctuation, one space apart. `:` and `'` stay: they are in titles.
+pub fn normalize(text: str) -> str {
+    let lower = text.lower()
+    let out: Vec<u8> = []
+    for i in 0..lower.len() {
+        let c = lower.byte(i)
+        let keep = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128 || c == ':' || c == '\''
+        if keep { out.push(c) } else if out.len() > 0 && out[out.len() - 1] != ' ' { out.push(' ') }
+    }
+    while out.len() > 0 && out[out.len() - 1] == ' ' { let _ = out.pop() catch { std.NotFound { .. } => break } }
+    std.text.from_utf8_slice(out) catch { std.Malformed { .. } => "" }
+}
+
+fn number(word: str) -> Option<u64> {
+    if word.is_empty() || word.len() > 5 { return .None }
+    for i in 0..word.len() { let c = word.byte(i); if c < '0' || c > '9' { return .None } }
+    .Some(std.num.parse_u64(word) catch { std.Malformed => return .None, std.Overflow => return .None })
+}
+
+pub fn language_code(word: str) -> str {
+    match word {
+        "off" => "off"
+        "none" => "off"
+        "english" => "en"
+        "japanese" => "ja"
+        "korean" => "ko"
+        "spanish" => "es"
+        "french" => "fr"
+        "german" => "de"
+        "italian" => "it"
+        "portuguese" => "pt"
+        "russian" => "ru"
+        "chinese" => "zh"
+        "hindi" => "hi"
+        _ => ""
+    }
+}
+
+fn simple(action: str) -> Command { Command { do: action.clone() } }
+
+fn titled(action: str, words: [str]) -> Command {
+    let c = Command { do: action.clone() }
+    let kept: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let w = words[i]
+        let next: Option<u64> = if i + 1 < words.len() { number(words[i + 1]) } else { .None }
+        if w == "season" && next is .Some(n) { c.season = n; i += 2; continue }
+        if w == "episode" && next is .Some(n) { c.episode = n; i += 2; continue }
+        if season_episode(w) is .Some(both) { c.season = both.0; c.episode = both.1; i += 1; continue }
+        kept.push(w.clone())
+        i += 1
+    }
+    if c.episode > 0 && c.season == 0 { c.season = 1 }
+    c.title = std.text.join(kept, " ")
+    c
+}
+
+/// `s2e5`.
+fn season_episode(word: str) -> Option<(u64, u64)> {
+    if !word.starts_with("s") { return .None }
+    let e = word.find("e") catch { std.NotFound { .. } => return .None }
+    let .Some(s) = number(word[1..e].clone()) else { return .None }
+    let .Some(n) = number(word[e + 1..word.len()].clone()) else { return .None }
+    .Some((s, n))
+}
+
+/// How far to seek, from `30`, `30 seconds` or `2 minutes`; empty means half a minute.
+fn distance(words: [str]) -> Option<i64> {
+    if words.len() == 0 { return .Some(30) }
+    let .Some(n) = number(words[0]) else { return .None }
+    let unit: i64 = if words.len() == 1 { 1 } else if words.len() > 2 { return .None } else {
+        match words[1] {
+            "s" => 1
+            "sec" => 1
+            "secs" => 1
+            "second" => 1
+            "seconds" => 1
+            "m" => 60
+            "min" => 60
+            "mins" => 60
+            "minute" => 60
+            "minutes" => 60
+            _ => return .None
+        }
+    }
+    .Some(std.num.min(n.to_i64() * unit, 36000))
+}
+
+fn tail(words: [str], from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in from..words.len() { out.push(words[i].clone()) }
+    out
+}
+
+/// The command a sentence plainly says, or `None` to ask the model.
+pub fn understand(text: str) -> Option<Command> {
+    let all = normalize(text)
+    match all {
+        "" => return .None
+        "pause" => return .Some(simple("pause"))
+        "stop" => return .Some(simple("stop"))
+        "play" => return .Some(simple("resume"))
+        "resume" => return .Some(simple("resume"))
+        "continue" => return .Some(simple("resume"))
+        "unpause" => return .Some(simple("resume"))
+        "next" => return .Some(simple("next"))
+        "next episode" => return .Some(simple("next"))
+        "previous" => return .Some(simple("previous"))
+        "previous episode" => return .Some(simple("previous"))
+        "skip" => return .Some(simple("skip"))
+        "skip intro" => return .Some(simple("skip"))
+        "skip the intro" => return .Some(simple("skip"))
+        "skip recap" => return .Some(simple("skip"))
+        "home" => return .Some(simple("home"))
+        "go home" => return .Some(simple("home"))
+        "library" => return .Some(simple("library"))
+        "my library" => return .Some(simple("library"))
+        "subtitles off" => return .Some(Command { do: "subtitles", language: "off" })
+        "turn off subtitles" => return .Some(Command { do: "subtitles", language: "off" })
+        "subtitles on" => return .Some(Command { do: "subtitles", language: "en" })
+        "turn on subtitles" => return .Some(Command { do: "subtitles", language: "en" })
+        _ => {}
+    }
+    let words = all.split(" ")
+    let first = words[0].clone()
+    let rest = tail(words.view_of(), 1)
+    let second = if words.len() > 1 { words[1].clone() } else { "" }
+    if (first == "back" || first == "rewind") && distance(rest.view_of()) is .Some(n) { return .Some(Command { do: "back", seconds: n }) }
+    if first == "forward" && distance(rest.view_of()) is .Some(n) { return .Some(Command { do: "forward", seconds: n }) }
+    if (all.starts_with("go back ") || all.starts_with("jump back ")) && distance(tail(words.view_of(), 2).view_of()) is .Some(n) {
+        return .Some(Command { do: "back", seconds: n })
+    }
+    if all.starts_with("fast forward ") && distance(tail(words.view_of(), 2).view_of()) is .Some(n) { return .Some(Command { do: "forward", seconds: n }) }
+    if first == "skip" && distance(rest.view_of()) is .Some(n) { return .Some(Command { do: "forward", seconds: n }) }
+    if first == "subtitles" || first == "audio" {
+        if words.len() == 2 && !language_code(second).is_empty() { return .Some(Command { do: first.clone(), language: language_code(second) }) }
+        return .None
+    }
+    if words.len() < 2 { return .None }
+    if first == "search" || first == "find" {
+        let from: u64 = if second == "for" { 2 } else { 1 }
+        let query = std.text.join(tail(words.view_of(), from), " ")
+        return if query.is_empty() { .None } else { .Some(Command { do: "search", title: query }) }
+    }
+    if first == "play" || first == "watch" || first == "resume" || first == "continue" { return .Some(titled("play", rest.view_of())) }
+    if first == "put" && second == "on" && words.len() > 2 { return .Some(titled("play", tail(words.view_of(), 2).view_of())) }
+    if first == "open" { return .Some(titled("open", rest.view_of())) }
+    if first == "show" {
+        let from: u64 = if second == "me" { 2 } else { 1 }
+        if words.len() > from { return .Some(titled("open", tail(words.view_of(), from).view_of())) }
+    }
+    .None
+}
+
+/// What the model is told. `titles` are what is in Continue Watching, so "that hospital show" can be
+/// named; the model only ever picks a command.
+pub fn prompt(text: str, titles: [str]) -> str {
+    let known = ""
+    for i in 0..std.num.min(titles.len(), 30) {
+        if i > 0 { known.push("; ") }
+        known.push(titles[i])
+    }
+    let asked = text.replace("\n", " ").replace("\"", "'")
+    let out = "You control a TV. Answer with one JSON object and nothing else.\n"
+    out.push("Fields: \"do\" is one of play, open, search, pause, resume, stop, next, previous, skip, forward, back, subtitles, audio, home, library, unknown. ")
+    out.push("\"title\" is the movie or series. \"season\" and \"episode\" are numbers, 0 if not said. \"seconds\" is for forward and back. \"language\" is a two letter code or off.\n")
+    out.push("play starts it, open only shows it, search is for finding something new.\n")
+    out.push("Titles the viewer is watching: $known\n")
+    out.push("When the request means one of those, copy its title exactly.\n")
+    out.push("Request: \"$asked\"")
+    out
+}
+
+/// The model's answer: the first JSON object in it, held to the known actions.
+pub fn read_answer(answer: str) -> Option<Command> {
+    let open = answer.find("{") catch { std.NotFound { .. } => return .None }
+    let close = answer.find_from("}", open) catch { std.NotFound { .. } => return .None }
+    let c = std.json.decode<Command>(answer[open..close + 1].clone()) catch { std.json.Bad { .. } => return .None }
+    let known = false
+    for a in ACTIONS { if a == c.do { known = true } }
+    if !known || c.title.len() > 100 || c.season > 1000 || c.episode > 10000 { return .None }
+    let needs_title = c.do == "play" || c.do == "open" || c.do == "search"
+    if (c.do == "open" || c.do == "search") && c.title.is_empty() { return .None }
+    if !needs_title { c.title = "" }
+    if c.do == "forward" || c.do == "back" {
+        if c.seconds <= 0 { c.seconds = 30 }
+        if c.seconds > 36000 { return .None }
+    }
+    if c.do == "subtitles" || c.do == "audio" {
+        let code = language_code(c.language.lower())
+        if !code.is_empty() { c.language = code }
+        let ok = c.language == "off" || (c.language.len() == 2 && c.language.byte(0) >= 'a' && c.language.byte(0) <= 'z' && c.language.byte(1) >= 'a' && c.language.byte(1) <= 'z')
+        if !ok { return .None }
+    }
+    .Some(move c)
+}
+
+fn bare(s: str) -> str { if s.starts_with("the ") { s[4..s.len()].clone() } else { s.clone() } }
+
+/// How well a title answers to what was said: 0 not at all, 100 exactly.
+pub fn score(name: str, said: str) -> u64 {
+    let n = normalize(name)
+    let q = normalize(said)
+    if n.is_empty() || q.is_empty() { return 0 }
+    if n == q { return 100 }
+    if bare(n) == bare(q) { return 95 }
+    if bare(n).starts_with("${bare(q)} ") || bare(n).starts_with("${bare(q)}:") { return 80 }
+    let words = bare(q).split(" ")
+    let have = n.split(" ")
+    for w in words {
+        let found = false
+        for h in have { if h == w || h == "$w:" { found = true } }
+        if !found { return 0 }
+    }
+    70
+}
+
+/// A sentence and the command it should give, for checking a model on the phone.
+pub struct Trial {
+    pub said: str
+    pub want: str
+}
+
+pub const TRIAL_TITLES: [str; 4] = ["The Pitt", "Bad Monkey", "The Gilded Age", "Dune: Part Two"]
+
+/// A command in one line, to compare.
+pub fn summary(c: Command) -> str {
+    let out = c.do.clone()
+    if !c.title.is_empty() { out.push(" ${normalize(c.title)}") }
+    if c.season > 0 || c.episode > 0 { out.push(" s${c.season}e${c.episode}") }
+    if c.do == "forward" || c.do == "back" { out.push(" ${c.seconds}") }
+    if !c.language.is_empty() && (c.do == "subtitles" || c.do == "audio") { out.push(" ${c.language}") }
+    out
+}
+
+fn trial(said: str, want: str) -> Trial { Trial { said: said.clone(), want: want.clone() } }
+
+pub fn trials() -> Vec<Trial> {
+    [
+        trial("put on that hospital show", "play the pitt"),
+        trial("I want to keep watching the monkey one", "play bad monkey"),
+        trial("play the second Dune", "play dune: part two"),
+        trial("start the period drama about rich people in New York", "play the gilded age"),
+        trial("play season 2 episode 5 of The Pitt", "play the pitt s2e5"),
+        trial("show me the page for Bad Monkey", "open bad monkey"),
+        trial("look for something with aliens", "search aliens"),
+        trial("find me Breaking Bad", "search breaking bad"),
+        trial("hold on a second", "pause"),
+        trial("okay keep going", "resume"),
+        trial("turn it off", "stop"),
+        trial("on to the next one", "next"),
+        trial("I missed that, go back a bit", "back 30"),
+        trial("jump ahead two minutes", "forward 120"),
+        trial("get past the opening credits", "skip"),
+        trial("I can't understand them, put words on the screen in English", "subtitles en"),
+        trial("no more subtitles please", "subtitles off"),
+        trial("switch the voices to Japanese", "audio ja"),
+        trial("take me to my saved shows", "library"),
+        trial("go to the main screen", "home"),
+    ]
+}
