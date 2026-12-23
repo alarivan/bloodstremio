@@ -1,0 +1,451 @@
+/// The app's state: which screen shows, where focus is, and what the remote does.
+namespace reel.core
+
+/// The remote keys the app answers. Every action is one of these or an agent's intent. Left and right
+/// go round every horizontal row of choices.
+/// `Hold` is OK held down, on the posters only.
+@derive(Copy, Eq) pub enum Key { Up, Down, Left, Right, Ok, Back, Hold }
+
+@derive(Copy, Eq) pub enum Screen { Home, Library, Title, Settings }
+
+/// Posters per row of the library grid.
+pub const COLS: u64 = 7
+
+pub struct App {
+    pub screen: Screen = .Home
+    /// The switch item in focus while the Home / Library switch has focus.
+    pub bar: Option<Screen> = .None
+    /// The library as the account has it, newest watched first; `None` until it arrives.
+    pub library: Option<Vec<Card>> = .None
+    /// The library type shown; empty for all.
+    pub filter: str = ""
+    pub sort: Sort = .LastWatched
+    /// The library filtered and sorted, as indices into it (`reorder`).
+    pub order: Vec<u64> = []
+    /// Focus is on the library's chips: `chip` is all, a type, then sort.
+    pub chips: bool = false
+    pub chip: u64 = 0
+    /// The focused entry of the open sort list.
+    pub menu: Option<u64> = .None
+    /// The focused poster of `order`.
+    pub pick: u64 = 0
+    /// The theme's accent colour (RGBA).
+    pub accent: u32 = DEFAULT_ACCENT
+    /// The switch's gear has focus.
+    pub gear: bool = false
+    pub settings: Settings = Settings {}
+    /// What the platform knows of newer releases.
+    pub release: Release = Release {}
+    /// The focused row of the settings, and of its list of Home rows while that is open.
+    pub setting: u64 = 0
+    pub listing: Option<u64> = .None
+    came_from: Screen = .Home
+    /// Rows the settings hide from Home.
+    stash: Vec<Row> = []
+    /// The focused action of the open quick menu, and the title it is about.
+    pub quick: Option<u64> = .None
+    pub held: Card = Card { id: "" }
+    /// Row keys in board order, as the account's addons give them.
+    pub plan: Vec<str> = []
+    /// The rows that have arrived, in plan order.
+    pub rows: Vec<Row> = []
+    /// Index into `rows`.
+    pub row: u64 = 0
+    /// Each row's focused card, by row key.
+    cols: Map<str, u64> = Map.new<str, u64>()
+    /// Whether the remote has moved: until then focus stays on the first row as rows arrive.
+    moved: bool = false
+    /// The title screen's state, meaningful while `screen` is `.Title`, and where it goes back to.
+    /// Not an `Option`: `if x is .Some(t)` binds a copy, so changes through it would be lost.
+    pub title: TitleView = TitleView { card: Card { id: "" } }
+    back_to: Screen = .Home
+    /// Asked of the platform, not yet taken.
+    effects: Vec<Effect> = []
+    pub signed_out: bool = false
+    pub metas: Map<str, Card> = Map.new<str, Card>()
+    asked: Set<str> = Set.new<str>()
+}
+
+pub fn App.col(s: App) -> u64 {
+    if s.row >= s.rows.len() { return 0 }
+    s.column(s.row)
+}
+
+/// The focused card of row `index`, kept inside the row.
+pub fn App.column(s: App, index: u64) -> u64 {
+    let r = s.rows[index]
+    let at = s.cols.lookup(r.key.clone()) ?? 0
+    std.num.min(at, r.cards.len() - 1)
+}
+
+/// Accent presets; the first is the default. Names are what `--es accent` takes.
+/// The red of blood-lang.org.
+pub const DEFAULT_ACCENT: u32 = 0xDC1F3AFF
+
+pub fn accent_named(name: str) -> Option<u32> {
+    match name {
+        "blood" => .Some(DEFAULT_ACCENT)
+        "violet" => .Some(0x8A5AF7FF)
+        "blue" => .Some(0x3B82F6FF)
+        "teal" => .Some(0x14B8A6FF)
+        "silver" => .Some(0xDCDCE8FF)
+        "amber" => .Some(0xF59E0BFF)
+        "pink" => .Some(0xEC4899FF)
+        _ => .None
+    }
+}
+
+/// Puts `order` back in step with the library, type and sort.
+fn reorder(mut s: App) {
+    s.order = []
+    if s.library is .Some(all) { s.order = arrange(all.view_of(), s.filter, s.sort) }
+    if s.pick >= s.order.len() { s.pick = if s.order.len() > 0 { s.order.len() - 1 } else { 0 } }
+}
+
+pub fn App.types(s: App) -> Vec<str> {
+    if s.library is .Some(all) { return types_of(all.view_of()) }
+    []
+}
+
+fn set_sort(mut s: App, sort: Sort) {
+    s.sort = sort
+    s.pick = 0
+    reorder(mut s)
+}
+
+fn set_filter(mut s: App, kind: str) {
+    if s.filter == kind { return }
+    s.filter = kind.clone()
+    s.pick = 0
+    reorder(mut s)
+}
+
+pub const PRESETS: u64 = 7
+
+pub fn preset(i: u64) -> str {
+    match i {
+        1 => "violet"
+        2 => "blue"
+        3 => "teal"
+        4 => "amber"
+        5 => "pink"
+        6 => "silver"
+        _ => "blood"
+    }
+}
+
+/// The switch has three stops: Home, Library and the settings gear.
+fn turn_bar(mut s: App, at: Screen, by: u64) {
+    let stop: u64 = if s.gear { 2 } else if at is .Library { 1 } else { 0 }
+    let next = (stop + by) % 3
+    s.gear = next == 2
+    s.bar = .Some(if next == 0 { Screen.Home } else { Screen.Library })
+}
+
+/// Keys while the Home / Library switch has focus.
+fn press_bar(mut s: App, at: Screen, key: Key) {
+    match key {
+        .Left => turn_bar(mut s, at, 2)
+        .Right => turn_bar(mut s, at, 1)
+        .Up => {}
+        .Hold => {}
+        .Down => { s.bar = .None; s.gear = false }
+        .Back => { s.bar = .None; s.gear = false }
+        .Ok => {
+            if s.gear { open_settings(mut s); return }
+            s.screen = at
+            s.bar = .None
+            s.chips = false
+            s.menu = .None
+        }
+    }
+}
+
+/// Focus goes to the chips, on the type shown.
+fn to_chips(mut s: App) {
+    s.chips = true
+    s.chip = 0
+    let types = s.types()
+    for i in 0..types.len() { if types[i] == s.filter { s.chip = i + 1 } }
+}
+
+/// Keys on the library's chips and its sort list.
+fn press_chips(mut s: App, key: Key) {
+    if s.menu is .Some(at) {
+        match key {
+            .Up => if at > 0 { s.menu = .Some(at - 1) }
+            .Down => if at + 1 < SORTS { s.menu = .Some(at + 1) }
+            .Ok => { s.menu = .None; set_sort(mut s, sort_at(at)) }
+            _ => s.menu = .None
+        }
+        return
+    }
+    let types = s.types()
+    // All, each type, then the sort chip.
+    let sort_chip = types.len() + 1
+    match key {
+        .Left => s.chip = (s.chip + sort_chip) % (sort_chip + 1)
+        .Right => s.chip = (s.chip + 1) % (sort_chip + 1)
+        .Hold => {}
+        .Up => s.bar = .Some(.Library)
+        .Down => if s.order.len() > 0 { s.chips = false }
+        .Back => s.screen = .Home
+        .Ok => if s.chip == sort_chip { s.menu = .Some(s.sort.index()) } else if s.order.len() > 0 { s.chips = false }
+    }
+    // Moving onto a type shows it at once.
+    if (key is .Left || key is .Right) && s.chip < sort_chip {
+        let kind = if s.chip == 0 { "" } else { types[s.chip - 1].clone() }
+        set_filter(mut s, kind)
+    }
+}
+
+fn press_library(mut s: App, key: Key) {
+    let count = s.order.len()
+    if s.chips || count == 0 {
+        s.chips = true
+        press_chips(mut s, key)
+        return
+    }
+    match key {
+        .Left => s.pick = if s.pick % COLS > 0 { s.pick - 1 } else { std.num.min(s.pick + COLS, count) - 1 }
+        .Right => s.pick = if s.pick % COLS + 1 < COLS && s.pick + 1 < count { s.pick + 1 } else { s.pick - s.pick % COLS }
+        .Hold => s.open_quick()
+        .Up => if s.pick >= COLS { s.pick -= COLS } else { to_chips(mut s) }
+        // The last, shorter row takes focus from any column.
+        .Down => if s.pick / COLS < (count - 1) / COLS { s.pick = std.num.min(s.pick + COLS, count - 1) }
+        .Ok => if s.library is .Some(all) {
+            let card = copy_card(all[s.order[s.pick]])
+            show_title(mut s, card, false, "")
+        }
+        .Back => if s.pick > 0 { s.pick = 0 } else { s.screen = .Home }
+    }
+}
+
+fn show_title(mut s: App, card: Card, resume: bool, video: str) {
+    if !(s.screen is .Title) { s.back_to = s.screen }
+    s.title = open_title(card, resume, video, mut s.effects)
+    s.title.focus = card.episode.clone()
+    s.screen = .Title
+    s.bar = .None
+}
+
+/// Moves focus; `false` when the key is not the app's (Back at the top of the home leaves the app).
+pub fn App.press(mut s: App, key: Key) -> bool {
+    if s.signed_out { return !(key is .Back) }
+    if s.screen is .Title {
+        if !s.title.press(key, mut s.effects) { s.screen = s.back_to }
+        return true
+    }
+    if s.quick is .Some(at) {
+        press_quick(mut s, at, key)
+        return true
+    }
+    if s.bar is .Some(at) {
+        press_bar(mut s, at, key)
+        return true
+    }
+    if s.screen is .Library {
+        press_library(mut s, key)
+        return true
+    }
+    if s.screen is .Settings {
+        press_settings(mut s, key)
+        return true
+    }
+    if s.rows.len() == 0 {
+        if key is .Up { s.bar = .Some(.Home) }
+        return !(key is .Back)
+    }
+    let col = s.col()
+    let here = s.rows[s.row].key.clone()
+    let cards = s.rows[s.row].cards.len()
+    match key {
+        .Left => s.cols.insert(move here, (col + cards - 1) % cards)
+        .Right => s.cols.insert(move here, (col + 1) % cards)
+        .Hold => s.open_quick()
+        .Up => if s.row > 0 { s.row -= 1 } else { s.bar = .Some(.Home) }
+        .Down => if s.row + 1 < s.rows.len() { s.row += 1 }
+        .Ok => {
+            let card = copy_card(s.rows[s.row].cards[col])
+            let resume = s.rows[s.row].key == CONTINUE_KEY
+            show_title(mut s, card, resume, "")
+        }
+        .Back => {
+            // Back first returns to the start of the board, then leaves.
+            if s.row == 0 && col == 0 { return false }
+            if col > 0 { s.cols.insert(move here, 0) } else { s.row = 0 }
+        }
+    }
+    s.moved = true
+    true
+}
+
+fn place(plan: Vec<str>, key: str) -> u64 {
+    for i in 0..plan.len() { if plan[i] == key { return i } }
+    plan.len()
+}
+
+/// Takes a pushed update, keeping the focused row in focus.
+pub fn App.update(mut s: App, move u: Update) {
+    let focused = if s.row < s.rows.len() { s.rows[s.row].key.clone() } else { "" }
+    s.signed_out = u.signed_out
+    if u.signed_out || !u.screen.is_empty() || u.open is .Some { s.gear = false; s.quick = .None }
+    if u.signed_out {
+        s.plan.clear()
+        s.rows.clear()
+        s.stash.clear()
+        s.row = 0
+        s.moved = false
+        s.screen = .Home
+        s.bar = .None
+        s.library = .None
+        s.order = []
+        s.pick = 0
+        return
+    }
+    if std.mem.take(mut u.settings) is .Some(settings) {
+        s.settings = move settings
+        place_rows(mut s)
+    }
+    if std.mem.take(mut u.library) is .Some(cards) { take_library(mut s, move cards) }
+    if std.mem.take(mut u.release) is .Some(release) { s.release = move release }
+    if u.screen == "settings" { open_settings(mut s) }
+    if u.screen == "home" { s.screen = .Home; s.bar = .None }
+    if u.screen == "library" {
+        s.screen = .Library
+        s.bar = .None
+        s.chips = false
+        s.menu = .None
+        if sort_named(u.sort) is .Some(sort) { set_sort(mut s, sort) }
+        if !u.kind.is_empty() { set_filter(mut s, if u.kind == "all" { "" } else { u.kind.clone() }) }
+    }
+    if accent_named(u.accent) is .Some(color) { s.accent = color }
+    if u.open is .Some(o) {
+        show_title(mut s, Card { id: o.id.clone(), kind: o.kind.clone() }, false, o.video)
+    }
+    // Back on screen after the player: the title's progress may have moved.
+    if s.screen is .Title {
+        if u.resumed { s.effects.push(Effect { op: "title", kind: s.title.card.kind.clone(), id: s.title.card.id.clone() }) }
+        s.title.update(u, mut s.effects)
+    }
+    if u.plan.len() > 0 {
+        s.plan = std.mem.take(mut u.plan)
+        place_rows(mut s)
+    }
+    for i in 0..u.rows.len() { insert_row(mut s, pull_row(mut u.rows, i)) }
+    for m in u.metas {
+        let key = m.id.clone()
+        s.metas.insert(move key, copy_card(m))
+    }
+    s.row = 0
+    if s.moved {
+        for i in 0..s.rows.len() { if s.rows[i].key == focused { s.row = i } }
+    }
+}
+
+/// Replaces the library, keeping the focused title in focus.
+fn take_library(mut s: App, move cards: Vec<Card>) {
+    let held = if s.pick < s.order.len() && s.library is .Some(all) { all[s.order[s.pick]].id.clone() } else { "" }
+    s.library = .Some(move cards)
+    reorder(mut s)
+    if s.library is .Some(all) {
+        for i in 0..s.order.len() { if all[s.order[i]].id == held { s.pick = i } }
+    }
+}
+
+/// Puts every row where the plan and the settings say: on the board, hidden, or gone.
+fn place_rows(mut s: App) {
+    let old = std.mem.take(mut s.rows)
+    let off = std.mem.take(mut s.stash)
+    for i in 0..old.len() {
+        if s.plan.is_empty() || place(s.plan, old[i].key) < s.plan.len() { insert_row(mut s, pull_row(mut old, i)) }
+    }
+    for i in 0..off.len() {
+        if s.plan.is_empty() || place(s.plan, off[i].key) < s.plan.len() { insert_row(mut s, pull_row(mut off, i)) }
+    }
+    if s.row >= s.rows.len() { s.row = if s.rows.len() > 0 { s.rows.len() - 1 } else { 0 } }
+}
+
+/// Replaces the row with `r`'s key, or adds it at its place in the plan; an empty row is removed.
+/// A row the settings hide waits in `stash`.
+fn insert_row(mut s: App, move r: Row) {
+    if s.hides(r.key) {
+        let kept: Vec<Row> = []
+        for i in 0..s.stash.len() { if s.stash[i].key != r.key { kept.push(pull_row(mut s.stash, i)) } }
+        if !r.cards.is_empty() { kept.push(move r) }
+        s.stash = move kept
+        return
+    }
+    let kept: Vec<Row> = []
+    for i in 0..s.stash.len() { if s.stash[i].key != r.key { kept.push(pull_row(mut s.stash, i)) } }
+    s.stash = move kept
+    let at = place(s.plan, r.key)
+    let out = Vec.with_capacity<Row>(s.rows.len() + 1)
+    let added = false
+    let key = r.key.clone()
+    let empty = r.cards.is_empty()
+    for i in 0..s.rows.len() {
+        if s.rows[i].key == key { continue }
+        if !added && !empty && place(s.plan, s.rows[i].key) > at {
+            out.push(std.mem.replace(mut r, Row { key: "", title: "" }))
+            added = true
+        }
+        out.push(pull_row(mut s.rows, i))
+    }
+    if !added && !empty { out.push(move r) }
+    s.rows = move out
+}
+
+fn copy_card(c: Card) -> Card {
+    let genres: Vec<str> = []
+    for g in c.genres { genres.push(g.clone()) }
+    Card {
+        id: c.id.clone(), kind: c.kind.clone(), name: c.name.clone(), poster: c.poster.clone()
+        background: c.background.clone(), description: c.description.clone(), runtime: c.runtime.clone()
+        year: c.year.clone(), rating: c.rating.clone(), genres: move genres, progress: c.progress, badge: c.badge
+        episode: c.episode.clone(), label: c.label.clone(), cinema: c.cinema
+        last_watched: c.last_watched.clone(), times_watched: c.times_watched, created: c.created.clone()
+    }
+}
+
+/// Transferring a row must not copy its posters and descriptions on every cached catalog update.
+fn pull_row(mut rows: Vec<Row>, i: u64) -> Row {
+    std.mem.replace(mut rows[i], Row { key: "", title: "" })
+}
+
+/// Whether Back still has somewhere to go inside the app.
+pub fn App.at_row_start(s: App) -> bool {
+    s.screen is .Home && s.bar is .None && s.quick is .None && s.rows.len() > 0 && s.col() == 0
+}
+
+pub fn App.wants_back(s: App) -> bool {
+    s.quick is .Some || s.bar is .Some || !(s.screen is .Home) || s.row > 0 || s.col() > 0
+}
+
+/// What the platform is to do now: the screens' requests, and the details of titles the hero needs
+/// now or after the next presses right, each asked for once.
+pub fn App.take_effects(mut s: App) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    for e in s.effects { out.push(copy_effect(e)) }
+    s.effects = []
+    if !(s.screen is .Home) || s.row >= s.rows.len() { return out }
+    let col = s.col()
+    let cards = s.rows[s.row].cards.len()
+    for k in col..std.num.min(col + 3, cards) {
+        let c = s.rows[s.row].cards[k]
+        if (!c.description.is_empty() && !c.background.is_empty()) || s.metas.contains(c.id.clone()) || s.asked.contains(c.id.clone()) {
+            continue
+        }
+        out.push(Effect { op: "meta", kind: c.kind.clone(), id: c.id.clone() })
+        s.asked.insert(c.id.clone())
+    }
+    out
+}
+
+fn copy_effect(e: Effect) -> Effect {
+    Effect {
+        op: e.op.clone(), kind: e.kind.clone(), id: e.id.clone(), video: e.video.clone(), url: e.url.clone()
+        label: e.label.clone(), position: e.position, addon: e.addon.clone(), binge: e.binge.clone()
+        poster: e.poster.clone()
+    }
+}

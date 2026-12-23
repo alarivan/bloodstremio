@@ -1,0 +1,95 @@
+/// Decisions `reel` makes, free of IO so they can be tested.
+namespace reel_ctl
+
+@derive(Copy, Eq, Show)
+pub struct Episode {
+    pub season: u64
+    pub number: u64
+}
+
+/// `S02E05`, `s2e5` or `2x5`.
+pub fn parse_episode(s: str) -> Option<Episode> {
+    let text = if s.starts_with("S") || s.starts_with("s") { s[1..s.len()].clone() } else { s.clone() }
+    let parts = if text.contains("E") {
+        text.split("E")
+    } else if text.contains("e") {
+        text.split("e")
+    } else {
+        text.split("x")
+    }
+    if parts.len() != 2 { return .None }
+    try {
+        .Some(Episode { season: std.num.parse_u64(parts[0])?, number: std.num.parse_u64(parts[1])? })
+    } catch {
+        std.Malformed => .None
+        std.Overflow => .None
+    }
+}
+
+/// Stremio's id for what is played: the title's id, plus `:season:episode` for a series.
+pub fn video_id(title: str, episode: Option<Episode>) -> str {
+    match episode {
+        .Some(e) => "$title:${e.season}:${e.number}"
+        .None => title.clone()
+    }
+}
+
+/// The first episode after `current`; season 0 holds specials and is never "next".
+pub fn next_after(episodes: [Episode], current: Episode) -> Option<Episode> {
+    let best: Option<Episode> = .None
+    for e in episodes {
+        if e.season == 0 || !later(e, current) { continue }
+        match best {
+            .Some(b) => if later(b, e) { best = .Some(e) }
+            .None => best = .Some(e)
+        }
+    }
+    best
+}
+
+fn later(a: Episode, b: Episode) -> bool {
+    a.season > b.season || (a.season == b.season && a.number > b.number)
+}
+
+/// One playable stream an addon offers.
+pub struct Source {
+    pub addon: str
+    pub binge: str
+    pub name: str
+    pub detail: str
+    /// The file name the addon reports, `""` when none.
+    pub file: str
+    pub url: str
+}
+
+/// Which source to play: the one matching what the viewer chose before (same addon and
+/// `bingeGroup`), or the addon's own first pick when nothing was chosen. `.None` when the chosen
+/// source has no match, so the caller asks instead of switching quality silently.
+pub fn choose(sources: [Source], addon: str, binge: str) -> Option<u64> {
+    if addon == "" { return if sources.len() > 0 { .Some(0) } else { .None } }
+    if binge == "" { return .None }
+    for i in 0..sources.len() {
+        if sources[i].addon == addon && sources[i].binge == binge { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether an addon's `stream` resource covers a title.
+pub fn serves(types: [str], prefixes: [str], kind: str, id: str) -> bool {
+    let kind_ok = false
+    for t in types { if t == kind { kind_ok = true } }
+    if !kind_ok { return false }
+    if prefixes.len() == 0 { return true }
+    for p in prefixes { if id.starts_with(p) { return true } }
+    false
+}
+
+/// One argument for the TV's shell.
+pub fn shell_quote(s: str) -> str {
+    "'${s.replace("'", "'\\''")}'"
+}
+
+/// One value in a curl config file.
+pub fn curl_quote(s: str) -> str {
+    "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+}

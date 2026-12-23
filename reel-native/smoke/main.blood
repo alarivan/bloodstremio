@@ -1,0 +1,68 @@
+/// armv7 runtime smoke: exercises allocation, strings, maps, hot boxes, clocks and 64-bit math on
+/// the device (`adb push` the `--target android-armv7` executable and run it). Exit status 0 = pass.
+namespace smoke;
+
+struct Counter { hits: u64, name: str }
+
+fn check(mut failed: u64, name: str, ok: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = if ok { "ok   $name\n" } else { "FAIL $name\n" }
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    if !ok { failed += 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let failed: u64 = 0
+        try {
+            let v: Vec<u64> = []
+            for i in 0..200_000 { v.push(i * 3) }
+            let sum: u64 = 0
+            for x in v { sum += x }
+            check(mut failed, "vec growth", sum == 59999700000)?
+
+            let m = Map.new<str, u64>()
+            for i in 0..5000 { m.insert("key-$i", i) }
+            check(mut failed, "map", m.len() == 5000 && (m.lookup("key-4999") ?? 0) == 4999)?
+
+            let s = ""
+            for i in 0..2000 { s.push("$i,") }
+            check(mut failed, "string push", s.len() == 8890 && s.split(",").len() == 2001)?
+
+            let big: u64 = 0x1234_5678_9ABC_DEF0
+            check(mut failed, "u64 math", big / 7 == 187395495351970045 && "${big % 1000}" == "320")?
+            let neg: i64 = -9_000_000_000
+            check(mut failed, "i64 format", "$neg" == "-9000000000")?
+            let f: f64 = 2.5
+            check(mut failed, "float format", "${f * 4.0}" == "10.0")?
+
+            let h = std.hot.box_new<Counter>(Counter { hits: 7, name: "tv" })
+            let got = std.hot.try_box_take<Counter>(h)
+            if got is .Some(c) {
+                let ok = c.hits == 7 && c.name == "tv"
+                std.hot.box_put<Counter>(h, move c)
+                check(mut failed, "hot box", ok)?
+            } else {
+                check(mut failed, "hot box", false)?
+            }
+            check(mut failed, "hot drop", std.hot.try_box_drop<Counter>(h))?
+
+            let words: Vec<str> = ["c", "a", "b"]
+            words.sort()
+            check(mut failed, "sort", std.text.join(words, "") == "abc")?
+
+            let t0 = std.sys.Clock.now()
+            let churn: u64 = 0
+            for i in 0..100_000 {
+                let tmp = "x${i}y${i}z${i}w${i}"
+                churn += tmp.len()
+            }
+            let t1 = std.sys.Clock.now()
+            check(mut failed, "alloc churn", churn > 0)?
+            check(mut failed, "monotonic clock", t1 > t0 && t1 - t0 < 60_000_000_000)?
+            std.sys.Stdio.write_out(std.bytes.of_str("churn_us ${(t1 - t0) / 1000}\n"))?
+        } catch {
+            std.sys.IoError { .. } => failed += 1
+        }
+        if failed == 0 { 0 } else { 1 }
+    }
+}

@@ -1,0 +1,5 @@
+/// Screen state and navigation. No UI or platform code, so `blood test` runs on this machine.
+Package {
+    name: "reel.core"
+    deps: [Dep { name: "account", source: .Path { path: "../account" } }]
+}

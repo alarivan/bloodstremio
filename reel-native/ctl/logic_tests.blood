@@ -1,0 +1,50 @@
+namespace reel_ctl
+
+test "episode spellings" {
+    assert parse_episode("S02E05") == .Some(Episode { season: 2, number: 5 })
+    assert parse_episode("2x5") == .Some(Episode { season: 2, number: 5 })
+    assert parse_episode("s1e10") == .Some(Episode { season: 1, number: 10 })
+    assert parse_episode("five") == .None && parse_episode("S02") == .None
+}
+
+test "next episode crosses seasons and skips specials" {
+    let all = [
+        Episode { season: 0, number: 9 },
+        Episode { season: 2, number: 1 },
+        Episode { season: 1, number: 2 },
+        Episode { season: 1, number: 1 },
+    ]
+    assert next_after(all, Episode { season: 1, number: 1 }) == .Some(Episode { season: 1, number: 2 })
+    assert next_after(all, Episode { season: 1, number: 2 }) == .Some(Episode { season: 2, number: 1 })
+    assert next_after(all, Episode { season: 2, number: 1 }) == .None
+}
+
+fn source(addon: str, binge: str) -> Source {
+    Source { addon: addon.clone(), binge: binge.clone(), name: "", detail: "", file: "", url: "u" }
+}
+
+test "a chosen source is kept by bingeGroup, never swapped silently" {
+    let found = [source("torbox", "4k"), source("torbox", "1080p")]
+    assert choose(found, "", "") == .Some(0)
+    assert choose(found, "torbox", "1080p") == .Some(1)
+    assert choose(found, "torbox", "720p") == .None
+    assert choose(found, "other", "1080p") == .None
+    assert choose(found, "torbox", "") == .None
+}
+
+test "addon coverage and quoting" {
+    assert serves(["movie", "series"], ["tt"], "series", "tt1:1:1")
+    assert !serves(["movie"], ["tt"], "series", "tt1") && !serves(["movie"], ["kitsu"], "movie", "tt1")
+    assert shell_quote("a'b&c") == "'a'\\''b&c'"
+    assert curl_quote("{\"a\":\"\\\\\"}") == "\"{\\\"a\\\":\\\"\\\\\\\\\\\"}\""
+}
+
+test "a release keeps its tag across episodes, another release does not" {
+    let first = reel.core.release_tag("The.Pitt.S01E01.1080p.AMZN.WEB-DL.DDP5.1.H.264-TURG.mkv")
+    assert first == reel.core.release_tag("The.Pitt.S01E02.1080p.AMZN.WEB-DL.DDP5.1.H.264-TURG.mkv")
+    assert first != reel.core.release_tag("The.Pitt.S01E02.1080p.ENG.ITA.H264-TheBlackKing.mkv")
+    assert reel.core.release_tag("Medved_S02E01.mkv") == ""
+    // Per-episode checksums do not split a release.
+    let subs = reel.core.release_tag("[SubsPlease] Show - 03 (1080p) [A30E21BA].mkv")
+    assert subs == reel.core.release_tag("[SubsPlease] Show - 04 (1080p) [0F9C11D2].mkv") && subs.starts_with("[SubsPlease")
+}

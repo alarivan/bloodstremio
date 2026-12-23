@@ -1,0 +1,89 @@
+namespace account
+
+const NOW: str = "2026-12-22T22:00:00Z"
+const ITEM: str = "{\"_id\":\"tt1\",\"name\":\"Show \\\"A\\\"\",\"removed\":false,\"temp\":false,\"unknown\":{\"x\":[1,2]},\"state\":{\"video_id\":\"tt1:1:1\",\"timeOffset\":1000,\"duration\":100000,\"timeWatched\":1000,\"overallTimeWatched\":5000,\"flaggedWatched\":0,\"timesWatched\":2,\"watched\":null,\"odd\":true},\"_mtime\":\"old\"}"
+
+fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+fn play(video: str, position: u64, jumped: bool) -> Play {
+    Play { video_id: video.clone(), videos: ["tt1:1:1", "tt1:1:2", "tt1:1:3"], position_ms: position, duration_ms: 100000, jumped }
+}
+
+fn state_u64(item: str, key: str) -> u64 fails { std.json.Bad } {
+    std.json.Cursor.new(bytes(item).view_of()).field("state")?.u64_or(key, 999)?
+}
+
+fn state_str(item: str, key: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(bytes(item).view_of()).field("state")?.str_or(key, "")?
+}
+
+test "playing counts watched time and keeps unknown fields" {
+    let next = progress(bytes(ITEM).view_of(), play("tt1:1:1", 31000, false), NOW)?
+    assert state_u64(next, "timeOffset")? == 31000 && state_u64(next, "timeWatched")? == 31000
+    assert state_u64(next, "overallTimeWatched")? == 35000 && state_u64(next, "timesWatched")? == 2
+    assert next.contains("\"unknown\":{\"x\":[1,2]}") && next.contains("\"odd\":true")
+    assert next.contains("\"name\":\"Show \\\"A\\\"\"") && next.contains("\"_mtime\":\"$NOW\"")
+}
+
+test "a seek moves the position without counting it" {
+    let back = progress(bytes(ITEM).view_of(), play("tt1:1:1", 500, true), NOW)?
+    assert state_u64(back, "timeOffset")? == 500 && state_u64(back, "timeWatched")? == 1000
+}
+
+test "watching past 70 percent marks the episode; a new episode starts its own count" {
+    let watched = progress(bytes(ITEM).view_of(), play("tt1:1:1", 80000, false), NOW)?
+    assert state_u64(watched, "timesWatched")? == 3 && state_u64(watched, "flaggedWatched")? == 1
+    let ids = ["tt1:1:1", "tt1:1:2", "tt1:1:3"]
+    assert is_watched(bytes(watched).view_of(), "tt1:1:1", ids)?
+    assert !is_watched(bytes(watched).view_of(), "tt1:1:2", ids)?
+
+    let other = progress(bytes(watched).view_of(), play("tt1:1:2", 200, true), NOW)?
+    assert state_str(other, "video_id")? == "tt1:1:2" && state_u64(other, "timeWatched")? == 0
+    assert state_u64(other, "timeOffset")? == 200
+    assert is_watched(bytes(other).view_of(), "tt1:1:1", ids)?
+}
+
+test "watched marks survive episodes being added before the anchor" {
+    let ids = ["tt1:1:1", "tt1:1:2", "tt1:1:3"]
+    let marked = mark(bytes(ITEM).view_of(), "tt1:1:2", ids, true, NOW)?
+    let more = ["tt1:0:1", "tt1:1:1", "tt1:1:2", "tt1:1:3"]
+    assert is_watched(bytes(marked).view_of(), "tt1:1:2", more)?
+    assert !is_watched(bytes(marked).view_of(), "tt1:1:1", more)?
+}
+
+test "Stremio's own bitmap decodes" {
+    // From stremio-watched-bitfield's tests: tt2934286:1:5 is the 5th of nine, first five watched.
+    let ids = ["tt2934286:1:1", "tt2934286:1:2", "tt2934286:1:3", "tt2934286:1:4", "tt2934286:1:5", "tt2934286:1:6", "tt2934286:1:7", "tt2934286:1:8", "tt2934286:1:9"]
+    let item = "{\"state\":{\"watched\":\"tt2934286:1:5:5:eJyTZwAAAEAAIA==\"}}"
+    assert is_watched(bytes(item).view_of(), "tt2934286:1:5", ids)?
+    assert is_watched(bytes(item).view_of(), "tt2934286:1:1", ids)?
+    assert !is_watched(bytes(item).view_of(), "tt2934286:1:6", ids)?
+}
+
+test "stopping in the credits moves on; earlier it stays" {
+    let near = progress(bytes(ITEM).view_of(), play("tt1:1:1", 95000, true), NOW)?
+    let done = stopped(bytes(near).view_of(), "tt1:1:2", NOW)?
+    assert state_str(done, "video_id")? == "tt1:1:2" && state_u64(done, "timeOffset")? == 1
+    assert state_u64(stopped(bytes(ITEM).view_of(), "tt1:1:2", NOW)?, "timeOffset")? == 1000
+    assert state_u64(stopped(bytes(near).view_of(), "", NOW)?, "timeOffset")? == 0
+}
+
+test "library changes set Stremio's flags; a played unsaved title stays hidden" {
+    let gone = remove(bytes(ITEM).view_of(), NOW)?
+    assert gone.contains("\"removed\":true") && gone.contains("\"temp\":false")
+    let fresh = new_item("tt9", "movie", "M", "p", false, NOW)
+    let playing = progress(bytes(fresh).view_of(), play("tt9", 100, true), NOW)?
+    assert playing.contains("\"removed\":true") && playing.contains("\"temp\":true")
+    let saved = add(bytes(playing).view_of(), NOW)?
+    assert saved.contains("\"removed\":false") && saved.contains("\"temp\":false")
+}
+
+test "episodes order by season and number, specials last" {
+    let ids = video_order([
+        Video { id: "s", season: 0, episode: 1 },
+        Video { id: "b", season: 2, episode: 1 },
+        Video { id: "a2", season: 1, episode: 2 },
+        Video { id: "a1", season: 1, episode: 1 },
+    ])
+    assert ids == ["a1", "a2", "b", "s"]
+}

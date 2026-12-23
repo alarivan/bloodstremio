@@ -1,0 +1,17 @@
+# The compiler is its own checkout (toolchain/ holds Reel's patch to it).
+/compiler/
+# The abandoned web version and its benchmark, and early design mockups.
+/reel/
+/bench-tv.py
+/design/
+# Local working notes.
+/AGENTS.md
+/SPEC.md
+build/
+.gradle/
+.blood/
+local.properties
+__pycache__/
+*.apk
+*.jks
+*.keystore

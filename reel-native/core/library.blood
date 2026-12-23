@@ -1,0 +1,102 @@
+/// The library screen's filter and sorts, as stremio-core's `library_with_filters` orders them.
+namespace reel.core
+
+@derive(Copy, Eq) pub enum Sort { LastWatched, Name, NameReverse, TimesWatched, Watched, NotWatched }
+
+pub const SORTS: u64 = 6
+
+pub fn sort_at(i: u64) -> Sort {
+    match i {
+        1 => .Name
+        2 => .NameReverse
+        3 => .TimesWatched
+        4 => .Watched
+        5 => .NotWatched
+        _ => .LastWatched
+    }
+}
+
+pub fn Sort.index(s: Sort) -> u64 {
+    match s {
+        .LastWatched => 0
+        .Name => 1
+        .NameReverse => 2
+        .TimesWatched => 3
+        .Watched => 4
+        .NotWatched => 5
+    }
+}
+
+/// stremio-core's serialized names, used by the `screen` intent.
+pub fn sort_named(name: str) -> Option<Sort> {
+    let names = ["lastwatched", "name", "namereverse", "timeswatched", "watched", "notwatched"]
+    for i in 0..SORTS { if names[i] == name { return .Some(sort_at(i)) } }
+    .None
+}
+
+pub fn Sort.label(s: Sort) -> str {
+    match s {
+        .LastWatched => "Last watched"
+        .Name => "Name A–Z"
+        .NameReverse => "Name Z–A"
+        .TimesWatched => "Times watched"
+        .Watched => "Watched"
+        .NotWatched => "Not watched"
+    }
+}
+
+fn priority(kind: str) -> u64 {
+    match kind {
+        "movie" => 1
+        "series" => 2
+        "channel" => 3
+        "tv" => 4
+        "other" => 9
+        _ => 5
+    }
+}
+
+/// The types present, in Stremio's order: movies, series, channels, TV, the rest, "other" last.
+pub fn types_of(all: [Card]) -> Vec<str> {
+    let keys: Vec<str> = []
+    for c in all {
+        if c.kind.is_empty() { continue }
+        let key = "${priority(c.kind)}${c.kind}"
+        if !keys.contains(key) { keys.push(key.clone()) }
+    }
+    keys.sort()
+    let out: Vec<str> = []
+    for k in keys { out.push(k[1..k.len()].clone()) }
+    out
+}
+
+/// Indices of the entries of `kind` (all when empty) in `sort`'s order; ties keep the account's.
+pub fn arrange(all: [Card], kind: str, sort: Sort) -> Vec<u64> {
+    let descending = match sort { .Name => false, .NotWatched => false, _ => true }
+    // Text order is the wanted order (or its reverse); the trailing index breaks ties and is read
+    // back. `\u{1}` sorts before any character, so a shorter name comes first.
+    let keys: Vec<str> = []
+    for i in 0..all.len() {
+        let c = all[i]
+        if !kind.is_empty() && c.kind != kind { continue }
+        let watched = if c.times_watched > 0 { "1" } else { "0" }
+        let key = match sort {
+            .LastWatched => c.last_watched.clone()
+            .Name => std.text.lower(c.name)
+            .NameReverse => std.text.lower(c.name)
+            .TimesWatched => pad(c.times_watched)
+            .Watched => "$watched\u{1}${c.last_watched}\u{1}${c.created}"
+            .NotWatched => "$watched\u{1}${c.last_watched}\u{1}${c.created}"
+        }
+        let tie = if descending { std.u64.MAX - i } else { i }
+        keys.push("$key\u{1}${pad(tie)}")
+    }
+    keys.sort()
+    let out: Vec<u64> = []
+    for n in 0..keys.len() {
+        let key = keys[if descending { keys.len() - 1 - n } else { n }]
+        let tie = std.num.parse_u64(key[key.len() - 20..key.len()]) catch { std.Malformed => continue, std.Overflow => continue }
+        out.push(if descending { std.u64.MAX - tie } else { tie })
+    }
+    out
+}

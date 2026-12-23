@@ -1,0 +1,6 @@
+Package {
+    name: "reel_ctl"
+    version: "0.1.0"
+    entry: "reel_ctl.main"
+    deps: [Dep { name: "account", source: .Path { path: "../account" } }, Dep { name: "reel.core" }]
+}

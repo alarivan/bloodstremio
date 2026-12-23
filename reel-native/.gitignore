@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/reel
+/build/
+/app/build/
+/.gradle/
+/local.properties
+/.irdump/
+/web/build/

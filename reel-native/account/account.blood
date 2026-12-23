@@ -1,0 +1,324 @@
+/// Every function takes a `libraryItem` as `datastoreGet` returned it and gives the item to
+/// `datastorePut` (see `put_body`). `now` is an RFC 3339 UTC time.
+namespace account
+
+/// Share of an episode's running time actually watched that marks it watched.
+const WATCHED_PERCENT: u64 = 70
+/// Stopping past this point counts as finished: Continue Watching moves on.
+const CREDITS_PERCENT: u64 = 90
+
+pub struct Play {
+    /// `tt123:1:2` for an episode, the title's id for a movie.
+    pub video_id: str
+    /// A series' video ids in Cinemeta / meta order; empty for a movie. Needed for watched marks.
+    pub videos: Vec<str>
+    pub position_ms: u64
+    pub duration_ms: u64
+    /// True for the first report after starting or seeking: the jump is not time watched.
+    pub jumped: bool
+}
+
+/// Report playback, as often as convenient (Stremio pushes every 180 s and on stop).
+pub fn progress(item: [u8], play: Play, now: str) -> str fails { std.json.Bad } {
+    let s = state_of(item)?
+    let video = s.str_or("video_id", "")?
+    let offset = s.u64_or("timeOffset", 0)?
+    let watched_ms = s.u64_or("timeWatched", 0)?
+    let overall = s.u64_or("overallTimeWatched", 0)?
+    let flagged = s.u64_or("flaggedWatched", 0)?
+    let times = s.u64_or("timesWatched", 0)?
+    let changes: Vec<Change> = []
+    let jumped = play.jumped
+    if video != play.video_id {
+        changes.push(text("video_id", play.video_id))
+        overall = std.u64.saturating_add(overall, watched_ms)
+        watched_ms = 0
+        flagged = 0
+        jumped = true
+    } else if !jumped {
+        let delta = if play.position_ms > offset { play.position_ms - offset } else { 0 }
+        watched_ms = std.u64.saturating_add(watched_ms, delta)
+        overall = std.u64.saturating_add(overall, delta)
+    }
+    if jumped || play.position_ms > offset {
+        changes.push(number("timeOffset", play.position_ms))
+        changes.push(number("duration", play.duration_ms))
+    }
+    if flagged == 0 && play.duration_ms > 0 && watched_ms > play.duration_ms / 100 * WATCHED_PERCENT {
+        flagged = 1
+        times += 1
+        if mark_bit(s, play.videos.view_of(), play.video_id, true)? is .Some(field) { changes.push(field) }
+    }
+    changes.push(text("lastWatched", now))
+    changes.push(number("timeWatched", watched_ms))
+    changes.push(number("overallTimeWatched", overall))
+    changes.push(number("flaggedWatched", flagged))
+    changes.push(number("timesWatched", times))
+
+    // Something played without being saved stays a temporary, hidden entry until it is watched once.
+    let doc = std.json.Cursor.new(item)
+    let removed = doc.bool_or("removed", false)?
+    let temp = doc.bool_or("temp", false)?
+    if temp && times == 0 { removed = true }
+    if removed { temp = true }
+    let flags = [flag("removed", removed), flag("temp", temp)]
+    rewrite(item, changes, flags, now)?
+}
+
+/// Playback closed. `next_video` is the following episode's id, empty when there is none.
+pub fn stopped(item: [u8], next_video: str, now: str) -> str fails { std.json.Bad } {
+    let s = state_of(item)?
+    let offset = s.u64_or("timeOffset", 0)?
+    let duration = s.u64_or("duration", 0)?
+    let changes: Vec<Change> = []
+    if duration > 0 && offset > duration / 100 * CREDITS_PERCENT {
+        if next_video == "" {
+            changes.push(number("timeOffset", 0))
+        } else {
+            let overall = std.u64.saturating_add(s.u64_or("overallTimeWatched", 0)?, s.u64_or("timeWatched", 0)?)
+            changes.push(text("video_id", next_video))
+            changes.push(number("overallTimeWatched", overall))
+            changes.push(number("timeWatched", 0))
+            changes.push(number("flaggedWatched", 0))
+            // 1 ms in, so the next episode shows in Continue Watching.
+            changes.push(number("timeOffset", 1))
+        }
+    }
+    rewrite(item, changes, [], now)?
+}
+
+/// Save to the library.
+pub fn add(item: [u8], now: str) -> str fails { std.json.Bad } {
+    let flags = [flag("removed", false), flag("temp", false)]
+    rewrite(item, [], flags, now)?
+}
+
+/// Take out of the library (history is kept, as in Stremio).
+pub fn remove(item: [u8], now: str) -> str fails { std.json.Bad } {
+    let flags = [flag("removed", true), flag("temp", false)]
+    rewrite(item, [], flags, now)?
+}
+
+/// The new episodes have been seen about: Stremio's "dismiss notification".
+pub fn seen(item: [u8], now: str) -> str fails { std.json.Bad } {
+    rewrite(item, [text("lastWatched", now)], [], now)?
+}
+
+/// Drop from Continue Watching.
+pub fn dismiss(item: [u8], now: str) -> str fails { std.json.Bad } {
+    rewrite(item, [number("timeOffset", 0)], [], now)?
+}
+
+/// Mark a movie (`videos` empty) or one episode watched or not.
+pub fn mark(item: [u8], video_id: str, videos: [str], watched: bool, now: str) -> str fails { std.json.Bad } {
+    let s = state_of(item)?
+    let changes: Vec<Change> = []
+    if videos.len() == 0 {
+        changes.push(number("timesWatched", if watched { s.u64_or("timesWatched", 0)? + 1 } else { 0 }))
+        if watched {
+            changes.push(text("lastWatched", now))
+            changes.push(number("timeOffset", 0))
+        }
+    } else if mark_bit(s, videos, video_id, watched)? is .Some(field) {
+        changes.push(field)
+    }
+    rewrite(item, changes, [], now)?
+}
+
+/// A library item for a title that has none yet: saved (`keep`), or the temporary entry playback makes.
+pub fn new_item(id: str, kind: str, name: str, poster: str, keep: bool, now: str) -> str {
+    let hidden = if keep { "false" } else { "true" }
+    "{\"_id\":${std.json.encode(id)},\"type\":${std.json.encode(kind)},\"name\":${std.json.encode(name)},\"poster\":${std.json.encode(poster)},\"posterShape\":\"poster\",\"removed\":$hidden,\"temp\":$hidden,\"_ctime\":${std.json.encode(now)},\"_mtime\":${std.json.encode(now)},\"state\":{\"lastWatched\":${std.json.encode(now)},\"timeWatched\":0,\"timeOffset\":0,\"overallTimeWatched\":0,\"timesWatched\":0,\"flaggedWatched\":0,\"duration\":0,\"video_id\":null,\"watched\":null,\"noNotif\":false},\"behaviorHints\":{}}"
+}
+
+/// Body for `POST https://api.strem.io/api/datastorePut`.
+pub fn put_body(auth_key: str, item: str) -> str {
+    "{\"authKey\":${std.json.encode(auth_key)},\"collection\":\"libraryItem\",\"changes\":[$item]}"
+}
+
+/// Whether the episode is marked watched in the item.
+pub fn is_watched(item: [u8], video_id: str, videos: [str]) -> bool fails { std.json.Bad } {
+    let bits = decode_watched(state_of(item)?.str_or("watched", "")?, videos)
+    if bits is .Some(found) {
+        for i in 0..videos.len() { if videos[i] == video_id { return found[i] } }
+    }
+    false
+}
+
+// ---- JSON --------------------------------------------------------------------------------------
+
+struct Change {
+    key: str
+    /// Already JSON.
+    raw: str
+}
+
+fn text(key: str, value: str) -> Change { Change { key: key.clone(), raw: std.json.encode(value) } }
+fn number(key: str, value: u64) -> Change { Change { key: key.clone(), raw: "$value" } }
+fn flag(key: str, value: bool) -> Change { Change { key: key.clone(), raw: "$value" } }
+
+fn state_of(item: [u8]) -> std.json.Cursor fails { std.json.Bad } {
+    std.json.Cursor.new(item).field("state")?
+}
+
+/// The item with `changes` made to its `state`, `flags` to itself, and `_mtime` set.
+fn rewrite(item: [u8], move changes: Vec<Change>, flags: [Change], now: str) -> str fails { std.json.Bad } {
+    let state = state_of(item)?.raw()?
+    let next_state = with_fields(state, changes.view_of())?
+    let top: Vec<Change> = [Change { key: "state", raw: move next_state }, text("_mtime", now)]
+    for f in flags { top.push(Change { key: f.key.clone(), raw: f.raw.clone() }) }
+    with_fields(item, top.view_of())?
+}
+
+/// `object` with each change's field replaced or appended; other fields are copied untouched.
+fn with_fields(object: [u8], changes: [Change]) -> str fails { std.json.Bad } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    let used: Vec<bool> = []
+    for _ in changes { used.push(false) }
+    let fields = std.json.Cursor.new(object)
+    let first = true
+    while fields.next_field()? is .Some(f) {
+        if !first { out.push_str(",") }
+        first = false
+        out.push_str("\"")
+        out.push_bytes(f.key_raw)
+        out.push_str("\":")
+        let replaced = false
+        for i in 0..changes.len() {
+            if same(f.key_raw, changes[i].key) {
+                out.push_str(changes[i].raw)
+                used[i] = true
+                replaced = true
+                break
+            }
+        }
+        if !replaced { out.push_bytes(f.value.raw()?) }
+    }
+    for i in 0..changes.len() {
+        if used[i] { continue }
+        if !first { out.push_str(",") }
+        first = false
+        out.push_str("\"${changes[i].key}\":${changes[i].raw}")
+    }
+    out.push_str("}")
+    try {
+        out.to_str()?
+    } catch {
+        std.Malformed => fail std.json.Bad { at: 0, expected: "UTF-8", found: .Str }
+    }
+}
+
+fn same(bytes: [u8], s: str) -> bool {
+    if bytes.len() != s.len() { return false }
+    for i in 0..s.len() { if bytes[i] != s.byte(i) { return false } }
+    true
+}
+
+// ---- watched episodes --------------------------------------------------------------------------
+
+/// Stremio stores them as `{lastWatchedVideoId}:{itsPosition}:{base64(zlib(bitmap))}`, aligned by
+/// that anchor video so added episodes do not shift marks. `.None` when the field cannot be read.
+fn decode_watched(field: str, videos: [str]) -> Option<Vec<bool>> {
+    let bits: Vec<bool> = []
+    for _ in videos { bits.push(false) }
+    if field == "" { return .Some(move bits) }
+    let parts = field.split(":")
+    if parts.len() < 3 { return .None }
+    let length_text = parts[parts.len() - 2].clone()
+    let packed = parts[parts.len() - 1].clone()
+    let anchor = parts[0].clone()
+    for i in 1..parts.len() - 2 { anchor.push(":${parts[i]}") }
+    let at: Option<u64> = .None
+    for i in 0..videos.len() { if videos[i] == anchor { at = .Some(i) } }
+    // Without the anchor the marks cannot be placed; leave the field alone rather than erase it.
+    let .Some(index) = at else { return .None }
+    try {
+        let length = std.num.parse_u64(length_text)?
+        let zlib = std.enc.base64_decode_vec(std.bytes.of_str(packed).view_of(), .Standard)?
+        if zlib.len() < 6 { return .None }
+        let bytes = std.compress.deflate.inflate(zlib[2..zlib.len() - 4], std.compress.deflate.Options.default())?
+        let shift = length.to_i64() - index.to_i64() - 1
+        for i in 0..videos.len() {
+            let old = i.to_i64() + shift
+            if old < 0 { continue }
+            let o = old.to_u64()
+            if o / 8 < bytes.len() && ((bytes[o / 8] >> (o % 8).to_u8()) & 1) == 1 { bits[i] = true }
+        }
+        .Some(move bits)
+    } catch {
+        std.Malformed => .None
+        std.Overflow => .None
+        std.compress.deflate.Error.Malformed => .None
+        std.compress.deflate.Error.Truncated => .None
+        std.compress.deflate.Error.OutputTooLarge => .None
+        std.compress.deflate.Error.ChecksumMismatch => .None
+        std.compress.deflate.Error.BlockLimit => .None
+        std.compress.deflate.Error.UnsupportedDictionary => .None
+    }
+}
+
+fn encode_watched(bits: [bool], videos: [str]) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..bits.len() {
+        if i % 8 == 0 { bytes.push(0) }
+        if bits[i] { bytes[i / 8] = bytes[i / 8] | (1u8 << (i % 8).to_u8()) }
+    }
+    let last: u64 = 0
+    for i in 0..bits.len() { if bits[i] { last = i } }
+    let zlib = std.bytes.Bytes.new()
+    zlib.push_byte(0x78)
+    zlib.push_byte(0x9C)
+    zlib.push_bytes(std.compress.deflate.deflate(bytes.view_of()).view_of())
+    zlib.push_u32_be(std.compress.deflate.adler32(bytes.view_of()))
+    "${videos[last]}:${last + 1}:${std.enc.base64_str(zlib.view_of(), .Standard)}"
+}
+
+fn mark_bit(state: std.json.Cursor, videos: [str], video_id: str, watched: bool) -> Option<Change> fails { std.json.Bad } {
+    let .Some(bits) = decode_watched(state.str_or("watched", "")?, videos) else { return .None }
+    let found = false
+    for i in 0..videos.len() {
+        if videos[i] == video_id {
+            bits[i] = watched
+            found = true
+        }
+    }
+    if !found { return .None }
+    .Some(text("watched", encode_watched(bits.view_of(), videos)))
+}
+
+// ---- episode order -----------------------------------------------------------------------------
+
+pub struct Video {
+    pub id: str
+    pub season: u64
+    pub episode: u64
+}
+
+/// The `videos` list the functions above take: Stremio's order (season, episode; specials last),
+/// which watched marks are stored in.
+pub fn video_order(videos: [Video]) -> Vec<str> {
+    let taken: Vec<bool> = []
+    for _ in videos { taken.push(false) }
+    let out: Vec<str> = []
+    for _ in 0..videos.len() {
+        let best: Option<u64> = .None
+        for i in 0..videos.len() {
+            if taken[i] { continue }
+            match best {
+                .Some(b) => if before(videos[i].season, videos[i].episode, videos[b].season, videos[b].episode) { best = .Some(i) }
+                .None => best = .Some(i)
+            }
+        }
+        let .Some(next) = best else { break }
+        taken[next] = true
+        out.push(videos[next].id.clone())
+    }
+    out
+}
+
+fn before(season: u64, episode: u64, other_season: u64, other_episode: u64) -> bool {
+    let a = if season == 0 { std.u64.MAX } else { season }
+    let b = if other_season == 0 { std.u64.MAX } else { other_season }
+    a < b || (a == b && episode < other_episode)
+}

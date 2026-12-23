@@ -1,0 +1,215 @@
+/// The settings screen, behind the gear: a short list whose values change with left, right and OK,
+/// and the list of Home rows to show.
+namespace reel.core
+
+/// What the platform remembers. It sends the whole of it, and keeps what a `set` effect says.
+@derive(std.Json)
+pub struct Settings {
+    pub autoplay: str = "on"
+    pub skip: str = "button"
+    pub audio: str = "en"
+    pub subtitles: str = "en"
+    /// Keys of the Home rows not shown.
+    pub hidden: Vec<str> = []
+    /// Who is signed in.
+    pub email: str = ""
+}
+
+/// The rows of the settings list, top to bottom.
+@derive(Copy, Eq) pub enum Setting { Autoplay, Skip, Audio, Subtitles, Accent, Upcoming, Rows, Update }
+
+pub const SETTINGS: u64 = 8
+
+pub fn setting_at(i: u64) -> Setting {
+    match i {
+        0 => .Autoplay
+        1 => .Skip
+        2 => .Audio
+        3 => .Subtitles
+        4 => .Accent
+        5 => .Upcoming
+        6 => .Rows
+        _ => .Update
+    }
+}
+
+pub fn Setting.label(s: Setting) -> str {
+    match s {
+        .Autoplay => "Play the next episode by itself"
+        .Skip => "Skip intro and recap"
+        .Audio => "Audio language"
+        .Subtitles => "Subtitle language"
+        .Accent => "Accent colour"
+        .Upcoming => "Show Upcoming"
+        .Rows => "Home rows"
+        .Update => "Update"
+    }
+}
+
+const SPOKEN: [str; 12] = ["original", "en", "ja", "ko", "es", "fr", "de", "it", "pt", "ru", "zh", "hi"]
+const WRITTEN: [str; 12] = ["off", "en", "ja", "ko", "es", "fr", "de", "it", "pt", "ru", "zh", "hi"]
+
+fn language_name(code: str) -> str {
+    match code {
+        "original" => "Original"
+        "off" => "Off"
+        "en" => "English"
+        "ja" => "Japanese"
+        "ko" => "Korean"
+        "es" => "Spanish"
+        "fr" => "French"
+        "de" => "German"
+        "it" => "Italian"
+        "pt" => "Portuguese"
+        "ru" => "Russian"
+        "zh" => "Chinese"
+        "hi" => "Hindi"
+        _ => code.clone()
+    }
+}
+
+/// The value after `current` (before it going back), round again.
+fn turned(values: [str], current: str, back: bool) -> str {
+    let n = values.len()
+    let at: u64 = 0
+    for i in 0..n { if values[i] == current { at = i } }
+    values[(at + if back { n - 1 } else { 1 }) % n].clone()
+}
+
+pub fn App.hides(s: App, key: str) -> bool {
+    for k in s.settings.hidden { if k == key { return true } }
+    false
+}
+
+/// The value shown beside a setting.
+pub fn App.value(s: App, setting: Setting) -> str {
+    match setting {
+        .Autoplay => if s.settings.autoplay == "off" { "Off" } else { "On" }
+        .Skip => match s.settings.skip {
+            "auto" => "Automatically"
+            "off" => "Off"
+            _ => "Show a button"
+        }
+        .Audio => language_name(s.settings.audio)
+        .Subtitles => language_name(s.settings.subtitles)
+        .Accent => accent_label(s.accent)
+        .Upcoming => if s.hides(UPCOMING_KEY) { "Off" } else { "On" }
+        .Rows => {
+            let rows = s.home_rows()
+            let shown: u64 = 0
+            for r in rows { if !s.hides(r.key) { shown += 1 } }
+            "$shown of ${rows.len()}"
+        }
+        .Update => {
+            let r = s.release
+            if !r.status.is_empty() { return r.status.clone() }
+            if r.available > 0 { return "Install version ${r.available}" }
+            if r.installed > 0 { "Version ${r.installed}, up to date" } else { "Checking…" }
+        }
+    }
+}
+
+fn accent_label(color: u32) -> str {
+    let names = ["Blood", "Violet", "Blue", "Teal", "Amber", "Pink", "Silver"]
+    for i in 0..PRESETS { if accent_named(preset(i)) is .Some(c) && c == color { return names[i].clone() } }
+    "Blood"
+}
+
+pub struct RowName {
+    pub key: str
+    pub title: str
+}
+
+/// Every Home row that has arrived, shown or not, in board order.
+pub fn App.home_rows(s: App) -> Vec<RowName> {
+    let out: Vec<RowName> = []
+    for key in s.plan {
+        for r in s.rows { if r.key == key { out.push(RowName { key: key.clone(), title: r.title.clone() }) } }
+        for r in s.stash { if r.key == key { out.push(RowName { key: key.clone(), title: r.title.clone() }) } }
+    }
+    out
+}
+
+fn remember(mut s: App, name: str, value: str) {
+    s.effects.push(Effect { op: "set", id: name.clone(), label: value.clone() })
+}
+
+fn toggle_row(mut s: App, key: str) {
+    let hidden: Vec<str> = []
+    let was = s.hides(key)
+    for k in s.settings.hidden { if k != key { hidden.push(k.clone()) } }
+    if !was { hidden.push(key.clone()) }
+    s.settings.hidden = move hidden
+    remember(mut s, "hidden", std.text.join(s.settings.hidden, "\n"))
+    place_rows(mut s)
+}
+
+fn change(mut s: App, setting: Setting, back: bool) {
+    match setting {
+        .Autoplay => {
+            s.settings.autoplay = if s.settings.autoplay == "off" { "on" } else { "off" }
+            remember(mut s, "autoplay", s.settings.autoplay.clone())
+        }
+        .Skip => {
+            s.settings.skip = turned(["button", "auto", "off"], s.settings.skip, back)
+            remember(mut s, "skip", s.settings.skip.clone())
+        }
+        .Audio => {
+            s.settings.audio = turned(SPOKEN, s.settings.audio, back)
+            remember(mut s, "audio", s.settings.audio.clone())
+        }
+        .Subtitles => {
+            s.settings.subtitles = turned(WRITTEN, s.settings.subtitles, back)
+            remember(mut s, "subtitles", s.settings.subtitles.clone())
+        }
+        .Accent => {
+            let at: u64 = 0
+            for i in 0..PRESETS { if accent_named(preset(i)) is .Some(c) && c == s.accent { at = i } }
+            let name = preset((at + if back { PRESETS - 1 } else { 1 }) % PRESETS)
+            s.accent = accent_named(name) ?? DEFAULT_ACCENT
+            s.effects.push(Effect { op: "accent", id: name.clone() })
+        }
+        .Upcoming => toggle_row(mut s, UPCOMING_KEY)
+        .Rows => {}
+        .Update => {}
+    }
+}
+
+fn open_settings(mut s: App) {
+    if !(s.screen is .Settings) { s.came_from = s.screen }
+    s.screen = .Settings
+    s.bar = .None
+    s.gear = false
+    s.setting = 0
+    s.listing = .None
+    s.effects.push(Effect { op: "check", id: "" })
+}
+
+fn press_settings(mut s: App, key: Key) {
+    if s.listing is .Some(at) {
+        let rows = s.home_rows()
+        match key {
+            .Up => if at > 0 { s.listing = .Some(at - 1) }
+            .Down => if at + 1 < rows.len() { s.listing = .Some(at + 1) }
+            .Ok => if at < rows.len() { toggle_row(mut s, rows[at].key.clone()) }
+            .Left => if at < rows.len() { toggle_row(mut s, rows[at].key.clone()) }
+            .Right => if at < rows.len() { toggle_row(mut s, rows[at].key.clone()) }
+            .Back => s.listing = .None
+            .Hold => {}
+        }
+        return
+    }
+    match key {
+        .Up => if s.setting > 0 { s.setting -= 1 } else { s.bar = .Some(.Library); s.gear = true }
+        .Down => if s.setting + 1 < SETTINGS { s.setting += 1 }
+        .Left => change(mut s, setting_at(s.setting), true)
+        .Right => change(mut s, setting_at(s.setting), false)
+        .Ok => match setting_at(s.setting) {
+            .Rows => s.listing = .Some(0)
+            .Update => s.effects.push(Effect { op: "update", id: "" })
+            other => change(mut s, other, false)
+        }
+        .Back => s.screen = s.came_from
+        .Hold => {}
+    }
+}

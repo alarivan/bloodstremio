@@ -1,0 +1,3 @@
+/// Stremio's library rules (from `stremio-core`) as pure edits of a library item's JSON, shared by the
+/// TV app and `reel`. Fields this code does not know are kept byte for byte.
+Package { name: "account" }
