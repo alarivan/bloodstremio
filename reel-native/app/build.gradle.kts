@@ -9,8 +9,8 @@ android {
         applicationId = "app.reel.tv"
         minSdk = 28
         targetSdk = 34
-        versionCode = 3
-        versionName = "3"
+        versionCode = 4
+        versionName = "4"
         ndk { abiFilters += "armeabi-v7a" }
     }
     sourceSets["main"].apply {
