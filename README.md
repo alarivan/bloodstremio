@@ -100,9 +100,11 @@ The 32-bit ARM Android target is not in Blood yet: apply `toolchain/android-armv
 ANDROID_SERIAL=<tv address>:5555 bloodstremio/build.sh install
 ```
 
-`bloodstremio/release.sh "what changed"` publishes a release. It needs the release key in
-`~/.config/bloodstremio/` (`release.jks`, `release.password`); without it `build.sh` signs with the
-debug key, and Android installs an update only over an app signed with the same key.
+`bloodstremio/release.sh "what changed"` publishes a release. GitHub Actions builds the tagged commit
+(`.github/workflows/build.yml`), and the script signs that build on your computer with the release key
+in `~/.config/bloodstremio/` (`release.jks`, `release.password`), so the key is never on GitHub.
+Without the key, `build.sh` signs with the debug key, and Android installs an update only over an app
+signed with the same key.
 
 ## Licence
 
