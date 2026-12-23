@@ -178,8 +178,8 @@ test "the settings change values, hide Home rows and ask the TV to remember them
     let s = App {}
     s.update(Update { plan: ["a", "b"], rows: [row_of("a", ["1"]), row_of("b", ["2"])] })
     let _ = s.take_effects()
-    // Up to the switch, round to the gear, into the settings.
-    assert s.press(.Up) && s.press(.Left) && s.press(.Ok) && s.screen is .Settings
+    // Up to the switch, along to the gear, into the settings.
+    assert s.press(.Up) && s.press(.Right) && s.press(.Right) && s.press(.Ok) && s.screen is .Settings
     // Opening them looks for a newer release.
     assert ops(s.take_effects()) == "check:"
     for _ in 0..4 { assert s.press(.Down) }
@@ -200,10 +200,10 @@ test "the settings change values, hide Home rows and ask the TV to remember them
     assert s.rows.len() == 0 && s.press(.Up) && s.bar is .Some(.Home)
     s.update(Update { settings: .Some(Settings {}) })
     assert s.rows.len() == 2
-    // The last row installs the release the platform reports.
+    // The update row installs the release the platform reports.
     s.update(Update { screen: "settings", release: .Some(Release { installed: 3, available: 4 }) })
     let _ = s.take_effects()
-    for _ in 0..9 { assert s.press(.Down) }
+    for _ in 0..7 { assert s.press(.Down) }
     assert texts(shown(s)).contains("Install version 4")
     assert s.press(.Ok) && ops(s.take_effects()) == "update:"
 }
@@ -379,8 +379,8 @@ test "left and right go round the rows, the switch" {
     let s = App {}
     s.update(Update { plan: ["a"], rows: [row_of("a", ["1", "2", "3"])] })
     assert s.press(.Left) && s.col() == 2 && s.press(.Right) && s.col() == 0
-    // Home, Library, the settings gear, and round again.
-    assert s.press(.Up) && s.press(.Left) && s.gear && s.press(.Right) && !s.gear && s.bar is .Some(.Home)
+    // Home, Library, the settings gear, Search, and round again.
+    assert s.press(.Up) && s.press(.Right) && s.press(.Right) && s.bar is .Some(.Settings) && s.press(.Right) && s.bar is .Some(.Search)
 }
 
 test "the library sorts as stremio-core does" {
@@ -425,4 +425,80 @@ test "the same release is found again in the next episode, whatever its checksum
     assert tag_of("[SubsPlease] Show - 03 (1080p).mkv")? != tag_of("[Other] Show - 03 (1080p).mkv")?
     assert tag_of("Show.S01E03.1080p.WEB-DL-GRP.mkv")? == tag_of("Show.S01E04.1080p.WEB-DL-GRP.mkv")?
     assert tag_of("Show.S01E03.mkv")? == ""
+}
+
+fn found(query: str, ids: [str], done: bool) -> Update {
+    let rows: Vec<Row> = []
+    if ids.len() > 0 { rows.push(row_of("search:x", ids)) }
+    Update { found: .Some(Found { query: query.clone(), rows: move rows, done }) }
+}
+
+test "search types on the keyboard, drops late answers and opens a result" {
+    let s = App {}
+    s.update(Update { plan: ["a"], rows: [row_of("a", ["1"])] })
+    s.update(Update { screen: "search" })
+    let _ = s.take_effects()
+    // d, then back to a, then del leaves nothing.
+    assert s.press(.Right) && s.press(.Right) && s.press(.Right) && s.press(.Ok) && s.search.query == "d"
+    let asked = s.take_effects()
+    assert asked.len() == 1 && asked[0].op == "search" && asked[0].label == "d"
+    // Down to the last row, left round to clear, then one before it is del.
+    assert s.press(.Down) && s.press(.Down) && s.press(.Down) && !s.search.below
+    for _ in 0..4 { assert s.press(.Left) }
+    assert s.search.key == 38 && s.press(.Left) && s.press(.Ok) && s.search.query == ""
+    s.ask("dune")
+    s.update(found("d", ["9"], true))
+    assert s.search.rows.is_empty()
+    s.update(found("dune", ["2", "3"], false))
+    s.update(found("dune", [], true))
+    assert s.search.done && s.search.rows.len() == 1
+    let _ = s.take_effects()
+    assert s.press(.Down) && s.search.below && s.press(.Left) && s.press(.Ok) && s.screen is .Title && s.title.card.id == "3"
+    assert s.press(.Back) && s.screen is .Search && s.search.below
+    assert s.press(.Back) && !s.search.below && s.press(.Back) && s.screen is .Home
+}
+
+test "signed out, only the sign-in screen answers, until the account is back" {
+    let s = App {}
+    s.update(Update { plan: ["a"], rows: [row_of("a", ["1"])] })
+    s.update(Update { signed_out: .Some(true) })
+    s.update(Update { signin: .Some(SignIn { code: "AB12", link: "link.stremio.com/AB12", qr: "https://q" }) })
+    // Settings and release checks arrive while signed out; they must not leave the screen.
+    s.update(Update { settings: .Some(Settings {}) })
+    assert s.signed_out && texts(shown(s)).contains("link.stremio.com/AB12")
+    assert s.press(.Ok) && ops(s.take_effects()) == "signin:" && !s.press(.Back)
+    s.update(Update { signed_out: .Some(false) })
+    assert !s.signed_out
+}
+
+test "Sign out takes a second press" {
+    let s = App {}
+    s.update(Update { screen: "settings" })
+    let _ = s.take_effects()
+    for _ in 0..8 { assert s.press(.Down) }
+    assert s.press(.Ok) && s.take_effects().len() == 0 && texts(shown(s)).contains("Press OK again")
+    // Moving away forgets the first press.
+    assert s.press(.Up) && s.press(.Down) && s.press(.Ok) && s.take_effects().len() == 0
+    assert s.press(.Ok) && ops(s.take_effects()) == "signout:"
+}
+
+test "an unreachable account says so and OK tries again" {
+    let s = App {}
+    s.update(Update { offline: .Some(true) })
+    assert texts(shown(s)).contains("Can't reach Stremio")
+    assert s.press(.Ok) && ops(s.take_effects()) == "retry:"
+    assert texts(shown(s)).contains("Loading your home…")
+    // With cached rows, OK still opens them.
+    s.update(Update { plan: ["a"], rows: [row_of("a", ["1"])], offline: .Some(true) })
+    assert s.press(.Ok) && s.screen is .Title
+}
+
+test "a title with no sources says why" {
+    let s = App {}
+    s.update(Update { plan: ["a"], rows: [row_of("a", ["tt1"])] })
+    s.update(Update { open: .Some(Open { kind: "movie", id: "tt1" }) })
+    s.update(Update { sources: .Some(SourceBatch { video: "tt1", rank: 0, total: 0 }) })
+    assert texts(shown(s)).contains("None of your")
+    s.update(Update { sources: .Some(SourceBatch { video: "tt1", rank: 0, total: 1, failed: true }) })
+    assert texts(shown(s)).contains("Couldn't reach your")
 }

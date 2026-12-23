@@ -19,6 +19,7 @@ const GRID_COL: f32 = 128.0
 const SCREEN_H: f32 = 540.0
 
 const HERO_WIDTH: f32 = 500.0
+const OFFLINE: str = "Can't reach Stremio. Check the TV's internet, then press OK."
 const DESCRIPTION_LINES: u64 = 4
 /// Cards sent around the focused one: what is on screen plus the next few, whose posters load early.
 const BEFORE: u64 = 2
@@ -233,7 +234,7 @@ fn hero(mut g: Group, c: Card, details: Card, measure: |str, f32, u32| -> f32) -
     either(details.background, c.background)
 }
 
-/// The Home / Library switch and the settings gear, top right. The screen shown sits on a faint
+/// Search, Home, Library and the settings gear, top right. The screen shown sits on a faint
 /// pill; an outline marks where the remote is. The labels never change colour.
 fn switcher(s: App, mut g: Group, a: Palette, measure: |str, f32, u32| -> f32) {
     let x: f32 = 744.0
@@ -241,16 +242,19 @@ fn switcher(s: App, mut g: Group, a: Palette, measure: |str, f32, u32| -> f32) {
         let name = if screen is .Home { "Home" } else { "Library" }
         let w = measure(name, 15.0, SEMIBOLD)
         let shown = s.screen == screen
-        let focused = s.bar is .Some(at) && at == screen && !s.gear
+        let focused = s.bar is .Some(at) && at == screen
         if shown { box(mut g, x - 12.0, 16.0, w + 24.0, 28.0, 14.0, SHOWN) }
         if focused { outline(mut g, x - 12.0, 16.0, w + 24.0, 28.0, 14.0) }
         text(mut g, x, 20.0, 15.0, SEMIBOLD, WHITE, name)
         x = 819.0
     }
-    let shown = s.screen is .Settings
-    if shown { box(mut g, 890.0, 16.0, 28.0, 28.0, 14.0, SHOWN) }
-    if s.gear { outline(mut g, 890.0, 16.0, 28.0, 28.0, 14.0) }
-    icon(mut g, 895.0, 21.0, 18, 18, WHITE, "gear")
+    for screen in [Screen.Search, Screen.Settings] {
+        let search = screen is .Search
+        let at: f32 = if search { 692.0 } else { 890.0 }
+        if s.screen == screen { box(mut g, at, 16.0, 28.0, 28.0, 14.0, SHOWN) }
+        if s.bar is .Some(on) && on == screen { outline(mut g, at, 16.0, 28.0, 28.0, 14.0) }
+        icon(mut g, at + 5.0, 21.0, 18, 18, WHITE, if search { "search" } else { "gear" })
+    }
     // A newer release waits in the settings.
     if s.release.available > 0 { box(mut g, 911.0, 17.0, 8.0, 8.0, 4.0, a.bright) }
 }
@@ -297,7 +301,8 @@ fn settings_screen(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32
         let setting = setting_at(i)
         let focused = on_list && i == s.setting
         let value = s.value(setting)
-        let shown = if setting is .Rows { "$value  ›" } else if setting is .Update { value.clone() } else if focused { "‹  $value  ›" } else { value.clone() }
+        let turns = !(setting is .Update || setting is .SignOut)
+        let shown = if setting is .Rows { "$value  ›" } else if focused && turns { "‹  $value  ›" } else { value.clone() }
         let y = LIST_Y + float(i) * LIST_ROW
         setting_row(mut fixed, y, setting.label(), shown, focused, a, measure)
         if setting is .Accent {
@@ -393,7 +398,8 @@ fn home(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
     switcher(s, mut fixed, a, measure)
     if s.rows.len() == 0 {
         scene.groups.push(move fixed)
-        note(mut scene, if s.stash.is_empty() { "Loading your home…" } else { "Every row is hidden. Press Up for settings." })
+        let why = if s.stuck() { OFFLINE.clone() } else if s.stash.is_empty() { "Loading your home…" } else { "Every row is hidden. Press Up for settings." }
+        note(mut scene, why)
         return
     }
     if s.bar is .None { glow_of(mut fixed, LEFT, ROW_Y, CARD_W, CARD_H, a) }
@@ -401,36 +407,78 @@ fn home(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
     let details = s.metas.get_cloned(focused.id.clone()) ?? Card { id: "" }
     scene.backdrop = hero(mut fixed, focused, details, measure)
     scene.groups.push(move fixed)
+    shelves(s, mut scene, s.rows.view_of(), s.row, ROW_Y, ROWS_TOP, s.bar is .None, a, measure)
+}
+
+/// Poster rows with `at` at `top`, its focused card ringed when `focused`; nothing shows above `clip`.
+fn shelves(s: App, mut scene: Scene, rows: [Row], at: u64, top: f32, clip: f32, focused: bool, a: Palette, measure: |str, f32, u32| -> f32) {
     // The row above the focused one too, so it can be seen leaving.
-    let first = if s.row > 0 { s.row - 1 } else { 0 }
-    let end = std.num.min(s.row + 3, s.rows.len())
+    let first = if at > 0 { at - 1 } else { 0 }
+    let end = std.num.min(at + 3, rows.len())
     for i in first..end {
-        let r = s.rows[i]
-        let col = s.column(i)
-        let y = ROW_Y + (i.to_f64() - s.row.to_f64()).to_f32() * ROW_PITCH
+        let r = rows[i]
+        let col = s.column(r)
+        let y = top + (i.to_f64() - at.to_f64()).to_f32() * ROW_PITCH
         let id = hash(r.key)
-        let title = Group { id: id ^ 0x80000000, lane: HOME_ROWS, dy: y, top: ROWS_TOP }
+        let title = Group { id: id ^ 0x80000000, lane: HOME_ROWS, dy: y, top: clip }
         text(mut title, LEFT, -30.0, 16.0, SEMIBOLD, HEADING, r.title)
         scene.groups.push(move title)
-        let cards = Group { id, lane: HOME_ROWS, dx: -float(col) * CARD_PITCH, dy: y, top: ROWS_TOP }
+        let cards = Group { id, lane: HOME_ROWS, dx: -float(col) * CARD_PITCH, dy: y, top: clip }
         let from = if col > BEFORE { col - BEFORE } else { 0 }
         for k in from..std.num.min(col + AFTER, r.cards.len()) {
             let c = r.cards[k]
-            poster(mut cards, c, LEFT + float(k) * CARD_PITCH, 0.0, CARD_W, i == s.row + 2, c.badge, c.cinema, a, measure)
+            poster(mut cards, c, LEFT + float(k) * CARD_PITCH, 0.0, CARD_W, i == at + 2, c.badge, c.cinema, a, measure)
         }
         // Where going round would land, so its art is there before the press.
         let n = r.cards.len()
         let round = if col == 0 { n - 1 } else if col + 1 == n { 0 } else { col }
-        if i == s.row && (round < from || round >= col + AFTER) {
+        if i == at && (round < from || round >= col + AFTER) {
             poster(mut cards, r.cards[round], LEFT + float(round) * CARD_PITCH, 0.0, CARD_W, true, 0, false, a, measure)
         }
         scene.groups.push(move cards)
     }
-    if s.bar is .None {
+    if focused {
         let ring = Group { id: RING }
-        ring_of(mut ring, LEFT, ROW_Y, CARD_W, CARD_H)
+        ring_of(mut ring, LEFT, top, CARD_W, CARD_H)
         scene.groups.push(move ring)
     }
+}
+
+const SEARCH_Y: f32 = 236.0
+
+fn search_screen(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
+    let q = s.search
+    let fixed = Group { id: FIXED }
+    switcher(s, mut fixed, a, measure)
+    let typed = !q.query.is_empty()
+    let shown = if typed { one(q.query, 420.0, 26.0, BOLD, measure) } else { "Search movies and series" }
+    text(mut fixed, LEFT, 30.0, 26.0, BOLD, if typed { WHITE } else { FAINT }, shown)
+    let caret = if typed { LEFT + measure(shown, 26.0, BOLD) + 4.0 } else { LEFT - 8.0 }
+    box(mut fixed, caret, 32.0, 3.0, 28.0, 1.5, a.bright)
+    let on_keys = !q.below && s.bar is .None
+    for k in 0..KEYS {
+        let x = LEFT + float(k % KEYS_ACROSS) * 44.0
+        let y = 76.0 + float(k / KEYS_ACROSS) * 34.0
+        let label = key_label(k)
+        let size: f32 = if k < 36 { 16.0 } else { 12.0 }
+        if on_keys && k == q.key { focus(mut fixed, x, y, 40.0, 30.0, 8.0, a) } else { box(mut fixed, x, y, 40.0, 30.0, 8.0, 0xFFFFFF10) }
+        center(mut fixed, x + 20.0, mid(y, 30.0, size), size, SEMIBOLD, WHITE, label, measure)
+    }
+    // Said beside the keyboard: rows of an earlier query may still show below.
+    let note = if !typed { "" }
+        else if q.found != q.query || (q.rows.is_empty() && !q.done) { "Searching…" }
+        else if q.failed { "Couldn't reach your addons. Check the TV's internet." }
+        else if q.rows.is_empty() { "Nothing found." }
+        else { "" }
+    if !note.is_empty() { text(mut fixed, LEFT, 190.0, 14.0, REGULAR, DIM, note) }
+    if on_keys || s.bar is .Some(_) || q.row >= q.rows.len() {
+        scene.groups.push(move fixed)
+        if q.rows.len() > 0 { shelves(s, mut scene, q.rows.view_of(), 0, SEARCH_Y, SEARCH_Y - 36.0, false, a, measure) }
+        return
+    }
+    glow_of(mut fixed, LEFT, SEARCH_Y, CARD_W, CARD_H, a)
+    scene.groups.push(move fixed)
+    shelves(s, mut scene, q.rows.view_of(), q.row, SEARCH_Y, SEARCH_Y - 36.0, true, a, measure)
 }
 
 /// A library chip; returns where the next one starts.
@@ -471,7 +519,8 @@ fn library(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32
     text(mut fixed, sort_x + 14.0, 59.0, 14.0, SEMIBOLD, FAINT, "Sort")
     text(mut fixed, sort_x + 54.0, 59.0, 14.0, SEMIBOLD, WHITE, label)
     if s.order.len() == 0 {
-        text(mut fixed, LEFT, 250.0, 18.0, REGULAR, WHITE, if s.library is .None { "Loading your library…" } else { "Nothing saved here yet." })
+        let why = if s.stuck() { OFFLINE.clone() } else if s.library is .None { "Loading your library…" } else { "Nothing saved here yet." }
+        text(mut fixed, LEFT, 250.0, 18.0, REGULAR, WHITE, why)
     }
     let focus_row = s.pick / COLS
     let in_grid = !s.chips && s.bar is .None
@@ -613,6 +662,15 @@ fn date(iso: str) -> str {
     "$day ${months[month - 1]} ${iso[0..4]}"
 }
 
+/// A message wrapped into the title screen's panel.
+fn paragraph(mut g: Group, x: f32, y: f32, body: str, measure: |str, f32, u32| -> f32) {
+    let line_y = y
+    for line in wrap(body, PANEL_W - 48.0, 4, { word => measure(word, 14.0, REGULAR) }) {
+        text(mut g, x, line_y, 14.0, REGULAR, WHITE, line)
+        line_y += 20.0
+    }
+}
+
 /// The first visible row when `at` must stay in view.
 fn first_row(at: u64, count: u64, visible: u64) -> u64 {
     let first = if at + 2 >= visible { at + 3 - visible } else { 0 }
@@ -734,7 +792,11 @@ fn season_pills(t: TitleView, mut g: Group, a: Palette, measure: |str, f32, u32|
 fn episode_panel(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
     let head = Group { id: PANEL }
     let .Some(p) = t.page else {
-        text(mut head, PANEL_X + 24.0, 40.0, 16.0, REGULAR, DIM, "Loading…")
+        if t.unloaded {
+            paragraph(mut head, PANEL_X + 24.0, 40.0, "Couldn't load this title. Check the TV's internet, then press Back and try again.", measure)
+        } else {
+            text(mut head, PANEL_X + 24.0, 40.0, 16.0, REGULAR, DIM, "Loading…")
+        }
         scene.groups.push(move head)
         return
     }
@@ -782,9 +844,19 @@ fn source_panel(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, 
     text(mut head, 912.0 - measure(count, 12.0, REGULAR), 38.0, 12.0, REGULAR, FAINT, count)
     if waiting == 0 && found.len() == 0 {
         let torrents: u64 = 0
-        for b in t.batches { torrents += b.torrents }
-        let why = if torrents > 0 { "Only torrents (${torrents}); a debrid addon makes those playable." } else { "No addon offers a source." }
-        text(mut head, PANEL_X + 24.0, 110.0, 14.0, REGULAR, WHITE, why)
+        let failed: u64 = 0
+        for b in t.batches { torrents += b.torrents; if b.failed { failed += 1 } }
+        let asked = if t.batches.len() > 0 { t.batches[0].total } else { 0 }
+        let why = if asked == 0 {
+            "None of your addons provides sources. Add one in Stremio on your phone, then open the app again."
+        } else if failed == asked {
+            "Couldn't reach your addons. Check the TV's internet, then press Back and try again."
+        } else if torrents > 0 {
+            "Only torrents (${torrents}), which this app can't play. A debrid addon makes them playable."
+        } else {
+            "No addon offers a source."
+        }
+        paragraph(mut head, PANEL_X + 24.0, 110.0, why, measure)
     }
     scene.groups.push(move head)
 
@@ -907,17 +979,35 @@ fn release_row(mut g: Group, s: Source, y: f32, active: bool, multiple: bool, me
     true
 }
 
+/// The code to approve on a phone, as a QR image and as an address to type.
+fn signin_screen(s: SignIn, mut scene: Scene, measure: |str, f32, u32| -> f32) {
+    let g = Group { id: FIXED }
+    center(mut g, 480.0, 56.0, 28.0, BOLD, WHITE, "Sign in to Stremio", measure)
+    center(mut g, 480.0, 102.0, 14.0, REGULAR, DIM, if s.note.is_empty() { "Scan the code with your phone's camera" } else { s.note.clone() }, measure)
+    box(mut g, 370.0, 136.0, 220.0, 220.0, 16.0, 0xFFFFFFFF)
+    if s.qr.is_empty() {
+        center(mut g, 480.0, mid(136.0, 220.0, 14.0), 14.0, REGULAR, BG, "Getting a code…", measure)
+    } else {
+        g.items.push(Item.Picture { x: 380.0, y: 146.0, w: 200.0, h: 200.0, radius: 0.0, url: "${s.qr}#qr" })
+        center(mut g, 480.0, 378.0, 14.0, REGULAR, DIM, "or open this address", measure)
+        center(mut g, 480.0, 402.0, 26.0, BOLD, WHITE, s.link, measure)
+    }
+    center(mut g, 480.0, 488.0, 13.0, REGULAR, FAINT, "Press OK for a new code", measure)
+    scene.groups.push(move g)
+}
+
 /// `measure(text, size, face)` answers a text's width in dp.
 pub fn App.scene(s: App, measure: |str, f32, u32| -> f32) -> Scene {
     let scene = Scene {}
+    let a = palette(s.accent)
     if s.signed_out {
-        note(mut scene, "Run `bloodstremio tv-link` on your computer")
+        signin_screen(s.signin, mut scene, measure)
         return scene
     }
-    let a = palette(s.accent)
     match s.screen {
         .Home => home(s, mut scene, a, measure)
         .Library => library(s, mut scene, a, measure)
+        .Search => search_screen(s, mut scene, a, measure)
         .Title => title_screen(s.title, mut scene, a, measure)
         .Settings => settings_screen(s, mut scene, a, measure)
     }

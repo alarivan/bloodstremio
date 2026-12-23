@@ -4,6 +4,7 @@
 set -eu
 cd "$(dirname "$0")"
 notes=${1:?usage: ./release.sh \"what changed\"}
+[ -f "$HOME/.config/bloodstremio/release.jks" ] || { echo "no release key: an app signed otherwise cannot update"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "commit your changes first"; exit 1; }
 gradle=app/build.gradle.kts
 n=$(($(sed -n 's/^ *versionCode = \([0-9]*\)/\1/p' $gradle) + 1))

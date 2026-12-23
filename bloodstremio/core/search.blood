@@ -1,0 +1,119 @@
+/// Search: a three-row keyboard over the rows of whatever the account's catalogs find.
+namespace bloodstremio.core
+
+/// Keys in a row of the keyboard: letters, then digits with space, delete and clear.
+pub const KEYS_ACROSS: u64 = 13
+pub const KEYS: u64 = 39
+const QUERY_BYTES: u64 = 60
+
+pub fn key_label(i: u64) -> str {
+    match i {
+        36 => "space"
+        37 => "del"
+        38 => "clear"
+        _ => {
+            let at = if i < 26 { i } else { i - 26 }
+            let all = if i < 26 { "abcdefghijklmnopqrstuvwxyz" } else { "0123456789" }
+            all[at..at + 1].clone()
+        }
+    }
+}
+
+pub struct Search {
+    pub query: str = ""
+    /// The focused key of the keyboard.
+    pub key: u64 = 0
+    /// Focus is on the results.
+    pub below: bool = false
+    pub rows: Vec<Row> = []
+    pub row: u64 = 0
+    /// The query `rows` answer, and whether every catalog has.
+    pub found: str = ""
+    pub done: bool = false
+    pub failed: bool = false
+}
+
+pub fn App.open_search(mut s: App) {
+    s.screen = .Search
+    s.bar = .None
+    s.search.below = false
+}
+
+/// Replaces the query and asks for it.
+pub fn App.ask(mut s: App, query: str) {
+    if query == s.search.query || query.len() > QUERY_BYTES { return }
+    s.search.query = query.clone()
+    s.search.done = false
+    s.search.failed = false
+    if query.is_empty() {
+        s.search.rows = []
+        s.search.found = ""
+        s.search.row = 0
+    }
+    s.effects.push(Effect { op: "search", id: "", label: query.clone() })
+}
+
+fn typed(mut s: App, key: u64) {
+    let query = s.search.query.clone()
+    match key {
+        36 => if !query.is_empty() && !query.ends_with(" ") { query.push(" ") }
+        37 => if !query.is_empty() { query = query[0..query.floor_char_boundary(query.len() - 1)].clone() }
+        38 => query = ""
+        _ => query.push(key_label(key))
+    }
+    s.ask(query)
+}
+
+/// Takes answers; ones for an earlier query are dropped. The old rows stay until the new arrive.
+pub fn App.take_found(mut s: App, move f: Found) {
+    if f.query != s.search.query { return }
+    if s.search.found != f.query {
+        s.search.found = f.query.clone()
+        s.search.rows = []
+        s.search.row = 0
+    }
+    for i in 0..f.rows.len() {
+        if f.rows[i].cards.is_empty() { continue }
+        // A new answer starts at its first poster, not where the last query's row was left.
+        let key = f.rows[i].key.clone()
+        s.cols.insert(move key, 0)
+        s.search.rows.push(pull_row(mut f.rows, i))
+    }
+    s.search.done = f.done
+    s.search.failed = f.failed
+    if s.search.rows.is_empty() { s.search.below = false }
+}
+
+pub fn press_search(mut s: App, key: Key) {
+    let q = s.search.row
+    if s.search.below && q < s.search.rows.len() {
+        let col = s.column(s.search.rows[q])
+        let here = s.search.rows[q].key.clone()
+        let cards = s.search.rows[q].cards.len()
+        match key {
+            .Left => s.cols.insert(move here, (col + cards - 1) % cards)
+            .Right => s.cols.insert(move here, (col + 1) % cards)
+            .Hold => s.open_quick()
+            .Up => if q > 0 { s.search.row = q - 1 } else { s.search.below = false }
+            .Down => if q + 1 < s.search.rows.len() { s.search.row = q + 1 }
+            .Ok => {
+                let card = copy_card(s.search.rows[q].cards[col])
+                s.show_title(card, false, "")
+            }
+            .Back => s.search.below = false
+        }
+        return
+    }
+    let at = s.search.key
+    let across = at % KEYS_ACROSS
+    let start = at - across
+    match key {
+        .Left => s.search.key = start + (across + KEYS_ACROSS - 1) % KEYS_ACROSS
+        .Right => s.search.key = start + (across + 1) % KEYS_ACROSS
+        .Up => if at >= KEYS_ACROSS { s.search.key -= KEYS_ACROSS } else { s.bar = .Some(.Search) }
+        .Down => if at + KEYS_ACROSS < KEYS { s.search.key += KEYS_ACROSS } else if !s.search.rows.is_empty() { s.search.below = true }
+        .Ok => typed(mut s, at)
+        .Back => s.screen = .Home
+        .Hold => {}
+    }
+}

@@ -23,6 +23,7 @@ public final class HomeActivity extends NativeActivity {
     private HomeLoader loader;
     private Images images;
     private Updater updater;
+    private SignIn signIn;
 
     private native void nativeUpdate(byte[] update);
     private native void nativeImage(byte[] url, Bitmap bitmap);
@@ -36,6 +37,7 @@ public final class HomeActivity extends NativeActivity {
         loader = new HomeLoader(this);
         updater = new Updater(this);
         updater.check();
+        signIn = new SignIn(this);
         showAccent();
         showSettings(); // before the cached rows, so hidden ones never appear
         loader.showCached();
@@ -65,7 +67,7 @@ public final class HomeActivity extends NativeActivity {
 
     /**
      * An agent's intents: `open` a title (with `type`, and `video` for an episode), a `screen`
-     * (library with `sort` and `type`, or settings), the `accent` preset, or `set` as `name=value`
+     * (library with `sort` and `type`, search with `query`, or settings), the `accent` preset, or `set` as `name=value`
      * ({@link Options#set}).
      */
     private void intent(Intent intent) {
@@ -89,7 +91,8 @@ public final class HomeActivity extends NativeActivity {
             } else if (shown != null) {
                 String sort = intent.getStringExtra("sort"), type = intent.getStringExtra("type");
                 deliver(Stremio.bytes(new JSONObject().put("screen", shown).put("sort", sort == null ? "" : sort)
-                        .put("kind", type == null ? "" : type).toString()));
+                        .put("kind", type == null ? "" : type)
+                        .put("query", intent.getStringExtra("query") == null ? "" : intent.getStringExtra("query")).toString()));
             }
         } catch (JSONException e) {
             throw new IllegalStateException(e);
@@ -99,6 +102,12 @@ public final class HomeActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         loader.refresh(false); // what was watched elsewhere since we were last on screen
+        signIn.start();
+    }
+
+    @Override protected void onPause() {
+        signIn.stop();
+        super.onPause();
     }
 
     @Override protected void onDestroy() {
@@ -106,6 +115,7 @@ public final class HomeActivity extends NativeActivity {
         loader.close();
         images.close();
         updater.close();
+        signIn.close();
         super.onDestroy();
     }
 
@@ -115,6 +125,19 @@ public final class HomeActivity extends NativeActivity {
 
     void accountChanged() {
         loader.accountChanged();
+        if (Account.key(this) == null) signIn.start();
+        else signIn.stop();
+    }
+
+    void newCode() {
+        signIn.renew("");
+    }
+
+    /** Forgets the account on this TV; {@code why} shows above the next sign-in code. */
+    void signOut(String why) {
+        Account.setKey(this, null);
+        signIn.renew(why);
+        accountChanged();
     }
 
     /** Playback wrote to the account: refetch what the screens show of it. */

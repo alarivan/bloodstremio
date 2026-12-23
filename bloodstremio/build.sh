@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds build/bloodstremio.apk (armeabi-v7a, debug-signed; Gradle for the Java side, Blood for the rest). `./build.sh install` also runs it on $ANDROID_SERIAL.
+# Builds build/bloodstremio.apk (32- and 64-bit ARM; Gradle for the Java side, Blood for the rest). `./build.sh install` also runs it on $ANDROID_SERIAL.
 # BLOOD is the compiler with the android-armv7 target, BLOOD_STD_STORE its std store.
+# Signed with ~/.config/bloodstremio/release.jks when it is there, else with the debug key.
 set -eu
 cd "$(dirname "$0")"
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
@@ -11,8 +12,11 @@ blood=${BLOOD:-$PWD/../compiler/.blood-out/blood1}
 export BLOOD_STD_STORE="${BLOOD_STD_STORE:-$PWD/../compiler/.blood-out/std-store1}"
 
 gen=app/build/blood
-rm -rf "$gen" && mkdir -p "$gen/jniLibs/armeabi-v7a" build
-"$blood" build bloodstremio.android --emit cdylib --target android-armv7 -o "$gen/jniLibs/armeabi-v7a/libbloodstremio.so"
+rm -rf "$gen" && mkdir -p build
+for pair in android-armv7:armeabi-v7a android-arm64:arm64-v8a; do
+    mkdir -p "$gen/jniLibs/${pair#*:}"
+    "$blood" build bloodstremio.android --emit cdylib --target "${pair%:*}" -o "$gen/jniLibs/${pair#*:}/libbloodstremio.so"
+done
 ./gradlew --quiet :app:assembleRelease
 cp app/build/outputs/apk/release/app-release.apk build/bloodstremio.apk
 echo build/bloodstremio.apk

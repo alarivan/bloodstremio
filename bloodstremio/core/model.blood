@@ -51,7 +51,7 @@ pub struct Update {
     /// The account's state of a title.
     pub mine: Option<Mine> = .None
     pub sources: Option<SourceBatch> = .None
-    /// An agent's intents: show a title (or one of its videos), or a screen ("home", "library", "settings").
+    /// An agent's intents: show a title (or one of its videos), or a screen ("home", "library", "search", "settings").
     pub open: Option<Open> = .None
     pub screen: str = ""
     /// With `screen` = "library": the sort (stremio-core's name) and type, when not empty.
@@ -61,9 +61,37 @@ pub struct Update {
     pub release: Option<Release> = .None
     /// The theme's accent, by preset name.
     pub accent: str = ""
+    /// `true` forgets the account and shows the sign-in screen; `false` leaves it.
+    pub signed_out: Option<bool> = .None
+    pub signin: Option<SignIn> = .None
+    pub found: Option<Found> = .None
+    /// Whether the last refresh of the account could not reach it.
+    pub offline: Option<bool> = .None
+    /// The id of a title whose page could not be loaded.
+    pub unloaded: str = ""
+    /// With `screen` = "search": what an agent asked for.
+    pub query: str = ""
     /// The app is on screen again (after the player, say).
     pub resumed: bool = false
-    pub signed_out: bool = false
+}
+
+/// Answers to a search for `query`: rows as they arrive, then `done`.
+@derive(std.Json)
+pub struct Found {
+    pub query: str
+    pub rows: Vec<Row> = []
+    pub done: bool = false
+    /// No catalog could be reached.
+    pub failed: bool = false
+}
+
+/// A code waiting to be approved on a phone, and its QR image; `note` says what is wrong.
+@derive(std.Json)
+pub struct SignIn {
+    pub code: str = ""
+    pub link: str = ""
+    pub qr: str = ""
+    pub note: str = ""
 }
 
 /// The installed version, a newer one if there is any, and what is being done about it.
@@ -128,6 +156,8 @@ pub struct SourceBatch {
     pub list: Vec<Source> = []
     /// Offers that need a torrent client, which this app has not.
     pub torrents: u64 = 0
+    /// The addon did not answer with streams.
+    pub failed: bool = false
 }
 
 @derive(std.Json)
@@ -140,7 +170,7 @@ pub struct Open {
 /// What the screens ask of the platform.
 @derive(std.Json)
 pub struct Effect {
-    /// `meta` (a card's details), `title`, `sources`, `play`, `accent` or `write` (an account change,
+    /// `meta` (a card's details), `title`, `sources`, `play`, `accent`, `signin` (a new code), `signout`, `search` (the query in `label`), `retry` or `write` (an account change,
     /// named in `video`: `add`, `remove`, `watched`, `unwatched`, `dismiss` or `dismiss_new`).
     pub op: str
     pub kind: str = ""

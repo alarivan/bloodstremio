@@ -6,14 +6,14 @@ namespace bloodstremio.core
 /// `Hold` is OK held down, on the posters only.
 @derive(Copy, Eq) pub enum Key { Up, Down, Left, Right, Ok, Back, Hold }
 
-@derive(Copy, Eq) pub enum Screen { Home, Library, Title, Settings }
+@derive(Copy, Eq) pub enum Screen { Home, Library, Search, Title, Settings }
 
 /// Posters per row of the library grid.
 pub const COLS: u64 = 7
 
 pub struct App {
     pub screen: Screen = .Home
-    /// The switch item in focus while the Home / Library switch has focus.
+    /// The stop in focus while the switch at the top has focus: a screen, the gear being Settings.
     pub bar: Option<Screen> = .None
     /// The library as the account has it, newest watched first; `None` until it arrives.
     pub library: Option<Vec<Card>> = .None
@@ -31,8 +31,7 @@ pub struct App {
     pub pick: u64 = 0
     /// The theme's accent colour (RGBA).
     pub accent: u32 = DEFAULT_ACCENT
-    /// The switch's gear has focus.
-    pub gear: bool = false
+    pub search: Search = Search {}
     pub settings: Settings = Settings {}
     /// What the platform knows of newer releases.
     pub release: Release = Release {}
@@ -52,7 +51,7 @@ pub struct App {
     /// Index into `rows`.
     pub row: u64 = 0
     /// Each row's focused card, by row key.
-    cols: Map<str, u64> = Map.new<str, u64>()
+    pub cols: Map<str, u64> = Map.new<str, u64>()
     /// Whether the remote has moved: until then focus stays on the first row as rows arrive.
     moved: bool = false
     /// The title screen's state, meaningful while `screen` is `.Title`, and where it goes back to.
@@ -60,20 +59,24 @@ pub struct App {
     pub title: TitleView = TitleView { card: Card { id: "" } }
     back_to: Screen = .Home
     /// Asked of the platform, not yet taken.
-    effects: Vec<Effect> = []
+    pub effects: Vec<Effect> = []
     pub signed_out: bool = false
+    /// The account cannot be reached; what is cached still shows.
+    pub offline: bool = false
+    pub signin: SignIn = SignIn {}
+    /// OK was pressed on Sign out once; a second press does it.
+    pub leaving: bool = false
     pub metas: Map<str, Card> = Map.new<str, Card>()
     asked: Set<str> = Set.new<str>()
 }
 
 pub fn App.col(s: App) -> u64 {
     if s.row >= s.rows.len() { return 0 }
-    s.column(s.row)
+    s.column(s.rows[s.row])
 }
 
 /// The focused card of row `index`, kept inside the row.
-pub fn App.column(s: App, index: u64) -> u64 {
-    let r = s.rows[index]
+pub fn App.column(s: App, r: Row) -> u64 {
     let at = s.cols.lookup(r.key.clone()) ?? 0
     std.num.min(at, r.cards.len() - 1)
 }
@@ -134,25 +137,27 @@ pub fn preset(i: u64) -> str {
     }
 }
 
-/// The switch has three stops: Home, Library and the settings gear.
+/// The switch's stops, left to right: Search, Home, Library and the settings gear.
+const STOPS: [Screen; 4] = [.Search, .Home, .Library, .Settings]
+
 fn turn_bar(mut s: App, at: Screen, by: u64) {
-    let stop: u64 = if s.gear { 2 } else if at is .Library { 1 } else { 0 }
-    let next = (stop + by) % 3
-    s.gear = next == 2
-    s.bar = .Some(if next == 0 { Screen.Home } else { Screen.Library })
+    let stop: u64 = 0
+    for i in 0..4 { if STOPS[i] == at { stop = i } }
+    s.bar = .Some(STOPS[(stop + by) % 4])
 }
 
-/// Keys while the Home / Library switch has focus.
+/// Keys while the switch has focus.
 fn press_bar(mut s: App, at: Screen, key: Key) {
     match key {
-        .Left => turn_bar(mut s, at, 2)
+        .Left => turn_bar(mut s, at, 3)
         .Right => turn_bar(mut s, at, 1)
         .Up => {}
         .Hold => {}
-        .Down => { s.bar = .None; s.gear = false }
-        .Back => { s.bar = .None; s.gear = false }
+        .Down => s.bar = .None
+        .Back => s.bar = .None
         .Ok => {
-            if s.gear { open_settings(mut s); return }
+            if at is .Settings { open_settings(mut s); return }
+            if at is .Search { s.open_search(); return }
             s.screen = at
             s.bar = .None
             s.chips = false
@@ -215,13 +220,13 @@ fn press_library(mut s: App, key: Key) {
         .Down => if s.pick / COLS < (count - 1) / COLS { s.pick = std.num.min(s.pick + COLS, count - 1) }
         .Ok => if s.library is .Some(all) {
             let card = copy_card(all[s.order[s.pick]])
-            show_title(mut s, card, false, "")
+            s.show_title(card, false, "")
         }
         .Back => if s.pick > 0 { s.pick = 0 } else { s.screen = .Home }
     }
 }
 
-fn show_title(mut s: App, card: Card, resume: bool, video: str) {
+pub fn App.show_title(mut s: App, card: Card, resume: bool, video: str) {
     if !(s.screen is .Title) { s.back_to = s.screen }
     s.title = open_title(card, resume, video, mut s.effects)
     s.title.focus = card.episode.clone()
@@ -229,9 +234,18 @@ fn show_title(mut s: App, card: Card, resume: bool, video: str) {
     s.bar = .None
 }
 
+/// Whether the screen is empty because the account could not be reached.
+pub fn App.stuck(s: App) -> bool {
+    if !s.offline { return false }
+    (s.screen is .Home && s.rows.len() == 0 && s.stash.is_empty()) || (s.screen is .Library && s.library is .None)
+}
+
 /// Moves focus; `false` when the key is not the app's (Back at the top of the home leaves the app).
 pub fn App.press(mut s: App, key: Key) -> bool {
-    if s.signed_out { return !(key is .Back) }
+    if s.signed_out {
+        if key is .Ok { s.effects.push(Effect { op: "signin", id: "" }) }
+        return !(key is .Back)
+    }
     if s.screen is .Title {
         if !s.title.press(key, mut s.effects) { s.screen = s.back_to }
         return true
@@ -244,12 +258,22 @@ pub fn App.press(mut s: App, key: Key) -> bool {
         press_bar(mut s, at, key)
         return true
     }
+    // With nothing to show for want of a connection, OK tries again.
+    if key is .Ok && s.stuck() {
+        s.offline = false
+        s.effects.push(Effect { op: "retry", id: "" })
+        return true
+    }
     if s.screen is .Library {
         press_library(mut s, key)
         return true
     }
     if s.screen is .Settings {
         press_settings(mut s, key)
+        return true
+    }
+    if s.screen is .Search {
+        press_search(mut s, key)
         return true
     }
     if s.rows.len() == 0 {
@@ -268,7 +292,7 @@ pub fn App.press(mut s: App, key: Key) -> bool {
         .Ok => {
             let card = copy_card(s.rows[s.row].cards[col])
             let resume = s.rows[s.row].key == CONTINUE_KEY
-            show_title(mut s, card, resume, "")
+            s.show_title(card, resume, "")
         }
         .Back => {
             // Back first returns to the start of the board, then leaves.
@@ -288,9 +312,12 @@ fn place(plan: Vec<str>, key: str) -> u64 {
 /// Takes a pushed update, keeping the focused row in focus.
 pub fn App.update(mut s: App, move u: Update) {
     let focused = if s.row < s.rows.len() { s.rows[s.row].key.clone() } else { "" }
-    s.signed_out = u.signed_out
-    if u.signed_out || !u.screen.is_empty() || u.open is .Some { s.gear = false; s.quick = .None }
-    if u.signed_out {
+    if std.mem.take(mut u.signin) is .Some(signin) { s.signin = move signin }
+    let left = u.signed_out is .Some(gone) && gone
+    if u.signed_out is .Some(gone) { s.signed_out = gone }
+    if left || !u.screen.is_empty() || u.open is .Some { s.quick = .None }
+    if left {
+        s.signin = SignIn {}
         s.plan.clear()
         s.rows.clear()
         s.stash.clear()
@@ -301,7 +328,14 @@ pub fn App.update(mut s: App, move u: Update) {
         s.library = .None
         s.order = []
         s.pick = 0
+        s.search = Search {}
         return
+    }
+    if std.mem.take(mut u.found) is .Some(found) { s.take_found(move found) }
+    if u.offline is .Some(lost) {
+        s.offline = lost
+        // Details that failed to load without a connection are asked for again.
+        if !lost { s.asked.clear() }
     }
     if std.mem.take(mut u.settings) is .Some(settings) {
         s.settings = move settings
@@ -311,6 +345,10 @@ pub fn App.update(mut s: App, move u: Update) {
     if std.mem.take(mut u.release) is .Some(release) { s.release = move release }
     if u.screen == "settings" { open_settings(mut s) }
     if u.screen == "home" { s.screen = .Home; s.bar = .None }
+    if u.screen == "search" {
+        s.open_search()
+        if !u.query.is_empty() { s.ask(u.query) }
+    }
     if u.screen == "library" {
         s.screen = .Library
         s.bar = .None
@@ -321,7 +359,7 @@ pub fn App.update(mut s: App, move u: Update) {
     }
     if accent_named(u.accent) is .Some(color) { s.accent = color }
     if u.open is .Some(o) {
-        show_title(mut s, Card { id: o.id.clone(), kind: o.kind.clone() }, false, o.video)
+        s.show_title(Card { id: o.id.clone(), kind: o.kind.clone() }, false, o.video)
     }
     // Back on screen after the player: the title's progress may have moved.
     if s.screen is .Title {
@@ -396,7 +434,7 @@ fn insert_row(mut s: App, move r: Row) {
     s.rows = move out
 }
 
-fn copy_card(c: Card) -> Card {
+pub fn copy_card(c: Card) -> Card {
     let genres: Vec<str> = []
     for g in c.genres { genres.push(g.clone()) }
     Card {
@@ -409,13 +447,15 @@ fn copy_card(c: Card) -> Card {
 }
 
 /// Transferring a row must not copy its posters and descriptions on every cached catalog update.
-fn pull_row(mut rows: Vec<Row>, i: u64) -> Row {
+pub fn pull_row(mut rows: Vec<Row>, i: u64) -> Row {
     std.mem.replace(mut rows[i], Row { key: "", title: "" })
 }
 
 /// Whether Back still has somewhere to go inside the app.
 pub fn App.at_row_start(s: App) -> bool {
-    s.screen is .Home && s.bar is .None && s.quick is .None && s.rows.len() > 0 && s.col() == 0
+    if !(s.bar is .None && s.quick is .None) { return false }
+    if s.screen is .Home { return s.rows.len() > 0 && s.col() == 0 }
+    s.screen is .Search && s.search.below && s.search.row < s.search.rows.len() && s.column(s.search.rows[s.search.row]) == 0
 }
 
 pub fn App.wants_back(s: App) -> bool {

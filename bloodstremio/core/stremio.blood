@@ -40,6 +40,8 @@ pub struct Plan {
     pub calendar: Vec<str>
     pub meta: Vec<Service>
     pub stream: Vec<Service>
+    /// Catalogs that answer a search; each `url` takes the encoded query and `.json`.
+    pub search: Vec<Fetch> = []
 }
 
 struct CatalogSpec {
@@ -289,7 +291,7 @@ fn title_of(spec: CatalogSpec) -> str {
 }
 
 fn plan_from(addons: Vec<Addon>, library: Vec<LibItem>) -> Plan {
-    let plan = Plan { plan: [CONTINUE_KEY.clone(), UPCOMING_KEY.clone()], catalogs: [], last_videos: [], calendar: [], meta: [], stream: [] }
+    let plan = Plan { plan: [CONTINUE_KEY.clone(), UPCOMING_KEY.clone()], catalogs: [], last_videos: [], calendar: [], meta: [], stream: [], search: [] }
     // stremio-core's calendar asks about the saved titles changed last, newest first.
     let changed: Vec<str> = []
     for i in 0..library.len() {
@@ -303,6 +305,12 @@ fn plan_from(addons: Vec<Addon>, library: Vec<LibItem>) -> Plan {
                 let key = "${addon.id}:${spec.kind}:${spec.id}"
                 plan.plan.push(key.clone())
                 plan.catalogs.push(Fetch { key: move key, title: title_of(spec), url: "${addon.base}/catalog/${spec.kind}/${spec.id}.json" })
+            }
+            let only_search = true
+            for name in spec.required { if name != "search" { only_search = false } }
+            if spec.supported.contains("search") && only_search {
+                let key = "search:${addon.id}:${spec.kind}:${spec.id}"
+                plan.search.push(Fetch { key: move key, title: title_of(spec), url: "${addon.base}/catalog/${spec.kind}/${spec.id}/search=" })
             }
             // New episodes come from a catalog that takes the library's ids and nothing else.
             let takes_ids = spec.supported.contains("lastVideosIds")
@@ -797,7 +805,7 @@ pub fn release_tag(filename: str) -> str {
 /// An addon's streams; only those a player can open by URL.
 pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u64, total: u64) -> SourceBatch fails { std.json.Bad } {
     let out = SourceBatch { video: video.clone(), rank, total }
-    let .Some(list) = std.json.Cursor.new(reply).opt_field("streams")? else { return out }
+    let .Some(list) = std.json.Cursor.new(reply).opt_field("streams")? else { out.failed = true; return out }
     let streams = list
     while out.list.len() < 60 && streams.next_elem()? is .Some(s) {
         let url = s.opt_str("url")? ?? ""

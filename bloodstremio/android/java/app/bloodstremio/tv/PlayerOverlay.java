@@ -376,9 +376,10 @@ final class PlayerOverlay extends View {
             c.restore();
         }
         if (message != null) {
-            rect(c, W / 2 - 300, H / 2 - 32, 600, 64, 12, 0xf0141419);
-            String[] lines = message.split("\n", 2);
-            for (int i = 0; i < lines.length; i++) label(c, lines[i], W / 2, H / 2 - 10 + i * 21, 16, WHITE, Paint.Align.CENTER, 560);
+            String[] lines = message.split("\n");
+            float tall = 32 + lines.length * 21, top = (H - tall) / 2;
+            rect(c, W / 2 - 300, top, 600, tall, 12, 0xf0141419);
+            for (int i = 0; i < lines.length; i++) label(c, lines[i], W / 2, top + 14 + i * 21, 16, WHITE, Paint.Align.CENTER, 560);
         }
     }
 

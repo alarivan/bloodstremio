@@ -10,6 +10,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -32,6 +33,9 @@ final class HomeLoader {
     private final File cache;
     private final ExecutorService net = Executors.newFixedThreadPool(4);
     private final ExecutorService refresher = Executors.newSingleThreadExecutor();
+    private final ExecutorService finder = Executors.newSingleThreadExecutor();
+    /** The latest search asked for; an earlier one stops waiting. */
+    private volatile int searches;
     // UI thread only.
     private boolean refreshing, stale;
     private long refreshedAt;
@@ -82,6 +86,7 @@ final class HomeLoader {
             screen.runOnUiThread(() -> {
                 refreshing = false;
                 if (ok) refreshedAt = System.nanoTime();
+                if (of == account) screen.deliver(bytes("{\"offline\":" + !ok + "}"));
                 boolean again = stale || of != account;
                 stale = false;
                 if (again) refresh(true);
@@ -97,14 +102,19 @@ final class HomeLoader {
         if (files != null) for (File f : files) f.delete();
         Stremio.forgetPlan(screen);
         Options.set(screen, "email", "");
+        // A backup belongs to the account it was taken from.
+        File backup = new File(screen.getFilesDir(), "library-backup.json");
+        if (backup.exists()) backup.renameTo(new File(screen.getFilesDir(), "library-backup-" + System.currentTimeMillis() + ".json"));
         screen.showSettings();
         screen.deliver(bytes("{\"signed_out\":true}"));
+        if (Account.key(screen) != null) screen.deliver(bytes("{\"signed_out\":false}"));
         refresh(true);
     }
 
     void close() {
         net.shutdownNow();
         refresher.shutdownNow();
+        finder.shutdownNow();
     }
 
     private boolean load(String key, int of) {
@@ -114,6 +124,12 @@ final class HomeLoader {
                     .put("authKey", key).put("type", "AddonCollectionGet").put("update", true)));
             Future<byte[]> library = net.submit(() -> Stremio.library(key));
             byte[] addonsReply = addons.get(), libraryReply = library.get();
+            if (ended(addonsReply) || ended(libraryReply)) {
+                screen.runOnUiThread(() -> {
+                    if (of == account) screen.signOut("Your sign-in ended. Sign in again.");
+                });
+                return false;
+            }
             byte[] planned = Brain.digest(Brain.PLAN, addonsReply, libraryReply, null);
             if (planned == null) {
                 Log.w(TAG, "account replies were not understood");
@@ -162,6 +178,17 @@ final class HomeLoader {
             Thread.currentThread().interrupt();
         }
         return false;
+    }
+
+    /** Stremio's answer to a key it no longer knows: error code 1. */
+    private static boolean ended(byte[] reply) {
+        if (reply.length > 500) return false;
+        try {
+            JSONObject error = new JSONObject(Stremio.text(reply)).optJSONObject("error");
+            return error != null && error.optInt("code") == 1;
+        } catch (JSONException e) {
+            return false;
+        }
     }
 
     /** Fetched once, for the settings screen. */
@@ -217,6 +244,10 @@ final class HomeLoader {
         switch (e.optString("op")) {
             case "accent": Theme.setAccent(screen, id); break;
             case "check": screen.updater().check(); break;
+            case "signin": screen.newCode(); break;
+            case "signout": screen.signOut(""); break;
+            case "search": search(e.optString("label")); break;
+            case "retry": refresh(true); break;
             case "update": screen.updater().install(); break;
             case "set": Options.set(screen, id, e.optString("label")); break;
             case "meta": meta(kind, id); break;
@@ -230,6 +261,56 @@ final class HomeLoader {
             case "play": play(e); break;
             case "write": change(kind, id, e.optString("label"), e.optString("poster"), video); break;
             default: Log.w(TAG, "unknown effect");
+        }
+    }
+
+    /** Asks once typing pauses. */
+    private void search(String query) {
+        int of = ++searches;
+        if (query.trim().isEmpty()) return;
+        screen.getWindow().getDecorView().postDelayed(() -> {
+            if (of == searches && !finder.isShutdown()) finder.execute(() -> find(query, of));
+        }, 400);
+    }
+
+    /** Every catalog at once, answered in the account's order. */
+    private void find(String query, int of) {
+        int failed = 0, asked = 0;
+        try {
+            byte[] plan = Stremio.plan(screen);
+            JSONArray catalogs = plan == null ? new JSONArray() : new JSONObject(Stremio.text(plan)).optJSONArray("search");
+            if (catalogs == null) catalogs = new JSONArray();
+            String encoded = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20");
+            List<Future<byte[]>> replies = new ArrayList<>();
+            for (int i = 0; i < catalogs.length(); i++) {
+                String url = catalogs.getJSONObject(i).getString("url") + encoded + ".json";
+                replies.add(net.submit(() -> Http.get(url)));
+            }
+            asked = replies.size();
+            for (int i = 0; i < asked; i++) {
+                if (of != searches) return;
+                JSONObject c = catalogs.getJSONObject(i);
+                try {
+                    byte[] found = Brain.digest(Brain.SEARCH, replies.get(i).get(), Stremio.about("id", c.getString("key"),
+                            "name", c.getString("title"), "video", query), bytes(Stremio.now()));
+                    if (found != null && of == searches) screen.deliver(found);
+                } catch (ExecutionException e) {
+                    failed++;
+                    Log.w(TAG, "search not answered: " + e.getCause().getClass().getSimpleName());
+                }
+            }
+        } catch (JSONException | IOException e) {
+            Log.w(TAG, "search failed: " + e.getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        if (of != searches) return;
+        try {
+            screen.deliver(bytes(new JSONObject().put("found", new JSONObject().put("query", query).put("done", true)
+                    .put("failed", asked > 0 && failed == asked)).toString()));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -271,6 +352,7 @@ final class HomeLoader {
             byte[] fresh = Stremio.meta(screen, Brain.TITLE, kind, id, video);
             if (fresh != null) keep(cached.getName(), fresh, of);
             byte[] page = fresh != null ? fresh : shown;
+            if (page == null) screen.deliver(Stremio.about("unloaded", id));
             if (page != null && item != null) mine(item, page, id, of);
         });
     }

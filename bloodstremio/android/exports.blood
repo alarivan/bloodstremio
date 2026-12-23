@@ -212,6 +212,12 @@ fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad } {
             let dropped = account.dismiss(a, now)?
             if utf8(p) == "seen" { account.seen(std.bytes.of_str(dropped).view_of(), now)? } else { dropped }
         }
+        // One catalog's answer to a search; `p` names the row, `video` the query.
+        23 => {
+            let at = about(p)?
+            let row = bloodstremio.core.catalog_row(a, at.id, at.name, now)?
+            update_json(bloodstremio.core.Update { found: .Some(bloodstremio.core.Found { query: at.video, rows: [move row] }) })
+        }
         // Mark the whole title watched (`p` "watched") or not, as Stremio's library does.
         21 => account.mark(a, "", [], utf8(p) == "watched", now)?
         // `p` is a JSON array of the calendar replies.

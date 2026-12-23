@@ -213,7 +213,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         setContentView(root);
 
         // Only adb and the system hold DUMP.
-        registerReceiver(control, new IntentFilter(CONTROL), Manifest.permission.DUMP, null);
+        // Exported for `adb` (the DUMP holder); Android 14 insists it is said.
+        registerReceiver(control, new IntentFilter(CONTROL), Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED);
         load(getIntent());
         main.post(heartbeat);
     }
@@ -737,8 +738,24 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         while (cause.getCause() != null) cause = cause.getCause();
         error = e.getErrorCodeName() + ": " + cause.getMessage();
         Log.e(TAG, error, e);
-        overlay.message(title + "\nCannot play: " + e.getErrorCodeName());
+        overlay.message(title + "\n" + plainly(e.errorCode) + "\nPress Back to pick another source.");
         writeState();
+    }
+
+    /** What went wrong, for someone who does not read error codes (they are in the log). */
+    private static String plainly(int code) {
+        if (code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
+            return "Couldn't reach this source. Check the TV's internet.";
+        }
+        // Media3 groups its codes by thousands: 2 reading, 3 and 4 understanding, 5 sound.
+        switch (code / 1000) {
+            case 2: return "This source is no longer available.";
+            case 3:
+            case 4: return "This TV can't play this video.";
+            case 5: return "This TV can't play this sound.";
+            default: return "Playback failed.";
+        }
     }
 
     /** A track the TV cannot decode plays as silence or black; say so instead. */

@@ -27,6 +27,11 @@ fn focused_card(s: App) -> Option<Card> {
             if s.library is .Some(all) { return .Some(copy_card(all[s.order[s.pick]])) }
             .None
         }
+        .Search => {
+            if !s.search.below || s.search.row >= s.search.rows.len() { return .None }
+            let r = s.search.rows[s.search.row]
+            .Some(copy_card(r.cards[s.column(r)]))
+        }
         .Title => .None
         .Settings => .None
     }
@@ -100,7 +105,7 @@ fn act(mut s: App, action: Action) {
         // Unlike a short OK on Continue Watching, the menu's Open never starts playing.
         .Open => {
             let card = copy_card(s.held)
-            show_title(mut s, card, false, "")
+            s.show_title(card, false, "")
         }
         .Watched => {
             write(mut s, "watched")

@@ -11,7 +11,7 @@ android {
         targetSdk = 34
         versionCode = 2
         versionName = "2"
-        ndk { abiFilters += "armeabi-v7a" }
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
     sourceSets["main"].apply {
         manifest.srcFile("../android/AndroidManifest.xml")
@@ -19,14 +19,23 @@ android {
         java.srcDirs("../android/java")
         jniLibs.srcDirs("build/blood/jniLibs")
     }
-    // The key the installed app was signed with; AGP's own default may resolve elsewhere.
-    signingConfigs.getByName("debug").storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
+    // Releases are signed with the publisher's key; other builds with the debug key, which AGP's own
+    // default may resolve elsewhere. An update installs only over an app signed with the same key.
+    val home = System.getProperty("user.home")
+    signingConfigs.getByName("debug").storeFile = file("$home/.android/debug.keystore")
+    val releaseKey = file("$home/.config/bloodstremio/release.jks")
+    if (releaseKey.exists()) signingConfigs.create("release") {
+        storeFile = releaseKey
+        storePassword = file("$home/.config/bloodstremio/release.password").readText().trim()
+        keyPassword = storePassword
+        keyAlias = "bloodstremio"
+    }
     buildTypes {
         release {
             isMinifyEnabled = true
             // Not debuggable: it costs about 0.5 s of cold start on the TV.
             isDebuggable = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKey.exists()) "release" else "debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard.pro")
         }
     }

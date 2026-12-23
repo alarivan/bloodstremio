@@ -10,7 +10,8 @@ final class Brain {
     static final int PLAN = 0, CONTINUE = 1, CATALOG = 2, META_CARD = 3, META_URLS = 4, LIBRARY = 5,
             TITLE = 6, MINE = 7, STREAM_ADDONS = 8, SOURCES = 9, ADD = 10, REMOVE = 11, NEW_ITEM = 12,
             PUT_BODY = 13, PROGRESS = 14, STOPPED = 15, NEXT_VIDEO = 16, FIRST_ITEM = 17, PREVIOUS_VIDEO = 18,
-            ACCENT = 19, DISMISS = 20, MARK = 21, UPCOMING = 22;
+            ACCENT = 19, DISMISS = 20, MARK = 21, UPCOMING = 22,
+            SEARCH = 23;
 
     private Brain() {}
 

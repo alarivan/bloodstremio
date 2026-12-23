@@ -28,7 +28,7 @@ final class Images {
 
     private final HomeActivity screen;
     private final File cache;
-    private final int posterWidth, posterHeight, thumbWidth, thumbHeight;
+    private final int posterWidth, posterHeight, thumbWidth, thumbHeight, qrSize;
     private final ThreadPoolExecutor pool =
             new ThreadPoolExecutor(3, 3, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     // Guarded by `busy`.
@@ -42,6 +42,7 @@ final class Images {
         this.posterHeight = Math.round(186 * dp);
         this.thumbWidth = Math.round(82 * dp);
         this.thumbHeight = Math.round(46 * dp);
+        this.qrSize = Math.round(200 * dp);
         pool.execute(this::trim);
     }
 
@@ -67,13 +68,13 @@ final class Images {
             if (url.startsWith("txt:")) {
                 bitmap = text(url);
             } else {
-                boolean thumb = url.endsWith("#thumb");
-                int width = backdrop ? BACKDROP_WIDTH : thumb ? thumbWidth : posterWidth;
-                int height = backdrop ? 0 : thumb ? thumbHeight : posterHeight;
+                boolean thumb = url.endsWith("#thumb"), qr = url.endsWith("#qr");
+                int width = backdrop ? BACKDROP_WIDTH : thumb ? thumbWidth : qr ? qrSize : posterWidth;
+                int height = backdrop ? 0 : thumb ? thumbHeight : qr ? qrSize : posterHeight;
                 // TMDB serves originals of several megabytes; the TV needs far less.
                 String from = backdrop ? url.replace("image.tmdb.org/t/p/original/", "image.tmdb.org/t/p/w1280/")
                         : url.replace("image.tmdb.org/t/p/w600_and_h900_bestv2/", "image.tmdb.org/t/p/w342/");
-                if (thumb) from = from.substring(0, from.length() - "#thumb".length());
+                if (thumb || qr) from = from.substring(0, from.lastIndexOf('#'));
                 // Cached as the pixels drawn: decoding a JPEG again costs this TV 70-200 ms.
                 File f = new File(cache, Http.name((backdrop ? "b" : (thumb ? "t" : "p") + width + "x" + height) + from));
                 if (f.exists()) {
@@ -111,6 +112,7 @@ final class Images {
         Canvas canvas = new Canvas(b);
         if (p[3].equals("0")) {
             if (p[5].equals("gear")) gear(canvas, paint, dp);
+            else if (p[5].equals("search")) magnifier(canvas, paint, dp);
             else eye(canvas, paint, dp);
             return b;
         }
@@ -135,6 +137,16 @@ final class Images {
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(3.2f);
         canvas.drawCircle(9, 9, 5, paint);
+    }
+
+    /** A magnifying glass in an 18 by 18 dp box. */
+    private static void magnifier(Canvas canvas, Paint paint, float dp) {
+        canvas.scale(dp, dp);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(2.2f);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        canvas.drawCircle(7.5f, 7.5f, 5.5f, paint);
+        canvas.drawLine(11.8f, 11.8f, 16, 16, paint);
     }
 
     /** An open eye in a 16 by 12 dp box. */

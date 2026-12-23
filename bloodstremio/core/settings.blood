@@ -16,9 +16,9 @@ pub struct Settings {
 }
 
 /// The rows of the settings list, top to bottom.
-@derive(Copy, Eq) pub enum Setting { Autoplay, Skip, Audio, Subtitles, Accent, Upcoming, Rows, Update }
+@derive(Copy, Eq) pub enum Setting { Autoplay, Skip, Audio, Subtitles, Accent, Upcoming, Rows, Update, SignOut }
 
-pub const SETTINGS: u64 = 8
+pub const SETTINGS: u64 = 9
 
 pub fn setting_at(i: u64) -> Setting {
     match i {
@@ -29,7 +29,8 @@ pub fn setting_at(i: u64) -> Setting {
         4 => .Accent
         5 => .Upcoming
         6 => .Rows
-        _ => .Update
+        7 => .Update
+        _ => .SignOut
     }
 }
 
@@ -43,6 +44,7 @@ pub fn Setting.label(s: Setting) -> str {
         .Upcoming => "Show Upcoming"
         .Rows => "Home rows"
         .Update => "Update"
+        .SignOut => "Sign out"
     }
 }
 
@@ -106,6 +108,7 @@ pub fn App.value(s: App, setting: Setting) -> str {
             if r.available > 0 { return "Install version ${r.available}" }
             if r.installed > 0 { "Version ${r.installed}, up to date" } else { "Checking…" }
         }
+        .SignOut => if s.leaving { "Press OK again" } else { "" }
     }
 }
 
@@ -172,6 +175,7 @@ fn change(mut s: App, setting: Setting, back: bool) {
         .Upcoming => toggle_row(mut s, UPCOMING_KEY)
         .Rows => {}
         .Update => {}
+        .SignOut => {}
     }
 }
 
@@ -179,9 +183,9 @@ fn open_settings(mut s: App) {
     if !(s.screen is .Settings) { s.came_from = s.screen }
     s.screen = .Settings
     s.bar = .None
-    s.gear = false
     s.setting = 0
     s.listing = .None
+    s.leaving = false
     s.effects.push(Effect { op: "check", id: "" })
 }
 
@@ -199,14 +203,19 @@ fn press_settings(mut s: App, key: Key) {
         }
         return
     }
+    if !(key is .Ok) { s.leaving = false }
     match key {
-        .Up => if s.setting > 0 { s.setting -= 1 } else { s.bar = .Some(.Library); s.gear = true }
+        .Up => if s.setting > 0 { s.setting -= 1 } else { s.bar = .Some(.Settings) }
         .Down => if s.setting + 1 < SETTINGS { s.setting += 1 }
         .Left => change(mut s, setting_at(s.setting), true)
         .Right => change(mut s, setting_at(s.setting), false)
         .Ok => match setting_at(s.setting) {
             .Rows => s.listing = .Some(0)
             .Update => s.effects.push(Effect { op: "update", id: "" })
+            .SignOut => {
+                if s.leaving { s.effects.push(Effect { op: "signout", id: "" }) }
+                s.leaving = !s.leaving
+            }
             other => change(mut s, other, false)
         }
         .Back => s.screen = s.came_from

@@ -16,6 +16,7 @@ bloodstremio add ID | remove ID            save a title to the library, or take 
 bloodstremio forget ID                     drop it from Continue Watching
 bloodstremio watched ID [S1E2]             mark a movie or episode watched (unwatched: the reverse)
 bloodstremio search TEXT                   find movies and series (prints their ids)
+bloodstremio find TEXT                     search on the TV's screen
 bloodstremio episodes ID                   list a series' episodes
 bloodstremio sources ID [S1E2]             list what your addons offer
 bloodstremio play ID [S1E2] [--pick N]     play on the TV; --pick also remembers that source for this title
@@ -787,6 +788,12 @@ fn dispatch(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.s
         "play" => play(need(args, 1)?, episode, pick)?
         "next" => play_next()?
         "home" => open_on_tv("--es screen home")?
+        "find" => {
+            let words: Vec<str> = []
+            for i in 1..args.len() { words.push(args[i].clone()) }
+            if words.len() == 0 { fail Failed { message: USAGE.clone() } }
+            open_on_tv("--es screen search --es query ${shell_quote(std.text.join(words, " ").lower())}")?
+        }
         "shelf" => {
             let extras = "--es screen library"
             for i in 1..args.len() {

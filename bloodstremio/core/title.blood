@@ -34,6 +34,8 @@ pub struct TitleView {
     pub wanted: str = ""
     /// The episode to put the focus on, without asking for its sources (an upcoming card).
     pub focus: str = ""
+    /// The page could not be loaded.
+    pub unloaded: bool = false
 }
 
 pub fn TitleView.is_series(t: TitleView) -> bool { t.card.kind != "movie" }
@@ -280,9 +282,11 @@ pub fn TitleView.update(mut t: TitleView, u: Update, mut effects: Vec<Effect>) {
         if t.card.name.is_empty() { t.card.name = page.card.name.clone() }
         if t.card.poster.is_empty() { t.card.poster = page.card.poster.clone() }
         t.page = .Some(copy_title(page))
+        t.unloaded = false
         // Opened by an agent without a type: a film's sources are asked now.
         if !t.is_series() { open_sources(mut t, t.card.id.clone(), mut effects) }
     }
+    if u.unloaded == t.card.id && t.page is .None { t.unloaded = true }
     if u.mine is .Some(m) && m.id == t.card.id { t.mine = .Some(copy_mine(m)) }
     if u.sources is .Some(b) && b.video == t.sources_for { add_batch(mut t, b) }
     settle(mut t, mut effects)
@@ -308,7 +312,7 @@ fn copy_batch(b: SourceBatch) -> SourceBatch {
     for s in b.list {
         list.push(Source { addon: s.addon.clone(), provider: s.provider.clone(), name: s.name.clone(), detail: s.detail.clone(), url: s.url.clone(), binge: s.binge.clone() })
     }
-    SourceBatch { video: b.video.clone(), rank: b.rank, total: b.total, list: move list, torrents: b.torrents }
+    SourceBatch { video: b.video.clone(), rank: b.rank, total: b.total, list: move list, torrents: b.torrents, failed: b.failed }
 }
 
 fn copy_title(p: Title) -> Title {

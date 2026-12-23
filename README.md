@@ -10,48 +10,62 @@ A minimal, fast Android TV app for your Stremio account, written in [Blood](http
 ## What it does
 
 - Home with Continue Watching, upcoming episodes and your addons' catalogs.
+- Search across your addons.
 - Your library, with Stremio's sorts and filters. Progress and watched state stay in your account.
 - Episodes and sources, a player with subtitle and audio choice, skip intro and recap, next episode.
-- Works with the remote, and from a computer with the `bloodstremio` command.
+- Sign in by scanning a code with your phone. Everything works with the TV remote.
+- Optional: drive the TV from a computer with the `bloodstremio` command.
+
+It plays links, not torrents. If your addons only offer torrents, you need a debrid service
+configured in them.
 
 ## What it talks to
 
-- Stremio's API (`api.strem.io`) and the addons installed in your account.
+- Stremio (`api.strem.io`, `link.stremio.com` for sign-in) and the addons installed in your account.
 - To find intros and credits: TheIntroDB, IntroDB and AniSkip (with Kitsu for anime ids). They
   receive the show's id and episode number.
 - GitHub, to look for a newer release.
 
 ## Requirements
 
-An Android TV on Android 9 or newer that runs 32-bit ARM apps (`armeabi-v7a`). It has been used on
-one Sony Bravia; other TVs are untested.
+An Android TV or Google TV on Android 9 or newer, with an ARM processor (32- or 64-bit). It has been
+used on a Sony Bravia (Android 9) and tested on the Android 16 Google TV emulator; other TVs are
+untested.
 
 ## Install
 
-1. Turn on ADB debugging on the TV (Developer options).
-2. Download `bloodstremio.apk` from [Releases](../../releases/latest), then:
+On the TV:
 
-   ```sh
-   adb connect <tv address>:5555
-   adb install bloodstremio.apk
+1. Install **Downloader** (by AFTVnews) from the TV's app store.
+2. In Downloader, enter this address:
+
+   ```
+   github.com/alarivan/bloodstremio/releases/latest/download/bloodstremio.apk
    ```
 
-3. Sign in. The app has no sign-in screen yet: it takes your session from the `bloodstremio` command.
+3. When Android asks, allow Downloader to install apps, then choose **Install**.
+4. Open Bloodstremio and scan the code with your phone.
 
-   ```sh
-   (cd bloodstremio && blood build bloodstremio_ctl.main -o ~/.local/bin/bloodstremio)   # needs Blood 0.0.19
-   bloodstremio link       # prints a link; approve it on stremio.com
-   echo <tv address>:5555 > ~/.config/bloodstremio/tv                            # or set BLOODSTREMIO_TV
-   bloodstremio tv-link    # hands the session to the TV
-   ```
+Or from a computer, with ADB debugging on: `adb connect <tv address>:5555`, then
+`adb install bloodstremio.apk`.
 
-`bloodstremio` expects `adb` at `~/Android/Sdk/platform-tools/adb`.
+Addons are managed in Stremio itself (phone or web), not in this app.
 
 ## Update
 
-- On the TV: **Settings, Update**. A dot on the gear means a newer release is out. The first time,
-  Android asks you to let Bloodstremio install apps.
-- From the computer: `bloodstremio update`.
+**Settings, Update** on the TV. A dot on the gear means a newer release is out. The first time,
+Android asks you to let Bloodstremio install apps.
+
+## The computer command (optional)
+
+```sh
+(cd bloodstremio && blood build bloodstremio_ctl.main -o ~/.local/bin/bloodstremio)   # needs Blood 0.0.19
+bloodstremio link                                     # prints a link; approve it on stremio.com
+echo <tv address>:5555 > ~/.config/bloodstremio/tv    # or set BLOODSTREMIO_TV
+bloodstremio                                          # lists the commands
+```
+
+It reaches the TV over ADB and expects `adb` at `~/Android/Sdk/platform-tools/adb`.
 
 ## Build
 
@@ -63,8 +77,9 @@ The 32-bit ARM Android target is not in Blood yet: apply `toolchain/android-armv
 ANDROID_SERIAL=<tv address>:5555 bloodstremio/build.sh install
 ```
 
-`bloodstremio/release.sh "what changed"` publishes a release. The APK is signed with
-`~/.android/debug.keystore`: an update installs only over an app signed with the same key.
+`bloodstremio/release.sh "what changed"` publishes a release. It needs the release key in
+`~/.config/bloodstremio/` (`release.jks`, `release.password`); without it `build.sh` signs with the
+debug key, and Android installs an update only over an app signed with the same key.
 
 ## Licence
 
