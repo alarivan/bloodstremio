@@ -12,7 +12,10 @@
   all with the TV remote.
 - **On the phone:** the same, with a touch player.
 - **Phone to TV:** pick on the phone and watch on the TV, or hand over mid-episode.
-- **Say what to watch:** type or dictate on the phone: "play The Pitt", or "back 30" while the TV plays.
+- **Say what to watch:** type on the phone, or tap the microphone and speak: "play The Pitt", or
+  "back 30" while the TV plays. Speech becomes text on the phone, through [Hex](https://github.com/anomalyco/hex)
+  if you have it (with **Labs → Keyboard → Answer apps' speech requests** on), else through Android itself
+  (Android 12 and newer).
   Turn on [smarter mode](#smarter-mode) and a model does whole requests: "start the show I was
   watching last", "that one in 4K, on the TV".
 - **Player:** subtitles and audio, skip intro and recap, next episode.
@@ -58,7 +61,7 @@ seek and next on the phone. The phone's player also has **Watch on (your TV)**.
 
 ## Smarter mode
 
-Optional, and off until you turn it on. A language model reads what you type or dictate and works the
+Optional, and off until you turn it on. A language model reads what you type or say and works the
 app for you: your history and library, search, sources, playing on the phone or TV, playback controls,
 settings. Changes to your library wait for your **Confirm**.
 
@@ -86,7 +89,8 @@ The first time, Android asks you to let Bloodstremio install apps.
   title's id and episode number). The phone uses Google Play services to scan codes and for Gemini Nano.
 - Unless you turn on [smarter mode](#smarter-mode), sentences you type are understood on the phone itself,
   by simple rules or Gemini Nano. Titles it has
-  to search for go to your addons. Dictation is your keyboard's own.
+  to search for go to your addons. The microphone button keeps the audio on the phone: Hex or Android's
+  on-device recognizer turns it into text.
 - The TV listens on your network only while a phone is paired or being paired. The connection is encrypted and tied to
   the code you scanned. A paired phone can play, control playback, show titles and screens and change
   playback and look settings; it cannot touch the account, pairing or updates. **Settings →

@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
@@ -29,6 +30,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Toast;
 
 import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
@@ -51,10 +53,10 @@ import java.util.Set;
 
 /**
  * The phone's screen: blocks the brain draws, stacked in a page, a sheet and the TV's controls above
- * the tabs, and a text field (the phone's keyboard, so its voice typing too). What it shows and does
- * is decided in Blood; the account, sources and player are the TV app's own classes.
+ * the tabs, and a text field with a microphone. What it shows and does is decided in Blood; the
+ * account, sources and player are the TV app's own classes.
  */
-public final class MainActivity extends Activity implements Host, TvLink.Listener, Model.Listener, AgentClient.Listener {
+public final class MainActivity extends Activity implements Host, TvLink.Listener, Model.Listener, AgentClient.Listener, Voice.Listener {
     private static final String TAG = "BloodstremioPhone";
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -69,6 +71,10 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private PaneView sheet, dock, bar;
     private LinearLayout inputRow;
     private EditText field;
+    private Voice voice;
+    /** The field's button: a microphone while there is nothing to send. */
+    private View send;
+    private String hint = "";
     /** The page's blocks by id, so a row keeps where it was scrolled to. */
     private final Map<String, View> blocks = new HashMap<>();
     private String screen = "";
@@ -88,6 +94,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         link = new TvLink(this, this);
         model = new Model(this, main::post);
         agent = new AgentClient(this, this, main::post);
+        voice = new Voice(this, this);
+        voice.refresh();
         pictures = new Pictures();
 
         LinearLayout root = new LinearLayout(this);
@@ -198,7 +206,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         for (View view : order) page.addView(view, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    /** The text field, with the send button inside it. */
+    /** The text field, with the send or microphone button inside it. */
     private LinearLayout inputRow(float dp) {
         LinearLayout row = new LinearLayout(this);
         int side = Math.round(12 * dp), edge = Math.round(8 * dp);
@@ -222,41 +230,113 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         field.setBackground(null);
         field.setPadding(0, 0, Math.round(8 * dp), 0);
         box.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
-        // A paper plane in a circle: filled once there is something to send.
-        View send = new View(this) {
+        // Filled once there is something to send, or while listening, with a ring as loud as the voice.
+        send = new View(this) {
             private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
             @Override protected void onDraw(Canvas canvas) {
-                boolean ready = field.getText().toString().trim().length() > 0;
                 float x = getWidth() / 2f, y = getHeight() / 2f;
-                paint.setColor(ready ? 0xFFDC1F3A : 0x14FFFFFF);
-                canvas.drawCircle(x, y, 20 * dp, paint);
-                paint.setColor(ready ? 0xFFFFFFFF : 0xFF94949E);
-                PaneView.icon(canvas, paint, "send", x, y, 20 * dp);
+                String what = shown();
+                boolean listening = what.equals("stop");
+                boolean filled = listening || (what.equals("send") && typed());
+                if (listening) {
+                    paint.setColor(0x40DC1F3A);
+                    canvas.drawCircle(x, y, (18 + 4 * voice.level()) * dp, paint);
+                }
+                paint.setColor(filled ? 0xFFDC1F3A : 0x14FFFFFF);
+                canvas.drawCircle(x, y, (listening ? 18 : 20) * dp, paint);
+                paint.setColor(filled ? 0xFFFFFFFF : what.equals("mic") ? 0xFFF5F5F7 : 0xFF94949E);
+                PaneView.icon(canvas, paint, what, x, y, (listening ? 16 : 20) * dp);
             }
         };
-        send.setContentDescription("Send");
         box.addView(send, new LinearLayout.LayoutParams(Math.round(44 * dp), Math.round(44 * dp)));
         field.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
-                send.invalidate();
+                button();
             }
         });
-        Runnable submit = () -> {
-            String text = field.getText().toString().trim();
-            if (text.isEmpty()) return;
-            field.setText("");
-            putKeyboardAway();
-            event("submit", "text", text, "now", now());
-        };
-        send.setOnClickListener(v -> submit.run());
+        send.setOnClickListener(v -> {
+            if (!shown().equals("send")) {
+                putKeyboardAway();
+                voice.toggle();
+            } else submit();
+        });
+        // Touching the field means typing instead.
+        field.setOnFocusChangeListener((v, focused) -> {
+            if (focused) stopVoice();
+        });
         field.setOnEditorActionListener((v, action, key) -> {
-            submit.run();
+            submit();
             return true;
         });
+        button();
         return row;
+    }
+
+    private boolean typed() {
+        return field.getText().toString().trim().length() > 0;
+    }
+
+    /** What the button in the field is: `stop` while listening, `mic` while empty and able to listen. */
+    private String shown() {
+        return voice.listening() ? "stop" : !typed() && voice.available() ? "mic" : "send";
+    }
+
+    /** Redraws the field's button and says what a tap on it does. */
+    private void button() {
+        String what = shown();
+        send.setContentDescription(what.equals("stop") ? "Stop listening" : what.equals("mic") ? "Speak" : "Send");
+        send.invalidate();
+    }
+
+    /** Drops what was being said. */
+    private void stopVoice() {
+        if (!voice.listening()) return;
+        voice.cancel();
+        field.setText("");
+    }
+
+    @Override public void hearing(String words) {
+        field.setText(words);
+        field.setSelection(field.length());
+    }
+
+    @Override public void heard(String words) {
+        hearing(words);
+        // More than the field takes is cut off by it: left there to be checked, not sent in part.
+        if (words.length() <= 200) submit();
+    }
+
+    @Override public void changed() {
+        button();
+        String shownHint = voice.listening() ? "Listening…" : hint;
+        if (!shownHint.contentEquals(field.getHint() == null ? "" : field.getHint())) field.setHint(shownHint);
+    }
+
+    @Override public void problem(String why) {
+        field.setText("");
+        Toast.makeText(this, why, Toast.LENGTH_LONG).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == Voice.HEX_REQUEST) voice.result(result, data);
+    }
+
+    private void submit() {
+        String text = field.getText().toString().trim();
+        if (text.isEmpty()) return;
+        field.setText("");
+        putKeyboardAway();
+        event("submit", "text", text, "now", now());
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        // An interrupted request comes back empty: nothing was refused.
+        if (code == Voice.MICROPHONE && results.length > 0) voice.permission(results[0] == PackageManager.PERMISSION_GRANTED);
     }
 
     /** The local date, time and weekday, for "yesterday" and "tonight". */
@@ -302,6 +382,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     @Override protected void onResume() {
         super.onResume();
         session.resume();
+        voice.refresh();
+        button();
         // "Watch on TV" was tapped in the player.
         JSONObject handoff = PlayerActivity.handoff;
         PlayerActivity.handoff = null;
@@ -310,6 +392,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     }
 
     @Override protected void onPause() {
+        stopVoice();
         main.removeCallbacks(tick);
         link.pause();
         session.pause();
@@ -317,6 +400,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     }
 
     @Override protected void onDestroy() {
+        voice.cancel();
         agent.close();
         session.close();
         super.onDestroy();
@@ -364,8 +448,11 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             sheet.set(frame.getJSONObject("sheet"));
             dock.set(frame.getJSONObject("dock"));
             bar.set(frame.getJSONObject("bar"));
-            inputRow.setVisibility(frame.getBoolean("input") ? View.VISIBLE : View.GONE);
-            field.setHint(frame.getString("hint"));
+            boolean input = frame.getBoolean("input");
+            if (!input) stopVoice();
+            inputRow.setVisibility(input ? View.VISIBLE : View.GONE);
+            hint = frame.getString("hint");
+            if (!voice.listening()) field.setHint(hint);
             PlayerActivity.castTo = frame.getString("cast");
             back = frame.getBoolean("back");
             JSONArray effects = frame.getJSONArray("effects");
@@ -463,7 +550,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
 
     @SuppressWarnings("deprecation") // The manifest keeps this rather than the predictive callback.
     @Override public void onBackPressed() {
-        if (back) event("back");
+        if (voice.listening()) stopVoice();
+        else if (back) event("back");
         else super.onBackPressed();
     }
 

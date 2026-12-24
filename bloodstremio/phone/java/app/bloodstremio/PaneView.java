@@ -199,7 +199,8 @@ final class PaneView extends View {
     static void icon(Canvas canvas, Paint paint, String name, float x, float y, float size) {
         float r = size / 2;
         Path p = new Path();
-        boolean line = name.equals("plus") || name.equals("minus") || name.equals("back") || name.equals("send");
+        boolean line = name.equals("plus") || name.equals("minus") || name.equals("back") || name.equals("send")
+                || name.equals("mic");
         switch (name) {
             case "play": triangle(p, x - .7f * r, x + r, y, r); break;
             case "pause":
@@ -224,6 +225,12 @@ final class PaneView extends View {
                 p.lineTo(x - 2.6f * u, y + 2.6f * u);
                 break;
             }
+            case "mic":
+                p.addRoundRect(x - .34f * r, y - r, x + .34f * r, y + .2f * r, r * .34f, r * .34f, Path.Direction.CW);
+                p.addArc(x - .68f * r, y - .62f * r, x + .68f * r, y + .56f * r, 0, 180);
+                p.moveTo(x, y + .56f * r);
+                p.lineTo(x, y + r);
+                break;
             case "plus":
                 p.moveTo(x, y - .8f * r);
                 p.lineTo(x, y + .8f * r);
@@ -241,7 +248,7 @@ final class PaneView extends View {
         }
         if (line) {
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(size * (name.equals("send") ? .1f : .13f));
+            paint.setStrokeWidth(size * (name.equals("send") || name.equals("mic") ? .1f : .13f));
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
         }

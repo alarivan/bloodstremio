@@ -3,6 +3,17 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- The settings' Update row. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Speaking a request instead of typing it: through Hex, else Android's on-device recognizer. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
     <!-- Addons may hand out plain http links. -->
     <application android:label="Bloodstremio" android:icon="@drawable/icon" android:allowBackup="false"
         android:dataExtractionRules="@xml/no_transfer" android:usesCleartextTraffic="true"

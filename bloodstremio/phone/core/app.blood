@@ -417,7 +417,8 @@ fn knows(a: App, title: str) -> bool {
 /// show") and anything unread goes to the model; without one, to the rules or a search.
 pub fn App.ask(mut a: App, text: str) {
     let said = text.trim().clone()
-    if said.is_empty() || said.len() > 200 { return }
+    // The field takes 200 characters, up to four bytes each.
+    if said.is_empty() || said.len() > 800 { return }
     // With the agent on, only commands that name nothing ("pause", "back 30") stay instant.
     if a.smart() {
         if understand(said) is .Some(c) && c.title.is_empty() && c.season == 0 && c.episode == 0 && c.do != "open" && !a.agent.busy() {
