@@ -215,6 +215,10 @@ fn play_asked(mut t: TitleView, mut effects: Vec<Effect>) {
     t.play_now = false
     // A phone that asked for a link gets that link or nothing.
     if pick is .None && t.asked_binge.starts_with("external:") { return }
+    // Nor another release in place of one this device leaves out for being a torrent.
+    let skipped = false
+    for batch in t.batches { if batch.torrents > 0 { skipped = true } }
+    if pick is .None && asked && skipped { t.pane = .List; return }
     let at = pick ?? (first_playable(t) ?? list.len())
     if at < list.len() {
         t.source = at

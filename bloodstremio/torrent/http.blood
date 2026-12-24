@@ -1,0 +1,146 @@
+/// The local player's side: one GET or HEAD with an optional byte range (RFC 9110), and tracker
+/// announces over plain HTTP (BEP 3, 7, 23).
+namespace bloodstremio.torrent
+
+pub const MAX_REQUEST: u64 = 8192
+
+/// `bytes=first-last`, `bytes=first-` or `bytes=-suffix`.
+@derive(Copy)
+pub struct ByteRange { first: Option<u64>, last: Option<u64> }
+
+pub struct Request {
+    head: bool
+    path: str
+    host: str
+    range: Option<ByteRange>
+}
+
+fn digits(s: [u8]) -> Option<u64> {
+    if s.len() == 0 || s.len() > 15 { return .None }
+    let n: u64 = 0
+    for c in s {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// A header that is not one well-formed byte range is ignored, as RFC 9110 lets a server do.
+pub fn parse_range(value: str) -> Option<ByteRange> {
+    let v = value.trim()
+    if !v.starts_with("bytes=") { return .None }
+    let b = std.bytes.of_str(v)
+    let spec = b.view_of()[6..]
+    let dash: u64 = 0
+    while dash < spec.len() && spec[dash] != '-' { dash += 1 }
+    if dash == spec.len() { return .None }
+    let first = digits(spec[0..dash])
+    let last = digits(spec[dash + 1..])
+    if (dash > 0 && first.is_none()) || (dash + 1 < spec.len() && last.is_none()) { return .None }
+    if first.is_none() && last.is_none() { return .None }
+    if first is .Some(a) { if last is .Some(z) { if z < a { return .None } } }
+    .Some(ByteRange { first, last })
+}
+
+pub enum Served {
+    Whole
+    /// From `from` up to but not including `to`.
+    Part { from: u64, to: u64 }
+    Unsatisfiable
+}
+
+pub fn serve_range(range: Option<ByteRange>, size: u64) -> Served {
+    let .Some(r) = range else { return .Whole }
+    if r.first is .Some(first) {
+        if first >= size { return .Unsatisfiable }
+        let to = if r.last is .Some(last) { std.num.min(last + 1, size) } else { size }
+        return .Part { from: first, to }
+    }
+    let suffix = r.last ?? 0
+    if suffix == 0 || size == 0 { return .Unsatisfiable }
+    .Part { from: size - std.num.min(suffix, size), to: size }
+}
+
+/// The request at the start of `d`: none until its headers end, `.Some(.None)` when it is not one
+/// we serve (another method, or not HTTP).
+pub fn parse_request(d: [u8]) -> Option<Option<Request>> {
+    let end: u64 = 0
+    loop {
+        if end + 4 > d.len() { return .None }
+        if d[end] == '\r' && d[end + 1] == '\n' && d[end + 2] == '\r' && d[end + 3] == '\n' { break }
+        end += 1
+    }
+    let text = std.text.from_utf8_slice(d[0..end]) catch { std.Malformed { .. } => return .Some(.None) }
+    let lines = text.split("\r\n")
+    if lines.len() == 0 { return .Some(.None) }
+    let first = lines[0].split(" ")
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") || (first[0] != "GET" && first[0] != "HEAD") {
+        return .Some(.None)
+    }
+    let host = ""
+    let range: Option<ByteRange> = .None
+    let hosts: u64 = 0
+    for i in 1..lines.len() {
+        let b = std.bytes.of_str(lines[i])
+        let colon: u64 = 0
+        while colon < b.len() && b[colon] != ':' { colon += 1 }
+        if colon == b.len() { return .Some(.None) }
+        let name = std.text.from_utf8_slice(b.view_of()[0..colon]) ?? ""
+        let value = (std.text.from_utf8_slice(b.view_of()[colon + 1..]) ?? "").trim().clone()
+        if name.eq_ignore_ascii_case("host") {
+            host = move value
+            hosts += 1
+        } else if name.eq_ignore_ascii_case("range") {
+            range = parse_range(value)
+        }
+    }
+    if hosts != 1 { return .Some(.None) }
+    .Some(.Some(Request { head: first[0] == "HEAD", path: first[1].clone(), host, range }))
+}
+
+/// The response header for `served` of a `size`-byte file.
+pub fn push_response(mut out: std.bytes.Bytes, served: Served, size: u64, content_type: str) {
+    let (status, from, to) = match served {
+        .Whole => ("200 OK", 0u64, size)
+        .Part { from, to } => ("206 Partial Content", from, to)
+        .Unsatisfiable => ("416 Range Not Satisfiable", 0u64, 0u64)
+    }
+    out.push_str("HTTP/1.1 ")
+    out.push_str(status)
+    out.push_str("\r\nContent-Type: ")
+    out.push_str(content_type)
+    out.push_str("\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: ")
+    out.push_u64(to - from)
+    if served is .Part {
+        out.push_str("\r\nContent-Range: bytes ")
+        out.push_u64(from)
+        out.push_byte('-')
+        out.push_u64(to - 1)
+        out.push_byte('/')
+        out.push_u64(size)
+    }
+    if served is .Unsatisfiable {
+        out.push_str("\r\nContent-Range: bytes */")
+        out.push_u64(size)
+    }
+    out.push_str("\r\n\r\n")
+}
+
+pub fn push_refusal(mut out: std.bytes.Bytes, status: str) {
+    out.push_str("HTTP/1.1 ")
+    out.push_str(status)
+    out.push_str("\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+}
+
+/// `%XX` for everything but unreserved characters (RFC 3986), for `info_hash` and `peer_id`.
+pub fn push_escaped(mut out: std.bytes.Bytes, d: [u8]) {
+    for c in d {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '.' || c == '_' || c == '~' {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_hex(c.to_u64(), 2, std.enc.Case.Upper)
+        }
+    }
+}

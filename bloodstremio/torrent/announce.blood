@@ -1,0 +1,261 @@
+/// The engine's announces: every tracker in parallel (a magnet link gives no BEP 12 tiers), or one
+/// at a time for a private torrent (BEP 27). UDP retransmits as BEP 15 says.
+namespace bloodstremio.torrent
+
+const IDLE: u8 = 0
+const CONNECT_SENT: u8 = 1
+const ANNOUNCE_SENT: u8 = 2
+const HTTP: u8 = 3
+
+const MAX_TRACKERS_RESOLVED: u64 = 40
+const MAX_REPLY: u64 = 262_144
+const HTTP_TIMEOUT: u64 = 10_000
+/// BEP 15: a connection id may be used for one minute.
+const CONNECTION_LIFE: u64 = 60_000
+
+struct Tracker {
+    url: TrackerUrl
+    addr: Addr
+    state: u8
+    txid: u32
+    connection: u64
+    connected_at: u64
+    sent_at: u64
+    /// Unanswered sends of the current request.
+    tries: u64
+    next_at: u64
+    fails: u64
+    /// It has answered, so it is told when we stop.
+    known: bool
+    /// What the next announce it has not answered yet says.
+    event: u64
+    fd: i32
+    out: std.bytes.Bytes
+    in: std.bytes.Bytes
+}
+
+/// One announce per address family a tracker has (BEP 7).
+fn add_tracker(mut e: Engine, url: TrackerUrl, addr: Addr) {
+    if !allowed(e, addr) || e.trackers.len() >= MAX_TRACKERS_RESOLVED { return }
+    for i in 0..e.trackers.len() {
+        let t = e.trackers[i].url.clone()
+        if t.host == url.host && t.port == url.port && t.path == url.path && t.udp == url.udp && e.trackers[i].addr.v6 == addr.v6 {
+            return
+        }
+    }
+    e.trackers.push(Tracker {
+        url: url.clone(),
+        addr,
+        state: IDLE,
+        txid: 0,
+        connection: 0,
+        connected_at: 0,
+        sent_at: 0,
+        tries: 0,
+        next_at: 0,
+        fails: 0,
+        known: false,
+        event: EVENT_STARTED,
+        fd: -1,
+        out: std.bytes.Bytes.new(),
+        in: std.bytes.Bytes.new(),
+    })
+}
+
+fn announcement(e: Engine, event: u64) -> Announce {
+    // What is left of the whole torrent, as libtorrent reports it. Before the metadata is known it
+    // says 16 KiB, so we are not taken for a seed.
+    let left = if !e.ready { BLOCK }
+        else { e.meta.total - std.num.min(e.meta.total, e.picker.have_count * e.meta.piece_len) }
+    Announce { hash: e.hash, peer_id: e.peer_id, downloaded: e.downloaded, left, uploaded: e.uploaded, event, key: e.key }
+}
+
+fn udp_fd(e: Engine, a: Addr) -> i32 { if a.v6 { e.udp6 } else { e.udp4 } }
+
+fn send_udp(mut e: Engine, i: u64, now: u64) needs { Sys } {
+    let fd = udp_fd(e, e.trackers[i].addr)
+    if fd < 0 { return }
+    let packet = std.bytes.Bytes.new()
+    e.trackers[i].txid = random_u32()
+    if e.trackers[i].connected_at == 0 || now - e.trackers[i].connected_at >= CONNECTION_LIFE {
+        e.trackers[i].state = CONNECT_SENT
+        push_udp_connect(mut packet, e.trackers[i].txid)
+    } else {
+        e.trackers[i].state = ANNOUNCE_SENT
+        let a = announcement(e, e.trackers[i].event)
+        push_udp_announce(mut packet, e.trackers[i].connection, e.trackers[i].txid, a)
+    }
+    e.trackers[i].sent_at = now
+    udp_send(fd, e.trackers[i].addr, packet)
+}
+
+fn start_announce(mut e: Engine, i: u64, now: u64) needs { Sys } {
+    if e.trackers[i].url.udp {
+        send_udp(mut e, i, now)
+        return
+    }
+    let fd = tcp_connect(e.trackers[i].addr)
+    if fd < 0 {
+        tracker_failed(mut e, i, now)
+        return
+    }
+    let request = std.bytes.Bytes.new()
+    push_http_announce(mut request, e.trackers[i].url, announcement(e, e.trackers[i].event))
+    e.trackers[i].fd = fd
+    e.trackers[i].out = move request
+    e.trackers[i].in.clear()
+    e.trackers[i].state = HTTP
+    e.trackers[i].sent_at = now
+}
+
+fn close_tracker(mut e: Engine, i: u64) needs { Sys } {
+    if e.trackers[i].fd >= 0 { let _ = Sys.close(e.trackers[i].fd) }
+    e.trackers[i].fd = -1
+    e.trackers[i].state = IDLE
+    e.trackers[i].tries = 0
+}
+
+/// BEP 27: a private torrent uses one tracker at a time, and moves on only when that one fails.
+fn selected_tracker(e: Engine) -> Option<u64> {
+    if e.ready && e.meta.private && e.trackers.len() > 0 { .Some(e.tracker_in_use) } else { .None }
+}
+
+fn tracker_failed(mut e: Engine, i: u64, now: u64) needs { Sys } {
+    let in_use = selected_tracker(e) == .Some(i)
+    close_tracker(mut e, i)
+    e.trackers[i].known = false
+    e.trackers[i].event = EVENT_STARTED
+    e.trackers[i].fails += 1
+    e.trackers[i].next_at = now + std.num.min(30_000 << std.num.min(e.trackers[i].fails - 1, 6), 1_800_000)
+    // BEP 27: switching trackers drops the peers the old one gave.
+    if in_use && e.trackers.len() > 1 {
+        let next = (i + 1) % e.trackers.len()
+        e.tracker_in_use = next
+        for k in 0..e.peers.len() { e.peers[k].dead = true }
+        e.candidates.clear()
+        // One that has not failed is asked at once; the others keep their back-off.
+        if e.trackers[next].fails == 0 { e.trackers[next].next_at = now }
+    }
+}
+
+fn tracker_answered(mut e: Engine, i: u64, reply: Reply, now: u64) needs { Sys } {
+    close_tracker(mut e, i)
+    e.trackers[i].known = true
+    e.trackers[i].event = EVENT_NONE
+    e.trackers[i].fails = 0
+    e.trackers[i].next_at = now + std.num.clamp(reply.interval, 60, 3600) * 1000
+    for a in reply.peers { add_candidate(mut e, a, FROM_TRACKER) }
+}
+
+fn announce_due(mut e: Engine, now: u64) needs { Sys } {
+    if e.failure != "" { return }
+    let only = selected_tracker(e)
+    let scarce = e.peers.len() < 5 && e.candidates.len() < 20 && !(e.ready && e.picker.complete())
+    for i in 0..e.trackers.len() {
+        if only is .Some(b) && b != i { continue }
+        let state = e.trackers[i].state
+        let age = now - e.trackers[i].sent_at
+        if state == IDLE {
+            // BEP 3 lets a client ask an HTTP tracker again early when it needs peers (no sooner
+            // than a minute); BEP 15 does not.
+            let early = scarce && !e.trackers[i].url.udp && e.trackers[i].known && age > 60_000
+            if now >= e.trackers[i].next_at || early { start_announce(mut e, i, now) }
+        } else if state == HTTP {
+            if age > HTTP_TIMEOUT { tracker_failed(mut e, i, now) }
+        } else if age > 15_000 << e.trackers[i].tries {
+            // BEP 15: 15 * 2^n seconds, n up to 8.
+            if e.trackers[i].tries >= 8 { tracker_failed(mut e, i, now) }
+            else {
+                e.trackers[i].tries += 1
+                send_udp(mut e, i, now)
+            }
+        }
+    }
+}
+
+/// A UDP tracker's reply: it must come from the tracker and carry our transaction id.
+fn tracker_datagram(mut e: Engine, from: Addr, data: [u8], now: u64) needs { Sys } {
+    for i in 0..e.trackers.len() {
+        if !e.trackers[i].url.udp || e.trackers[i].addr != from { continue }
+        if e.trackers[i].state == CONNECT_SENT {
+            let .Some(connection) = parse_udp_connect(data, e.trackers[i].txid) else { continue }
+            e.trackers[i].connection = connection
+            e.trackers[i].connected_at = now
+            e.trackers[i].tries = 0
+            send_udp(mut e, i, now)
+            return
+        }
+        if e.trackers[i].state == ANNOUNCE_SENT {
+            let .Some(answer) = parse_udp_announce(data, e.trackers[i].txid, from.v6) else { continue }
+            if answer is .Some(reply) { tracker_answered(mut e, i, reply.clone(), now) }
+            else { tracker_failed(mut e, i, now) }
+            return
+        }
+    }
+}
+
+fn tracker_io(mut e: Engine, i: u64, events: u16, now: u64) needs { Sys } {
+    let fd = e.trackers[i].fd
+    if fd < 0 { return }
+    if e.trackers[i].out.len() > 0 {
+        if events & (POLLERR | POLLHUP) != 0 {
+            tracker_failed(mut e, i, now)
+            return
+        }
+        let n = tcp_send(fd, e.trackers[i].out.view_of())
+        if n < 0 { tracker_failed(mut e, i, now) }
+        else { e.trackers[i].out.consume(n.to_u64()) }
+        return
+    }
+    let len = e.scratch.len()
+    let n = Sys.recv(fd, mut e.scratch.slice_mut(0, len), 0)
+    if n > 0 {
+        e.trackers[i].in.push_bytes(e.scratch.view_range(0, n.to_u64()))
+        if e.trackers[i].in.len() > MAX_REPLY { tracker_failed(mut e, i, now) }
+        return
+    }
+    // The end of an HTTP/1.0 reply.
+    if parse_http_reply(e.trackers[i].in.view_of()) is .Some(reply) { tracker_answered(mut e, i, reply.clone(), now) }
+    else { tracker_failed(mut e, i, now) }
+}
+
+/// BEP 3: `completed` once, when the whole torrent is downloaded (not merely the chosen file of
+/// several).
+fn announce_completed(mut e: Engine, now: u64) needs { Sys } {
+    for i in 0..e.trackers.len() {
+        if !e.trackers[i].known || e.trackers[i].state != IDLE { continue }
+        e.trackers[i].event = EVENT_COMPLETED
+        start_announce(mut e, i, now)
+    }
+}
+
+/// Best effort `stopped` to the trackers that know us, waiting at most half a second.
+fn stop_announces(mut e: Engine) needs { Sys } {
+    let now = now_ms()
+    for i in 0..e.trackers.len() {
+        if e.trackers[i].fd >= 0 { close_tracker(mut e, i) }
+        if !e.trackers[i].known { continue }
+        e.trackers[i].event = EVENT_STOPPED
+        if !e.trackers[i].url.udp {
+            start_announce(mut e, i, now)
+        } else if now - e.trackers[i].connected_at < CONNECTION_LIFE {
+            send_udp(mut e, i, now)
+        }
+    }
+    let deadline = now + 500
+    loop {
+        let fds: Vec<PollFd> = []
+        let owners: Vec<u64> = []
+        for i in 0..e.trackers.len() {
+            if e.trackers[i].fd >= 0 && e.trackers[i].out.len() > 0 {
+                fds.push(PollFd { fd: e.trackers[i].fd, events: POLLOUT, revents: 0 })
+                owners.push(i)
+            }
+        }
+        let t = now_ms()
+        if fds.len() == 0 || t >= deadline { break }
+        let count = fds.len()
+        if Sys.poll(mut fds.items.slice_mut(0, count), (deadline - t).to_i32()) <= 0 { break }
+        for k in 0..count { if fds[k].revents != 0 { tracker_io(mut e, owners[k], fds[k].revents, t) } }
+    }
+}

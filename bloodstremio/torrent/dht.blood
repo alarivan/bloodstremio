@@ -1,0 +1,326 @@
+/// Finding peers in the DHT (BEP 5, IPv6 as in BEP 32) as a read-only node (BEP 43): we ask
+/// `get_peers` and never answer or announce. Node ids follow BEP 42.
+namespace bloodstremio.torrent
+
+const K: u64 = 8
+const ALPHA: u64 = 8
+const MAX_NODES: u64 = 160
+const MAX_QUERIES: u64 = 200
+const QUERY_TIMEOUT: u64 = 3_000
+/// External address votes needed before the node id is remade for it.
+const VOTES: u64 = 4
+
+const NEW: u8 = 0
+const ASKED: u8 = 1
+const REPLIED: u8 = 2
+const FAILED: u8 = 3
+
+@derive(Copy)
+pub struct DhtNode {
+    addr: Addr
+    id: [u8; 20]
+    /// Bootstrap and `PORT` nodes are asked without knowing their id.
+    anonymous: bool
+    state: u8
+    txid: u16
+    sent: u64
+}
+
+/// One iterative lookup, in one of the two DHTs.
+pub struct Lookup {
+    nodes: Vec<DhtNode>
+    asked: u64
+    /// How many of the seeds this round has seen.
+    seeded: u64
+    next_start: u64
+}
+
+pub struct Dht {
+    id: [u8; 20]
+    target: [u8; 20]
+    v4: Lookup
+    v6: Lookup
+    /// Where lookups begin.
+    seeds: Vec<Addr>
+    /// (voter, our address as it sees it).
+    votes: Vec<(Addr, Addr)>
+    external4: Option<Addr>
+}
+
+/// CRC32-C (Castagnoli), bit by bit: BEP 42 hashes at most eight bytes.
+pub fn crc32c(d: [u8]) -> u32 {
+    let crc: u32 = 0xffff_ffff
+    for byte in d {
+        crc ^= byte.to_u32()
+        for _ in 0..8 { crc = (crc >> 1) ^ (if crc & 1 != 0 { 0x82f6_3b78 } else { 0 }) }
+    }
+    ~crc
+}
+
+/// The CRC that BEP 42 ties the first 21 bits of a node id to.
+fn id_hash(ip: Addr, r: u8) -> u32 {
+    let mask4: [u8; 4] = [0x03, 0x0f, 0x3f, 0xff]
+    let mask6: [u8; 8] = [0x01, 0x03, 0x07, 0x0f, 0x1f, 0x3f, 0x7f, 0xff]
+    let b: [u8; 8] = [0; 8]
+    let n: u64 = if ip.v6 { 8 } else { 4 }
+    for i in 0..n { b[i] = ip.ip[i] & (if ip.v6 { mask6[i] } else { mask4[i] }) }
+    b[0] |= (r & 7) << 5
+    crc32c(b[0..n])
+}
+
+/// `id` (random) made valid for the external address `ip`, using `rand` as BEP 42's random byte.
+pub fn secure_id(ip: Addr, rand: u8, id: [u8; 20]) -> [u8; 20] {
+    let crc = id_hash(ip, rand)
+    let out = id
+    out[0] = (crc >> 24).to_u8()
+    out[1] = ((crc >> 16) & 255).to_u8()
+    out[2] = (((crc >> 8) & 0xf8).to_u8()) | (id[2] & 7)
+    out[19] = rand
+    out
+}
+
+pub fn id_is_secure(id: [u8; 20], ip: Addr) -> bool {
+    let crc = id_hash(ip, id[19])
+    id[0] == (crc >> 24).to_u8() && id[1] == ((crc >> 16) & 255).to_u8()
+        && id[2] & 0xf8 == ((crc >> 8) & 0xf8).to_u8()
+}
+
+pub fn Dht.new(target: [u8; 20], id: [u8; 20]) -> Dht {
+    Dht {
+        id,
+        target,
+        v4: Lookup { nodes: [], asked: 0, seeded: 0, next_start: 0 },
+        v6: Lookup { nodes: [], asked: 0, seeded: 0, next_start: 0 },
+        seeds: [],
+        votes: [],
+        external4: .None,
+    }
+}
+
+/// A bootstrap node, or a peer's `PORT` message.
+pub fn Dht.seed(mut d: Dht, a: Addr) {
+    if d.seeds.len() < 64 && !d.seeds.contains(a) { d.seeds.push(a) }
+}
+
+/// Whether `a` is closer to `target` than `b` in the XOR metric.
+fn closer(target: [u8; 20], a: [u8; 20], b: [u8; 20]) -> bool {
+    for i in 0..20 {
+        let x = a[i] ^ target[i]
+        let y = b[i] ^ target[i]
+        if x != y { return x < y }
+    }
+    false
+}
+
+/// At most one node per /24 (IPv4) or /64 (IPv6), libtorrent's `restrict_search_ips`, so that one
+/// host cannot fill the lookup with its own nodes.
+fn same_network(a: Addr, b: Addr) -> bool {
+    let n: u64 = if a.v6 { 8 } else { 3 }
+    for i in 0..n { if a.ip[i] != b.ip[i] { return false } }
+    true
+}
+
+fn add_node(mut l: Lookup, target: [u8; 20], node: DhtNode) {
+    for i in 0..l.nodes.len() {
+        if l.nodes[i].addr == node.addr || same_network(l.nodes[i].addr, node.addr) { return }
+    }
+    let at: u64 = 0
+    while at < l.nodes.len() && (l.nodes[at].anonymous || closer(target, l.nodes[at].id, node.id)) { at += 1 }
+    if at >= MAX_NODES { return }
+    l.nodes.push(node)
+    let i = l.nodes.len() - 1
+    while i > at {
+        l.nodes[i] = l.nodes[i - 1]
+        i -= 1
+    }
+    l.nodes[at] = node
+    if l.nodes.len() > MAX_NODES { l.nodes.truncate(MAX_NODES) }
+}
+
+/// The queries to send now: (address, transaction id).
+fn lookup_step(mut l: Lookup, seeds: Vec<Addr>, v6: bool, now: u64, scarce: bool, mut out: Vec<(Addr, u16)>)
+    needs { Sys } {
+    let flying: u64 = 0
+    for i in 0..l.nodes.len() {
+        if l.nodes[i].state == ASKED {
+            if now - l.nodes[i].sent > QUERY_TIMEOUT { l.nodes[i].state = FAILED } else { flying += 1 }
+        }
+    }
+    if l.next_start != 0 && now >= l.next_start {
+        l.next_start = 0
+        l.nodes.clear()
+        l.asked = 0
+        l.seeded = 0
+    }
+    // Seeds arrive at any time (names resolve one by one): each is asked as soon as it is known.
+    for k in l.seeded..seeds.len() {
+        let a = seeds[k]
+        if a.v6 != v6 { continue }
+        let txid = (random_u32() & 0xffff).to_u16()
+        l.nodes.push(DhtNode { addr: a, id: [0; 20], anonymous: true, state: ASKED, txid, sent: now })
+        out.push((a, txid))
+        flying += 1
+        l.next_start = 0
+    }
+    l.seeded = seeds.len()
+    if l.next_start != 0 || l.nodes.len() == 0 { return }
+    // Ask the closest nodes until the K closest that are BEP 42 valid have all answered.
+    let answered: u64 = 0
+    for i in 0..l.nodes.len() {
+        if answered >= K || flying >= ALPHA || l.asked >= MAX_QUERIES { break }
+        let node = l.nodes[i]
+        if node.state == NEW {
+            let txid = (random_u32() & 0xffff).to_u16()
+            l.nodes[i].state = ASKED
+            l.nodes[i].txid = txid
+            l.nodes[i].sent = now
+            l.asked += 1
+            flying += 1
+            out.push((node.addr, txid))
+        } else if node.state == REPLIED && !node.anonymous && id_is_secure(node.id, node.addr) {
+            answered += 1
+        }
+    }
+    if flying == 0 {
+        // Done: look again soon while peers are few, otherwise rarely.
+        l.next_start = now + (if scarce { 30_000 } else { 300_000 })
+    }
+}
+
+pub fn Dht.step(mut d: Dht, now: u64, scarce: bool, v4: bool, v6: bool, mut out: Vec<(Addr, u16)>) needs { Sys } {
+    if v4 { lookup_step(mut d.v4, d.seeds, false, now, scarce, mut out) }
+    if v6 { lookup_step(mut d.v6, d.seeds, true, now, scarce, mut out) }
+}
+
+fn put_node_id(mut out: std.bytes.Bytes, key: str, id: [u8; 20]) {
+    put_key(mut out, key)
+    put_bstr(mut out, id)
+}
+
+/// `get_peers` with `ro` set (BEP 43) and both address families wanted (BEP 32).
+pub fn push_get_peers(mut out: std.bytes.Bytes, txid: u16, id: [u8; 20], target: [u8; 20]) {
+    out.push_str("d1:ad")
+    put_node_id(mut out, "id", id)
+    put_node_id(mut out, "info_hash", target)
+    out.push_str("4:wantl2:n42:n6ee1:q9:get_peers2:roi1e1:t2:")
+    out.push_u16_be(txid)
+    out.push_str("1:v4:BS")
+    out.push_u16_be(1)
+    out.push_str("1:y1:qe")
+}
+
+pub struct DhtReply {
+    txid: u16
+    /// None for an error message.
+    id: Option<[u8; 20]>
+    nodes: Span
+    nodes6: Span
+    peers: Vec<Addr>
+    /// BEP 42's top-level `ip`: how the node sees us.
+    seen: Option<Addr>
+}
+
+/// A response or error; queries are none, as a read-only node ignores them (BEP 43).
+pub fn parse_dht_reply(d: [u8]) -> Option<DhtReply> {
+    let .Some(end) = bskip(d, 0) else { return .None }
+    if end != d.len() || d[0] != 'd' { return .None }
+    let .Some(t) = dict_str(d, 0, "t") else { return .None }
+    let .Some(y) = dict_str(d, 0, "y") else { return .None }
+    if t.len() != 2 || y.len() != 1 { return .None }
+    let txid = be16(d, t.from)
+    let empty = Span { from: 0, to: 0 }
+    if d[y.from] == 'e' { return .Some(DhtReply { txid, id: .None, nodes: empty, nodes6: empty, peers: [], seen: .None }) }
+    if d[y.from] != 'r' { return .None }
+    let .Some(r) = dict_get(d, 0, "r") else { return .None }
+    let .Some(id_span) = dict_str(d, r, "id") else { return .None }
+    if id_span.len() != 20 { return .None }
+    let id: [u8; 20] = [0; 20]
+    for i in 0..20 { id[i] = d[id_span.from + i] }
+    let peers: Vec<Addr> = []
+    if dict_get(d, r, "values") is .Some(values) {
+        let .Some(items) = list_items(d, values) else { return .None }
+        for item in items {
+            if peers.len() >= 200 { break }
+            let .Some(s) = bstr(d, item) else { continue }
+            // BEP 32: a list may mix IPv4 and IPv6 entries.
+            if s.len() == 6 || s.len() == 18 { peers.push(Addr.compact(d, s.from, s.len() == 18)) }
+        }
+    }
+    let seen: Option<Addr> = .None
+    if dict_str(d, 0, "ip") is .Some(s) {
+        if s.len() == 6 || s.len() == 18 { seen = .Some(Addr.compact(d, s.from, s.len() == 18)) }
+    }
+    .Some(DhtReply {
+        txid,
+        id: .Some(id),
+        nodes: dict_str(d, r, "nodes") ?? empty,
+        nodes6: dict_str(d, r, "nodes6") ?? empty,
+        peers,
+        seen,
+    })
+}
+
+fn add_compact_nodes(mut l: Lookup, target: [u8; 20], d: [u8], s: Span, v6: bool, allow_local: bool) {
+    let size: u64 = if v6 { 38 } else { 26 }
+    if s.len() % size != 0 { return }
+    let at = s.from
+    let n: u64 = 0
+    while at < s.to && n < 16 {
+        let id: [u8; 20] = [0; 20]
+        for i in 0..20 { id[i] = d[at + i] }
+        let addr = Addr.compact(d, at + 20, v6)
+        if addr.v6 == v6 && (addr.is_public() || allow_local) {
+            add_node(mut l, target, DhtNode { addr, id, anonymous: false, state: NEW, txid: 0, sent: 0 })
+        }
+        at += size
+        n += 1
+    }
+}
+
+/// Counts a node's idea of our address; enough agreement remakes the id (BEP 42).
+fn vote(mut d: Dht, voter: Addr, seen: Addr) needs { Sys } {
+    if seen.v6 || !seen.is_public() || d.external4.is_some() { return }
+    let agreeing: u64 = 1
+    for v in d.votes {
+        if same_network(v.0, voter) { return }
+        if v.1.ip[0] == seen.ip[0] && v.1.ip[1] == seen.ip[1] && v.1.ip[2] == seen.ip[2] && v.1.ip[3] == seen.ip[3] {
+            agreeing += 1
+        }
+    }
+    if d.votes.len() < 64 { d.votes.push((voter, seen)) }
+    if agreeing >= VOTES {
+        d.external4 = .Some(seen)
+        d.id = secure_id(seen, (random_u32() & 255).to_u8(), d.id)
+    }
+}
+
+/// Takes a datagram from `from`: the peers it gives, when it answers a query we sent there.
+pub fn Dht.receive(mut d: Dht, from: Addr, data: [u8], allow_local: bool, mut peers: Vec<Addr>) needs { Sys } {
+    let .Some(reply) = parse_dht_reply(data) else { return }
+    let v6 = from.v6
+    // The answer must come from the address asked, with that query's transaction id.
+    let at: Option<u64> = .None
+    let l_len = if v6 { d.v6.nodes.len() } else { d.v4.nodes.len() }
+    for i in 0..l_len {
+        let node = if v6 { d.v6.nodes[i] } else { d.v4.nodes[i] }
+        if node.state == ASKED && node.txid == reply.txid && node.addr == from {
+            at = .Some(i)
+            break
+        }
+    }
+    let .Some(i) = at else { return }
+    let .Some(id) = reply.id else {
+        if v6 { d.v6.nodes[i].state = FAILED } else { d.v4.nodes[i].state = FAILED }
+        return
+    }
+    let node = if v6 { d.v6.nodes[i] } else { d.v4.nodes[i] }
+    // A node answering under another id than it was given as is not believed.
+    let state = if node.anonymous || node.id == id { REPLIED } else { FAILED }
+    if v6 { d.v6.nodes[i].state = state } else { d.v4.nodes[i].state = state }
+    if state == FAILED { return }
+    let target = d.target
+    add_compact_nodes(mut d.v4, target, data, reply.nodes, false, allow_local)
+    add_compact_nodes(mut d.v6, target, data, reply.nodes6, true, allow_local)
+    for p in reply.peers { peers.push(p) }
+    if reply.seen is .Some(seen) { vote(mut d, from, seen) }
+}

@@ -1,0 +1,237 @@
+namespace bloodstremio.torrent
+
+/// An engine that is never stepped: nothing is sent.
+fn idle() -> Option<Engine> needs { Sys } {
+    Engine.open(Config {
+        link: "torrent:08ada5a7a6183aae1e09d831df6748d566095a10?tr=udp%3A%2F%2Ft.example%3A80",
+        dir: "/nonexistent",
+        max_bytes: 1,
+    })
+}
+
+test "trackers, DHT nodes and peers on the local network are refused" {
+    provide { Sys } {
+        let .Some(e) = idle() else { assert false; return }
+        e.resolve("host t.example 127.0.0.1\nhost t.example 192.168.1.1\ndht 10.0.0.1 6881\ndht ::1 6881")
+        assert e.trackers.len() == 0 && e.dht.seeds.len() == 0
+        e.resolve("host T.EXAMPLE 8.8.8.8\nhost other.example 9.9.9.9\ndht 8.8.4.4 6881\nrubbish\ndht x y z")
+        assert e.trackers.len() == 1 && e.dht.seeds.len() == 1
+        add_candidate(mut e, Addr.v4(127, 0, 0, 1, 80), FROM_TRACKER)
+        add_candidate(mut e, Addr.v4(169, 254, 169, 254, 80), FROM_PEX)
+        add_candidate(mut e, Addr.v4(1, 1, 1, 1, 80), FROM_DHT)
+        assert e.candidates.len() == 1
+        e.close()
+    }
+}
+
+test "BEP 27: a private torrent keeps only the tracker's peers" {
+    provide { Sys } {
+        let .Some(e) = idle() else { assert false; return }
+        add_candidate(mut e, Addr.v4(1, 1, 1, 1, 80), FROM_DHT)
+        add_candidate(mut e, Addr.v4(2, 2, 2, 2, 80), FROM_TRACKER)
+        e.ready = true
+        e.meta.private = true
+        go_private(mut e)
+        add_candidate(mut e, Addr.v4(3, 3, 3, 3, 80), FROM_PEX)
+        assert e.candidates.len() == 1 && e.candidates[0].source == FROM_TRACKER
+        e.close()
+    }
+}
+
+fn info_dict(name: [u8], pieces: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('d')
+    put_key(mut out, "length")
+    put_bint(mut out, pieces * 32768)
+    put_key(mut out, "name")
+    put_bstr(mut out, name)
+    put_key(mut out, "piece length")
+    put_bint(mut out, 32768)
+    put_key(mut out, "pieces")
+    out.push_u64(pieces * 20)
+    out.push_byte(':')
+    for _ in 0..pieces * 20 { out.push_byte(0) }
+    out.push_byte('e')
+    out
+}
+
+/// An engine whose metadata has arrived. `name` keeps each test's cache file apart.
+fn ready_engine(name: str, pieces: u64) -> Option<Engine> needs { Sys } {
+    let .Some(e) = idle() else { return .None }
+    e.dir = "/tmp"
+    e.max_bytes = 100_000_000
+    e.metadata.raw = info_dict(std.bytes.of_str(name), pieces)
+    e.hash = std.crypto.sha1(e.metadata.raw.view_of())
+    prepare(mut e)
+    .Some(move e)
+}
+
+/// A connected peer with the fast extension.
+fn connect(mut e: Engine, host: u8) -> u64 {
+    let p = Peer.new(e.next_uid, Addr.v4(8, 8, 8, host, 6881), FROM_TRACKER, -1, 0)
+    p.state = ACTIVE
+    p.fast = true
+    e.next_uid += 1
+    e.peers.push(move p)
+    e.peers.len() - 1
+}
+
+fn hear(mut e: Engine, i: u64, bytes: [u8]) needs { Sys } {
+    e.peers[i].in.push_bytes(bytes)
+    process_input(mut e, i, 0)
+}
+
+fn seeder(mut e: Engine, host: u8) -> u64 needs { Sys } {
+    let i = connect(mut e, host)
+    hear(mut e, i, b"\x00\x00\x00\x01\x0e\x00\x00\x00\x01\x01")
+    i
+}
+
+test "a peer that takes few requests gets no more, and nothing traps" {
+    provide { Sys } {
+        let .Some(e) = ready_engine("reqq", 32) else { assert false; return }
+        let i = seeder(mut e, 1)
+        let wire = std.bytes.Bytes.new()
+        push_extended(mut wire, 0, b"d4:reqqi8ee", b"")
+        hear(mut e, i, wire.view_of())
+        request_blocks(mut e, i, 0)
+        assert e.peers[i].requests.len() == 8
+        e.close()
+    }
+}
+
+test "a piece of the wrong length drops the peer and frees its block" {
+    provide { Sys } {
+        let .Some(e) = ready_engine("short", 32) else { assert false; return }
+        let i = seeder(mut e, 1)
+        request_blocks(mut e, i, 0)
+        let r = e.peers[i].requests[0]
+        let wire = std.bytes.Bytes.new()
+        push_piece(mut wire, r.piece, r.begin, b"x")
+        hear(mut e, i, wire.view_of())
+        assert e.peers[i].dead
+        sweep(mut e, 0)
+        let j = seeder(mut e, 2)
+        request_blocks(mut e, j, 0)
+        assert find_request(e.peers[j], r.piece, r.begin).is_some()
+        e.close()
+    }
+}
+
+/// Answers every metadata request waiting for peer `i`, whose `ut_metadata` id is 3.
+fn answer_metadata(mut e: Engine, i: u64, info: [u8]) needs { Sys } {
+    let sent = std.mem.replace(mut e.peers[i].out, std.bytes.Bytes.new())
+    let reply = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while parse_message(sent.view_of()[at..]) is .Some(frame) && frame.size > 0 {
+        if frame.msg is .Extended { id: 3, body } {
+            if parse_meta_msg(sent.view_of()[at + body.from..at + body.to]) is .Some(m) {
+                let from = m.piece * 16384
+                push_meta_msg(mut reply, OUR_UT_METADATA, META_DATA, m.piece, info.len(),
+                    info[from..std.num.min(from + 16384, info.len())])
+            }
+        }
+        at += frame.size
+    }
+    if reply.len() > 0 { hear(mut e, i, reply.view_of()) }
+}
+
+/// Two peers offer the metadata; only the second ever answers. True when it arrives.
+fn metadata_from_second(tag: u8, single: bool) -> bool needs { Sys } {
+    let .Some(e) = idle() else { return false }
+    let name: Vec<u8> = []
+    for _ in 0..40_000 { name.push(tag) }
+    let info = info_dict(name.view_of(), 1)
+    e.dir = "/tmp"
+    e.max_bytes = 100_000_000
+    e.hash = std.crypto.sha1(info.view_of())
+    for host in 1..3 {
+        let i = connect(mut e, host.to_u8())
+        e.peers[i].ut_metadata = 3
+        e.peers[i].metadata_size = info.len()
+    }
+    e.metadata.single = single
+    e.metadata.source = if single { e.peers[0].uid } else { 0 }
+    if single { restart_metadata(mut e, info.len(), 0) }
+    for t in 0..120 {
+        metadata_due(mut e, t * 1000)
+        answer_metadata(mut e, 1, info.view_of())
+    }
+    let ready = e.ready
+    e.close()
+    ready
+}
+
+test "a silent peer does not keep the metadata from arriving" {
+    provide { Sys } {
+        assert metadata_from_second('a', false)
+        assert metadata_from_second('b', true)
+    }
+}
+
+/// A client connected to the engine's local server.
+fn dial(e: Engine) -> i32 needs { Sys } {
+    let fd = tcp_connect(Addr.v4(127, 0, 0, 1, e.port))
+    let fds: Vec<PollFd> = [PollFd { fd, events: POLLOUT, revents: 0 }]
+    let _ = Sys.poll(mut fds.items.slice_mut(0, 1), 1000)
+    fd
+}
+
+test "strangers cannot push the player's connection off the local server" {
+    provide { Sys } {
+        let .Some(e) = idle() else { assert false; return }
+        let clients: Vec<i32> = []
+        clients.push(dial(e))
+        accept_conns(mut e, 0)
+        e.conns[0].state = STREAMING
+        for _ in 0..20 {
+            clients.push(dial(e))
+            accept_conns(mut e, 0)
+        }
+        let open: u64 = 0
+        for i in 0..e.conns.len() { if e.conns[i].fd >= 0 { open += 1 } }
+        assert open == MAX_CONNS && e.conns[0].fd >= 0 && e.conns[0].state == STREAMING
+        for fd in clients { let _ = Sys.close(fd) }
+        e.close()
+    }
+}
+
+test "one address is one peer, whatever ports are claimed for it" {
+    provide { Sys } {
+        let .Some(e) = idle() else { assert false; return }
+        for port in 1..201 { add_candidate(mut e, Addr.v4(1, 1, 1, 1, port.to_u16()), FROM_DHT) }
+        assert e.candidates.len() == 1
+        e.peers.push(Peer.new(1, Addr.v4(1, 1, 1, 1, 1), FROM_DHT, -1, 0))
+        ban(mut e, 0)
+        add_candidate(mut e, Addr.v4(1, 1, 1, 1, 999), FROM_TRACKER)
+        assert e.candidates.len() == 0
+        e.close()
+    }
+}
+
+test "a second have-all ends the connection" {
+    provide { Sys } {
+        let .Some(e) = ready_engine("haveall", 4) else { assert false; return }
+        let i = seeder(mut e, 1)
+        assert !e.peers[i].dead
+        hear(mut e, i, b"\x00\x00\x00\x01\x0e")
+        assert e.peers[i].dead
+        e.close()
+    }
+}
+
+test "BEP 27: only the tracker in use takes its peers with it when it fails" {
+    provide { Sys } {
+        let .Some(e) = idle() else { assert false; return }
+        e.resolve("host t.example 8.8.8.8\nhost t.example 2001:4860:4860::8888")
+        assert e.trackers.len() == 2
+        e.ready = true
+        e.meta.private = true
+        add_candidate(mut e, Addr.v4(2, 2, 2, 2, 80), FROM_TRACKER)
+        tracker_failed(mut e, 1, 0)
+        assert e.candidates.len() == 1
+        tracker_failed(mut e, 0, 0)
+        assert e.candidates.len() == 0
+        e.close()
+    }
+}

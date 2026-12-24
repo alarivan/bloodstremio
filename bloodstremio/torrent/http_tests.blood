@@ -1,0 +1,48 @@
+namespace bloodstremio.torrent
+
+fn served(header: str, size: u64) -> str {
+    match serve_range(parse_range(header), size) {
+        .Whole => "whole"
+        .Part { from, to } => "$from-$to"
+        .Unsatisfiable => "416"
+    }
+}
+
+test "byte ranges (RFC 9110)" {
+    assert served("bytes=0-499", 10000) == "0-500"
+    assert served("bytes=500-999", 10000) == "500-1000"
+    assert served("bytes=-500", 10000) == "9500-10000"
+    assert served("bytes=9500-", 10000) == "9500-10000"
+    assert served("bytes=0-99999", 100) == "0-100"
+    assert served("bytes=-99999", 100) == "0-100"
+    assert served("bytes=100-", 100) == "416"
+    assert served("bytes=-0", 100) == "416"
+}
+
+test "a range we cannot read is ignored" {
+    let ignored: [str; 8] = ["bytes=5-4", "bytes=a-", "bytes=-", "bytes=0-1,4-5", "items=0-1", "bytes=",
+        "bytes=1-x", "bytes=99999999999999999999-"]
+    for i in 0..8 { assert served(ignored[i], 100) == "whole" }
+}
+
+test "requests" {
+    let .Some(.Some(r)) = parse_request(b"GET /abc HTTP/1.1\r\nHost: 127.0.0.1:5\r\nRange: bytes=1-2\r\n\r\n") else { assert false; return }
+    assert !r.head && r.path == "/abc" && r.host == "127.0.0.1:5" && r.range.is_some()
+    assert parse_request(b"HEAD /x HTTP/1.0\r\nhost: a\r\n\r\n") is .Some(.Some(h)) && h.head
+    assert parse_request(b"GET /abc HTTP/1.1\r\nHost: a\r\n") is .None
+    assert parse_request(b"POST /abc HTTP/1.1\r\nHost: a\r\n\r\n") is .Some(.None)
+    assert parse_request(b"GET /abc\r\nHost: a\r\n\r\n") is .Some(.None)
+    assert parse_request(b"GET /abc HTTP/1.1\r\n\r\n") is .Some(.None)
+    assert parse_request(b"GET /abc HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n") is .Some(.None)
+    assert parse_request(b"GET /abc HTTP/1.1\r\nnonsense\r\n\r\n") is .Some(.None)
+    assert parse_request(b"\xff\xfe\r\n\r\n") is .Some(.None)
+}
+
+test "response headers" {
+    let out = std.bytes.Bytes.new()
+    push_response(mut out, .Part { from: 5, to: 10 }, 20, "video/mp4")
+    assert out.view_of().eq(b"HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/20\r\n\r\n")
+    out.clear()
+    push_response(mut out, .Unsatisfiable, 20, "video/mp4")
+    assert std.text.from_utf8_slice(out.view_of())?.contains("Content-Range: bytes */20")
+}

@@ -11,6 +11,7 @@
 #include "gles_android.h"
 #include "bloodstremio_home.h"
 #include "../../../../common/native/brain_jni.h"
+#include "../../../../common/native/torrent_jni.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "BloodstremioHome", __VA_ARGS__)
 
@@ -52,7 +53,7 @@ static void native_image(JNIEnv *env, jobject self, jbyteArray url, jobject bitm
 jint bloodstremio_jni_onload(JavaVM *vm) {
     JNIEnv *env = NULL;
     if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
-    if (!brain_register(env)) return JNI_ERR;
+    if (!brain_register(env) || !torrent_register(env)) return JNI_ERR;
     return JNI_VERSION_1_6;
 }
 

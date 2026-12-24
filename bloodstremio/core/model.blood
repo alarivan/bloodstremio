@@ -146,6 +146,7 @@ pub struct Source {
     pub provider: str = ""
     pub name: str
     pub detail: str
+    /// What to play: an `http` address, or `torrent:<infohash>?idx=<file>&tr=<tracker>…`.
     pub url: str
     /// Same for the same release across episodes: `bingeGroup`, else the file name from its
     /// resolution on. For a link, `external:` and the service's name.
@@ -161,7 +162,7 @@ pub struct SourceBatch {
     pub rank: u64
     pub total: u64
     pub list: Vec<Source> = []
-    /// Offers that need a torrent client, which this app has not.
+    /// Torrent offers left out because torrents are off.
     pub torrents: u64 = 0
     /// The addon did not answer with streams.
     pub failed: bool = false

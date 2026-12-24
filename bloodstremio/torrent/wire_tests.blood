@@ -1,0 +1,96 @@
+namespace bloodstremio.torrent
+
+test "BEP 3 handshake carries the extension and fast bits" {
+    let out = std.bytes.Bytes.new()
+    let hash: [u8; 20] = [7; 20]
+    let id: [u8; 20] = [9; 20]
+    push_handshake(mut out, hash, id)
+    assert out.len() == 68 && out.view_of()[0..20].eq(b"\x13BitTorrent protocol")
+    assert parse_handshake(out.view_of()) is .Some(h) && h.extended && h.fast && h.hash == hash && h.id == id
+    assert parse_handshake(out.view_of()[0..67]) is .None
+    assert handshake_prefix(out.view_of()[0..5])
+    assert !handshake_prefix(b"HTTP/1.1 200")
+    assert !handshake_prefix(b"\x13BitTorrenX protocol")
+}
+
+fn one(d: [u8]) -> (Msg, u64) {
+    let .Some(f) = parse_message(d) else { return (.Unknown, 999) }
+    (f.msg, f.size)
+}
+
+test "peer messages decode" {
+    assert one(b"\x00\x00\x00\x00").0 is .KeepAlive
+    assert one(b"\x00\x00\x00\x01\x00").0 is .Choke
+    assert one(b"\x00\x00\x00\x01\x01").0 is .Unchoke
+    assert one(b"\x00\x00\x00\x05\x04\x00\x00\x00\x2a").0 is .Have(42)
+    assert one(b"\x00\x00\x00\x0d\x06\x00\x00\x00\x01\x00\x00\x40\x00\x00\x00\x40\x00").0 is .Request { index: 1, begin: 16384, length: 16384 }
+    assert one(b"\x00\x00\x00\x0c\x07\x00\x00\x00\x01\x00\x00\x00\x00abc").0 is .Piece { index: 1, begin: 0, .. }
+    assert one(b"\x00\x00\x00\x01\x0e").0 is .HaveAll
+    assert one(b"\x00\x00\x00\x0d\x10\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x40\x00").0 is .Reject { index: 1, begin: 0, length: 16384 }
+    assert one(b"\x00\x00\x00\x05\x11\x00\x00\x00\x03").0 is .AllowedFast(3)
+    assert one(b"\x00\x00\x00\x03\x09\x1a\xe1").0 is .Port(6881)
+    assert one(b"\x00\x00\x00\x01\x63").0 is .Unknown
+}
+
+test "incomplete messages wait, wrong lengths end the connection" {
+    assert parse_message(b"\x00\x00\x00") is .None
+    assert parse_message(b"\x00\x00\x00\x05\x04\x00\x00") is .None
+    // A choke with a payload, a short have, a short request, an oversized length, a huge piece.
+    assert one(b"\x00\x00\x00\x02\x00\x00").1 == 0
+    assert one(b"\x00\x00\x00\x02\x04\x00").1 == 0
+    assert one(b"\x00\x00\x00\x02\x06\x00").1 == 0
+    assert one(b"\xff\xff\xff\xff").1 == 0
+    assert one(b"\x00\x00\x00\x01\x14").1 == 0
+    let big = std.bytes.Bytes.new()
+    big.push_u32_be(9 + 16385)
+    big.push_byte(7)
+    for _ in 0..16393 { big.push_byte(0) }
+    assert one(big.view_of()).1 == 0
+}
+
+test "BEP 3 bitfields have exactly the torrent's bits" {
+    assert bitfield_ok(b"\xff\x80", 9)
+    assert !bitfield_ok(b"\xff\xc0", 9)
+    assert !bitfield_ok(b"\xff", 9)
+    assert !bitfield_ok(b"\xff\x80\x00", 9)
+    assert bitfield_ok(b"\xff", 8)
+}
+
+test "BEP 10 extended handshake, the spec's example" {
+    let h = parse_ext_handshake(b"d1:md11:LT_metadatai1e6:\xb5T_PEXi2ee1:pi6881e1:v13:\xc2\xb5Torrent 1.2e")
+    assert h is .Some(x) && x.ut_metadata == .None && x.ut_pex == .None && x.reqq == 0
+    let m = parse_ext_handshake(b"d1:md11:ut_metadatai3e6:ut_pexi0ee13:metadata_sizei31235e4:reqqi500ee")
+    assert m is .Some(y) && y.ut_metadata == .Some(3) && y.ut_pex == .Some(0) && y.metadata_size == 31235 && y.reqq == 500
+    assert parse_ext_handshake(b"d1:md11:ut_metadatai300eee") is .Some(z) && z.ut_metadata == .None
+    assert parse_ext_handshake(b"i1e") is .None
+    assert parse_ext_handshake(b"d1:m") is .None
+}
+
+test "our extended handshake offers no peer exchange for private torrents" {
+    let out = std.bytes.Bytes.new()
+    push_ext_handshake(mut out, 100, true)
+    let body = out.view_of()[6..]
+    assert parse_ext_handshake(body) is .Some(h) && h.ut_metadata == .Some(1) && h.ut_pex == .None && h.metadata_size == 100
+    out.clear()
+    push_ext_handshake(mut out, 0, false)
+    assert parse_ext_handshake(out.view_of()[6..]) is .Some(p) && p.ut_pex == .Some(2) && p.metadata_size == 0
+}
+
+test "BEP 9 messages, the spec's examples" {
+    assert parse_meta_msg(b"d8:msg_typei0e5:piecei0ee") is .Some(r) && r.kind == META_REQUEST && r.piece == 0
+    assert parse_meta_msg(b"d8:msg_typei1e5:piecei0e10:total_sizei34256eexxxxxxxx") is .Some(d) && d.total_size == 34256 && d.data.len() == 8
+    assert parse_meta_msg(b"d8:msg_typei2e5:piecei0ee") is .Some(j) && j.kind == META_REJECT
+    assert parse_meta_msg(b"d8:msg_typei1ee") is .None
+    assert parse_meta_msg(b"d8:msg_typei-1e5:piecei0ee") is .None
+    let out = std.bytes.Bytes.new()
+    push_meta_msg(mut out, 3, META_REQUEST, 0, 0, b"")
+    assert out.view_of().eq(b"\x00\x00\x00\x1b\x14\x03d8:msg_typei0e5:piecei0ee")
+}
+
+test "BEP 11 peer exchange reads added peers of both families" {
+    let peers = parse_pex(b"d5:added6:\x08\x08\x08\x08\x1a\xe17:added.f1:\x046:added618:\x26\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x50e")
+    assert peers.len() == 2 && peers[0] == Addr.v4(8, 8, 8, 8, 6881) && peers[1].v6 && peers[1].port == 80
+    assert parse_pex(b"d5:added5:abcdee").len() == 0
+    assert parse_pex(b"d5:added").len() == 0
+    assert parse_pex(b"le").len() == 0
+}

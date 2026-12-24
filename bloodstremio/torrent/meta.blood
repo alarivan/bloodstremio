@@ -1,0 +1,137 @@
+/// The info dictionary (BEP 3), padding files (BEP 47) and the private flag (BEP 27). It has been
+/// checked against the infohash before it gets here, but its author is still not trusted.
+namespace bloodstremio.torrent
+
+const MAX_PIECE_LEN: u64 = 67_108_864
+/// libtorrent's `max_piece_count`.
+const MAX_PIECES: u64 = 2_097_152
+const MAX_TOTAL: u64 = 4_398_046_511_104
+const MAX_FILES: u64 = 100_000
+
+pub struct FileEntry {
+    offset: u64
+    length: u64
+    pad: bool
+    symlink: bool
+    /// The last path component, only ever read for its extension: nothing from a torrent names a
+    /// file on disk.
+    name: str
+}
+
+pub struct Meta {
+    piece_len: u64
+    /// 20 bytes a piece.
+    hashes: Vec<u8>
+    total: u64
+    files: Vec<FileEntry>
+    private: bool
+}
+
+pub fn Meta.pieces(m: Meta) -> u64 { m.hashes.len() / 20 }
+
+pub fn Meta.piece_size(m: Meta, i: u64) -> u64 {
+    std.num.min(m.piece_len, m.total - i * m.piece_len)
+}
+
+fn text(d: [u8], s: Span) -> str { std.text.from_utf8_lossy(d[s.from..s.to]) }
+
+fn flags(d: [u8], at: u64) -> (bool, bool) {
+    let .Some(a) = dict_str(d, at, "attr") else { return (false, false) }
+    let pad = false
+    let symlink = false
+    for c in d[a.from..a.to] {
+        if c == 'p' { pad = true }
+        if c == 'l' { symlink = true }
+    }
+    (pad, symlink)
+}
+
+pub fn parse_meta(d: [u8]) -> Option<Meta> {
+    let .Some(end) = bskip(d, 0) else { return .None }
+    if end != d.len() || d[0] != 'd' { return .None }
+    let .Some(piece_len) = dict_int(d, 0, "piece length") else { return .None }
+    if piece_len < 1 || piece_len.to_u64() > MAX_PIECE_LEN { return .None }
+    let piece_len = piece_len.to_u64()
+    let .Some(pieces) = dict_str(d, 0, "pieces") else { return .None }
+    if pieces.len() == 0 || pieces.len() % 20 != 0 || pieces.len() / 20 > MAX_PIECES { return .None }
+    let files: Vec<FileEntry> = []
+    let total: u64 = 0
+    let single = dict_int(d, 0, "length")
+    let listed = dict_get(d, 0, "files")
+    // BEP 3: one of `length` and `files`, never both.
+    if single.is_some() == listed.is_some() { return .None }
+    if single is .Some(length) {
+        if length <= 0 || length.to_u64() > MAX_TOTAL { return .None }
+        let name = dict_str(d, 0, "name") ?? Span { from: 0, to: 0 }
+        total = length.to_u64()
+        files.push(FileEntry { offset: 0, length: total, pad: false, symlink: false, name: text(d, name) })
+    } else {
+        let .Some(at) = listed else { return .None }
+        let .Some(items) = list_items(d, at) else { return .None }
+        if items.len() == 0 || items.len() > MAX_FILES { return .None }
+        for item in items {
+            if d[item] != 'd' { return .None }
+            let (pad, symlink) = flags(d, item)
+            // BEP 47: a symlink has no bytes of its own, whatever it says.
+            let length = dict_int(d, item, "length") ?? (if symlink { 0 } else { -1 })
+            if length < 0 || length.to_u64() > MAX_TOTAL { return .None }
+            let length: u64 = if symlink { 0 } else { length.to_u64() }
+            let name = ""
+            if dict_get(d, item, "path") is .Some(p) {
+                let .Some(parts) = list_items(d, p) else { return .None }
+                if parts.len() > 0 {
+                    let .Some(last) = bstr(d, parts[parts.len() - 1]) else { return .None }
+                    name = text(d, last)
+                }
+            }
+            files.push(FileEntry { offset: total, length, pad, symlink, name })
+            total += length
+            if total > MAX_TOTAL { return .None }
+        }
+    }
+    if total == 0 || (total + piece_len - 1) / piece_len != pieces.len() / 20 { return .None }
+    let hashes: Vec<u8> = []
+    hashes.push_bytes(d[pieces.from..pieces.to])
+    let private = (dict_int(d, 0, "private") ?? 0) == 1
+    .Some(Meta { piece_len, hashes, total, files, private })
+}
+
+const VIDEO: [str; 13] = [".mp4", ".mkv", ".avi", ".mov", ".m4v", ".ts", ".m2ts", ".webm", ".wmv", ".mpg", ".mpeg", ".flv", ".ogv"]
+
+fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for c in std.bytes.of_str(s) { out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    out.to_str() ?? ""
+}
+
+pub fn is_video(name: str) -> bool {
+    let n = lower(name)
+    for i in 0..13 { if n.ends_with(VIDEO[i]) { return true } }
+    false
+}
+
+/// `video/…` for the response header; players sniff the content anyway.
+pub fn content_type(name: str) -> str {
+    let n = lower(name)
+    if n.ends_with(".mp4") || n.ends_with(".m4v") { "video/mp4" }
+    else if n.ends_with(".mkv") { "video/x-matroska" }
+    else if n.ends_with(".webm") { "video/webm" }
+    else { "application/octet-stream" }
+}
+
+/// The file to play: `idx` when it names one with data, else the largest video, else the largest.
+pub fn Meta.choose(m: Meta, idx: Option<u64>) -> Option<u64> {
+    if idx is .Some(i) {
+        if i < m.files.len() && !m.files[i].pad && m.files[i].length > 0 { return .Some(i) }
+    }
+    for videos_only in 0..2 {
+        let best: Option<u64> = .None
+        for i in 0..m.files.len() {
+            if m.files[i].pad || m.files[i].length == 0 || (videos_only == 0 && !is_video(m.files[i].name)) { continue }
+            if best is .Some(b) && m.files[b].length >= m.files[i].length { continue }
+            best = .Some(i)
+        }
+        if best is .Some(b) { return .Some(b) }
+    }
+    .None
+}

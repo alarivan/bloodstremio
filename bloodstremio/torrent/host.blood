@@ -1,0 +1,44 @@
+/// The engine behind a handle, for a host in another language: the apps' JNI (`torrent_jni.h`)
+/// drives it from `app.bloodstremio.Torrent`. Opened on one thread, stepped and closed on another,
+/// never two at once.
+namespace bloodstremio.torrent
+
+/// `config` is three lines: the link, the cache directory, the most bytes the cache may take.
+/// Writes the local URL into `url` and returns a handle; 0 for a bad link or no socket.
+pub fn host_open(config: [u8], mut url: [u8]) -> u64 needs { Sys } {
+    let text = std.text.from_utf8_slice(config) catch { std.Malformed { .. } => return 0 }
+    let lines = text.split("\n")
+    if lines.len() != 3 { return 0 }
+    let parsed: Option<u64> = try std.num.parse_u64(lines[2])
+    let .Some(max) = parsed else { return 0 }
+    let .Some(engine) = Engine.open(Config { link: lines[0].clone(), dir: lines[1].clone(), max_bytes: max }) else { return 0 }
+    let at = engine.url()
+    let bytes = std.bytes.of_str(at)
+    if bytes.len() > url.len() {
+        engine.close()
+        return 0
+    }
+    for i in 0..bytes.len() { url[i] = bytes[i] }
+    std.hot.box_new_shared<Engine>(move engine)
+}
+
+/// Takes newly resolved addresses (`Engine.resolve`'s lines, usually none), runs the engine for at
+/// most 100 ms and writes the status line. Returns its length.
+pub fn host_step(handle: u64, hosts: [u8], mut status: [u8]) -> u64 needs { Sys } {
+    let .Some(engine) = std.hot.try_box_take<Engine>(handle) else { return 0 }
+    defer { std.hot.box_put<Engine>(handle, move engine) }
+    if hosts.len() > 0 { engine.resolve(std.text.from_utf8_slice(hosts) ?? "") }
+    engine.step(100)
+    let line = std.bytes.Bytes.new()
+    engine.status(mut line)
+    let n = std.num.min(line.len(), status.len())
+    for i in 0..n { status[i] = line.byte(i) }
+    n
+}
+
+/// Stops the session and frees its file. False for a handle that is not open.
+pub fn host_close(handle: u64) -> bool needs { Sys } {
+    let .Some(engine) = std.hot.try_box_into_inner<Engine>(handle) else { return false }
+    engine.close()
+    true
+}

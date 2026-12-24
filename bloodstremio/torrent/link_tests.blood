@@ -1,0 +1,51 @@
+namespace bloodstremio.torrent
+
+const HEX: str = "08ada5a7a6183aae1e09d831df6748d566095a10"
+
+test "a torrent link names the hash, the file and the trackers" {
+    let link = "torrent:$HEX?idx=3&tr=udp%3A%2F%2Ft.example%3A1337%2Fannounce&tr=http%3A%2F%2F203.0.113.9%2Fa%3Fk%3D1"
+    let .Some(l) = parse_link(link) else { assert false; return }
+    assert l.hash[0] == 0x08 && l.hash[19] == 0x10
+    assert l.idx == .Some(3)
+    assert l.trackers.len() == 2
+    assert l.trackers[0].udp && l.trackers[0].host == "t.example" && l.trackers[0].port == 1337
+    assert !l.trackers[1].udp && l.trackers[1].port == 80 && l.trackers[1].path == "/a?k=1"
+}
+
+test "BEP 9 magnet links, hex and base32" {
+    let .Some(l) = parse_link("magnet:?xt=urn:btih:$HEX&dn=x&tr=udp://t.example:80&x.pe=198.51.100.7:51413&x.pe=%5B2001%3Adb8%3A%3A1%5D%3A6881") else { assert false; return }
+    assert l.hash[0] == 0x08 && l.idx == .None && l.trackers.len() == 1
+    assert l.peers.len() == 2 && l.peers[0].port == 51413 && l.peers[1].v6
+    let .Some(b) = parse_link("magnet:?xt=urn:btih:BCW2LJ5GDA5K4HQJ3AY56Z2I2VTASWQQ") else { assert false; return }
+    assert b.hash[0] == 0x08 && b.hash[19] == 0x10
+}
+
+test "links that name nothing are refused" {
+    assert parse_link("") is .None
+    assert parse_link("torrent:") is .None
+    assert parse_link("torrent:1234") is .None
+    assert parse_link("torrent:zzada5a7a6183aae1e09d831df6748d566095a10") is .None
+    assert parse_link("torrent:${HEX}0") is .None
+    assert parse_link("torrent:$HEX?idx=-1") is .None
+    assert parse_link("torrent:$HEX?idx=99999999999999999999") is .None
+    assert parse_link("magnet:?dn=x") is .None
+    assert parse_link("magnet:?xt=urn:btih:abc") is .None
+    assert parse_link("https://example.com") is .None
+}
+
+test "trackers that could smuggle or disguise are dropped" {
+    assert parse_tracker("https://t.example/a") is .None
+    assert parse_tracker("udp://t.example") is .None
+    assert parse_tracker("udp://t.example:0") is .None
+    assert parse_tracker("udp://t.example:70000") is .None
+    assert parse_tracker("http://user@t.example/a") is .None
+    assert parse_tracker("http://t.example/a\r\nHost: evil") is .None
+    assert parse_tracker("http://t.example/a b") is .None
+    assert parse_tracker("http://[::1") is .None
+    assert parse_tracker("http://:80/") is .None
+    assert parse_tracker("http://t.ex%ample/") is .None
+    assert percent_decode(b"%2") == .None
+    assert percent_decode(b"%zz") == .None
+    assert percent_decode(b"%ff") == .None
+    assert percent_decode(b"a%20b") == .Some("a b")
+}

@@ -1,0 +1,146 @@
+/// Bencoding (BEP 3) read in place: offsets into the message, nothing is copied or built.
+/// Every input comes from the network, so each reader checks bounds and answers none.
+namespace bloodstremio.torrent
+
+/// Deeper nesting than any real message or metainfo has.
+const MAX_DEPTH: u64 = 32
+
+/// A run of bytes inside a message.
+@derive(Copy)
+pub struct Span { from: u64, to: u64 }
+
+pub fn Span.len(s: Span) -> u64 { s.to - s.from }
+
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// The byte string at `at`: its content.
+pub fn bstr(d: [u8], at: u64) -> Option<Span> {
+    let i = at
+    let n: u64 = 0
+    while i < d.len() && digit(d[i]) {
+        // A leading zero is only the number zero itself.
+        if i > at && d[at] == '0' { return .None }
+        n = n * 10 + (d[i] - '0').to_u64()
+        if n > d.len() { return .None }
+        i += 1
+    }
+    if i == at || i >= d.len() || d[i] != ':' || n > d.len() - i - 1 { return .None }
+    .Some(Span { from: i + 1, to: i + 1 + n })
+}
+
+/// The integer at `at` and where it ends. BEP 3 puts no limit on size; we take 18 digits.
+fn bint_end(d: [u8], at: u64) -> Option<(i64, u64)> {
+    if at >= d.len() || d[at] != 'i' { return .None }
+    let i = at + 1
+    let negative = i < d.len() && d[i] == '-'
+    if negative { i += 1 }
+    let start = i
+    let n: i64 = 0
+    while i < d.len() && digit(d[i]) {
+        if i > start && d[start] == '0' { return .None }
+        if i - start >= 18 { return .None }
+        n = n * 10 + (d[i] - '0').to_i64()
+        i += 1
+    }
+    if i == start || i >= d.len() || d[i] != 'e' || (negative && n == 0) { return .None }
+    .Some((if negative { 0 - n } else { n }, i + 1))
+}
+
+pub fn bint(d: [u8], at: u64) -> Option<i64> {
+    let .Some((n, _)) = bint_end(d, at) else { return .None }
+    .Some(n)
+}
+
+/// Where the value at `at` ends; none when it is malformed, truncated or nested too deep.
+pub fn bskip(d: [u8], at: u64) -> Option<u64> {
+    // One entry per open container: true for a dict, whose keys must be strings.
+    let dict: [bool; 32] = [false; 32]
+    let key: [bool; 32] = [false; 32]
+    let depth: u64 = 0
+    let i = at
+    loop {
+        if i >= d.len() { return .None }
+        let c = d[i]
+        if c == 'e' {
+            if depth == 0 || (dict[depth - 1] && !key[depth - 1]) { return .None }
+            depth -= 1
+            i += 1
+        } else {
+            if depth > 0 && dict[depth - 1] && key[depth - 1] && !digit(c) { return .None }
+            if c == 'l' || c == 'd' {
+                if depth >= MAX_DEPTH { return .None }
+                dict[depth] = c == 'd'
+                key[depth] = true
+                depth += 1
+                i += 1
+                continue
+            }
+            if c == 'i' {
+                let .Some((_, end)) = bint_end(d, i) else { return .None }
+                i = end
+            } else {
+                let .Some(s) = bstr(d, i) else { return .None }
+                i = s.to
+            }
+        }
+        if depth == 0 { return .Some(i) }
+        if dict[depth - 1] { key[depth - 1] = !key[depth - 1] }
+    }
+}
+
+/// The offset of `name`'s value in the dictionary at `at`. Key order is not enforced, as other
+/// clients do not either; hashes are taken over the bytes as received.
+pub fn dict_get(d: [u8], at: u64, name: str) -> Option<u64> {
+    if at >= d.len() || d[at] != 'd' { return .None }
+    let i = at + 1
+    while i < d.len() && d[i] != 'e' {
+        let .Some(k) = bstr(d, i) else { return .None }
+        let .Some(end) = bskip(d, k.to) else { return .None }
+        if d[k.from..k.to].eq(std.bytes.of_str(name).view_of()) { return .Some(k.to) }
+        i = end
+    }
+    .None
+}
+
+pub fn dict_int(d: [u8], at: u64, name: str) -> Option<i64> {
+    let .Some(v) = dict_get(d, at, name) else { return .None }
+    bint(d, v)
+}
+
+pub fn dict_str(d: [u8], at: u64, name: str) -> Option<Span> {
+    let .Some(v) = dict_get(d, at, name) else { return .None }
+    bstr(d, v)
+}
+
+/// The offsets of a list's items; none when the value is not a well-formed list.
+pub fn list_items(d: [u8], at: u64) -> Option<Vec<u64>> {
+    if at >= d.len() || d[at] != 'l' { return .None }
+    let out: Vec<u64> = []
+    let i = at + 1
+    while i < d.len() && d[i] != 'e' {
+        let .Some(end) = bskip(d, i) else { return .None }
+        out.push(i)
+        i = end
+    }
+    if i >= d.len() { return .None }
+    .Some(move out)
+}
+
+/// Appends a byte string.
+pub fn put_bstr(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_u64(s.len())
+    out.push_byte(':')
+    out.push_bytes(s)
+}
+
+pub fn put_key(mut out: std.bytes.Bytes, s: str) {
+    out.push_u64(s.len())
+    out.push_byte(':')
+    out.push_str(s)
+}
+
+pub fn put_bint(mut out: std.bytes.Bytes, n: u64) {
+    out.push_byte('i')
+    out.push_u64(n)
+    out.push_byte('e')
+}

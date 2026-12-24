@@ -25,6 +25,8 @@
 - **Watch on** (a setting, off by default): links your addons give to Netflix, Prime Video and other
   services open there.
 - **Player:** subtitles and audio, skip intro and recap, next episode.
+- **Torrents** (a setting, off by default): plays your addons' torrent streams. While one plays, other
+  peers see your IP address and you upload pieces to them.
 
 You need a Stremio account with your addons already installed.
 

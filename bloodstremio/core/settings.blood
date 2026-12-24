@@ -11,6 +11,8 @@ pub struct Settings {
     pub subtitles: str = "en"
     /// Whether sources also list links to watch on other services.
     pub links: str = "off"
+    /// Whether sources list torrents, which this device then downloads itself.
+    pub torrents: str = "off"
     /// Keys of the Home rows not shown.
     pub hidden: Vec<str> = []
     /// Who is signed in.
@@ -18,11 +20,11 @@ pub struct Settings {
 }
 
 /// The rows of the settings list, top to bottom.
-@derive(Copy, Eq) pub enum Setting { Autoplay, Skip, Audio, Subtitles, Accent, Upcoming, Rows, Links, Phones, Update, SignOut }
+@derive(Copy, Eq) pub enum Setting { Autoplay, Skip, Audio, Subtitles, Accent, Upcoming, Rows, Links, Torrents, Phones, Update, SignOut }
 
-pub const SETTINGS: u64 = 11
+pub const SETTINGS: u64 = 12
 
-const IN_LIST: [Setting; 11] = [.Autoplay, .Skip, .Audio, .Subtitles, .Accent, .Upcoming, .Rows, .Links, .Phones, .Update, .SignOut]
+const IN_LIST: [Setting; 12] = [.Autoplay, .Skip, .Audio, .Subtitles, .Accent, .Upcoming, .Rows, .Links, .Torrents, .Phones, .Update, .SignOut]
 
 /// The `i`th row; past the end is the last.
 pub fn setting_at(i: u64) -> Setting { IN_LIST[std.num.min(i, SETTINGS - 1)] }
@@ -37,6 +39,7 @@ pub fn Setting.label(s: Setting) -> str {
         .Upcoming => "Show Upcoming"
         .Rows => "Home rows"
         .Links => "Watch on links"
+        .Torrents => "Torrents"
         .Phones => "Phone remote"
         .Update => "Update"
         .SignOut => "Sign out"
@@ -92,6 +95,7 @@ pub fn App.value(s: App, setting: Setting) -> str {
         .Accent => ACCENTS[accent_at(s.accent)].label.clone()
         .Upcoming => if s.hides(UPCOMING_KEY) { "Off" } else { "On" }
         .Links => if s.settings.links == "on" { "On" } else { "Off" }
+        .Torrents => if s.settings.torrents == "on" { "On" } else { "Off" }
         .Rows => {
             let rows = s.home_rows()
             let shown: u64 = 0
@@ -134,12 +138,13 @@ fn remember(mut s: App, name: str, value: str) {
     s.effects.push(Effect { op: "set", id: name.clone(), label: value.clone() })
 }
 
-/// Sets `autoplay`, `skip`, `audio`, `subtitles`, `links` or `accent` by name; `false` when there is no such
-/// setting or value.
+/// Sets `autoplay`, `skip`, `audio`, `subtitles`, `links`, `torrents` or `accent` by name; `false` when there
+/// is no such setting or value.
 pub fn set_value(mut s: App, name: str, value: str) -> bool {
     match name {
         "autoplay" => { if value != "on" && value != "off" { return false } ; s.settings.autoplay = value.clone() }
         "links" => { if value != "on" && value != "off" { return false } ; s.settings.links = value.clone() }
+        "torrents" => { if value != "on" && value != "off" { return false } ; s.settings.torrents = value.clone() }
         "skip" => { if value != "button" && value != "auto" && value != "off" { return false } ; s.settings.skip = value.clone() }
         "audio" => { if !offers(SPOKEN, value) { return false } ; s.settings.audio = value.clone() }
         "subtitles" => { if !offers(WRITTEN, value) { return false } ; s.settings.subtitles = value.clone() }
@@ -183,6 +188,7 @@ pub fn change(mut s: App, setting: Setting, back: bool) {
         .Audio => turn(mut s, "audio", SPOKEN, s.settings.audio.clone(), back)
         .Subtitles => turn(mut s, "subtitles", WRITTEN, s.settings.subtitles.clone(), back)
         .Links => turn(mut s, "links", ["off", "on"], s.settings.links.clone(), back)
+        .Torrents => turn(mut s, "torrents", ["off", "on"], s.settings.torrents.clone(), back)
         .Accent => {
             let n = ACCENTS.len()
             let next = (accent_at(s.accent) + if back { n - 1 } else { 1 }) % n

@@ -35,8 +35,9 @@ bloodstremio subtitles VALUE               off, auto or a language; small medium
                                            outline shadow box (player open)
 bloodstremio audio LANGUAGE                e.g. en, ja; auto for the default (player open)
 bloodstremio settings                      open the settings screen
-bloodstremio set NAME VALUE                autoplay on|off, links on|off (Watch on), skip button|auto|off,
-                                           audio original|en|ja..., subtitles off|en|ja...
+bloodstremio set NAME VALUE                autoplay on|off, links on|off (Watch on), torrents on|off,
+                                           skip button|auto|off, audio original|en|ja...,
+                                           subtitles off|en|ja...
 bloodstremio row TITLE on|off              show or hide a Home row, e.g. Upcoming
 bloodstremio update                        install the newest release on the TV
 bloodstremio pause | resume | stop
@@ -174,11 +175,12 @@ fn account_addons() -> bloodstremio.core.Plan needs { std.sys.Env, std.sys.Fs, s
 /// What every addon that takes `video` offers, in the account's order.
 fn find_sources(kind: str, video: str) -> bloodstremio.core.SourceBatch needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
     let found = bloodstremio.core.SourceBatch { video: video.clone(), rank: 0, total: 1 }
+    let torrents = torrents_on()
     for addon in bloodstremio.core.stream_addons(account_addons()?.stream, kind, video) {
         // One addon failing must not hide the others' sources.
         try {
             let reply = fetch(addon.base, "")?
-            let batch = bloodstremio.core.sources(reply.view_of(), addon.id, addon.name, video, 0, 1, false, std.u64.MAX)?
+            let batch = bloodstremio.core.sources(reply.view_of(), addon.id, addon.name, video, 0, 1, false, torrents, std.u64.MAX)?
             if batch.failed { say("(${addon.name} sent an unreadable answer)")? }
             found.torrents += batch.torrents
             for s in batch.list { found.list.push(s.clone()) }
@@ -469,6 +471,16 @@ fn tv(command: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fa
     adb(["shell", command.clone()])?
 }
 
+/// The TV's Torrents setting, so this lists what the TV does and `--pick` numbers match; off when the
+/// TV cannot be asked.
+fn torrents_on() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        tv("cat /sdcard/Android/data/$PACKAGE/files/torrents 2>/dev/null || true")?.trim() == "on"
+    } catch {
+        Failed { .. } => return false
+    }
+}
+
 /// Puts the newest release on the TV.
 fn update() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
     let reply = fetch(RELEASES, "")?
@@ -512,7 +524,8 @@ fn play(id: str, episode: Option<Episode>, pick: Option<u64>) needs { std.sys.En
     let video = video_of(t, id, wanted)?
     let found = find_sources(t.card.kind, video)?
     if found.list.len() == 0 {
-        fail Failed { message: "no playable source (${found.torrents} torrent-only; a debrid addon such as TorBox makes those playable)" }
+        let why = if found.torrents == 0 { "" } else { " (${found.torrents} torrent-only; turn on Torrents in the TV's settings, or use a debrid addon such as TorBox)" }
+        fail Failed { message: "no playable source$why" }
     }
     let mem = memory()?
     let addon = ""
@@ -703,7 +716,7 @@ fn dispatch(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.s
                 n += 1
                 if n == 25 { break }
             }
-            if found.torrents > 0 { say("(${found.torrents} torrent-only sources cannot be played yet)")? }
+            if found.torrents > 0 { say("(${found.torrents} torrent sources not listed: Torrents is off on the TV)")? }
         }
         "play" => play(need(args, 1)?, episode, pick)?
         "next" => play_next()?

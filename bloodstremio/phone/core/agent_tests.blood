@@ -109,9 +109,10 @@ test "sources are numbered without addresses, and the chosen one plays" {
     a.effects = []
     update(mut a, PITT)
     update(mut a, "{\"mine\":{\"id\":\"tt1\"}}")
-    update(mut a, "{\"sources\":{\"video\":\"tt1:1:1\",\"rank\":0,\"total\":1,\"list\":[{\"addon\":\"a\",\"name\":\"2160p ⚡ | WEB-DL\",\"detail\":\"9 GiB | HEVC | GRP\",\"url\":\"https://debrid.example/SECRET\",\"binge\":\"x\"},{\"addon\":\"a\",\"name\":\"odd https://evil.example/SECRET\",\"detail\":\"\",\"url\":\"https://x/v2\",\"binge\":\"y\"},{\"addon\":\"a\",\"name\":\"1080p | WEB\",\"detail\":\"8 GiB https://evil.example/SECRETB | HEVC\",\"url\":\"https://x/v3\",\"binge\":\"z\"}]}}")
+    update(mut a, "{\"sources\":{\"video\":\"tt1:1:1\",\"rank\":0,\"total\":1,\"list\":[{\"addon\":\"a\",\"name\":\"2160p ⚡ | WEB-DL\",\"detail\":\"9 GiB | HEVC | GRP\",\"url\":\"https://debrid.example/SECRET\",\"binge\":\"x\"},{\"addon\":\"a\",\"name\":\"odd https://evil.example/SECRET\",\"detail\":\"\",\"url\":\"https://x/v2\",\"binge\":\"y\"},{\"addon\":\"a\",\"name\":\"1080p | WEB\",\"detail\":\"8 GiB https://evil.example/SECRETB | HEVC\",\"url\":\"https://x/v3\",\"binge\":\"z\"},{\"addon\":\"a\",\"name\":\"Torrentio 720p\",\"detail\":\"👤 4\",\"url\":\"torrent:0123456789abcdef0123456789abcdef01234567?tr=SECRET\",\"binge\":\"t\"}]}}")
     let body = request(a).0
     assert body.contains("4K") && body.contains("9 GiB") && !body.contains("SECRET")
+    assert body.contains("Torrentio 720p") && !body.contains("torrent:")
     reply_with(mut a, calls(call("c2", "play", "{\"id\":\"tt1\",\"type\":\"series\",\"source\":\"0\"}")))
     assert asked(a).contains("\"op\":\"play\"") && asked(a).contains("https://debrid.example/SECRET")
     assert !request(a).0.contains("SECRET")

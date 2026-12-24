@@ -1,0 +1,118 @@
+namespace bloodstremio.torrent
+
+fn take(mut p: Picker, count: u64) -> Vec<u64> {
+    let out: Vec<BlockRef> = []
+    p.pick(1, { _ => true }, { _, _ => false }, count, mut out)
+    let pieces: Vec<u64> = []
+    for b in out { if pieces.len() == 0 || pieces[pieces.len() - 1] != b.piece { pieces.push(b.piece) } }
+    pieces
+}
+
+/// 100 pieces of 1 MiB: urgent 4, head 1, tail 2.
+fn picker(slots: u64) -> Picker { Picker.new(100, 1_048_576, 1_048_576, slots) }
+
+test "the start, then the file's ends, then on" {
+    let p = picker(100)
+    assert take(mut p, 64 * 8) == [0, 1, 2, 3, 98, 99, 4, 5]
+}
+
+test "a seek moves the order; what is behind comes last" {
+    let p = picker(100)
+    p.seek([50])
+    assert take(mut p, 64 * 8) == [50, 51, 52, 53, 0, 98, 99, 54]
+    let cursors: Vec<u64> = [97]
+    p.seek(move cursors)
+    let rest = take(mut p, 64 * 8)
+    assert rest[0] == 97 && rest.contains(1)
+}
+
+test "blocks are asked once, repeated only when nothing else is left" {
+    let p = Picker.new(1, 32768, 20000, 1)
+    let out: Vec<BlockRef> = []
+    p.pick(1, { _ => true }, { _, _ => false }, 10, mut out)
+    assert out.len() == 2 && p.block_len(out[0]) == 16384 && p.block_len(out[1]) == 3616
+    let again: Vec<BlockRef> = []
+    p.pick(1, { _ => true }, { _, _ => true }, 10, mut again)
+    assert again.len() == 0
+    p.pick(1, { _ => true }, { _, _ => false }, 10, mut again)
+    assert again.len() == 2
+    p.pick(1, { _ => true }, { _, _ => false }, 10, mut again)
+    assert again.len() == 0
+    p.release(out[0])
+    p.release(out[0])
+    p.pick(1, { _ => true }, { _, _ => false }, 10, mut again)
+    assert again.len() == 1 && again[0].block == 0
+}
+
+test "a peer is only asked for what it has" {
+    let p = picker(100)
+    let out: Vec<BlockRef> = []
+    p.pick(1, { q => q == 7 }, { _, _ => false }, 1000, mut out)
+    assert out.len() == 64 && out[0].piece == 7 && out[63].piece == 7
+}
+
+test "a received piece is verified, or thrown away and asked again" {
+    let p = Picker.new(2, 16384, 16384, 2)
+    let out: Vec<BlockRef> = []
+    p.pick(1, { q => q == 0 }, { _, _ => false }, 1, mut out)
+    assert p.receive(out[0], 100, 1) is .None
+    assert p.receive(out[0], 16384, 1) is .Some(s) && s.complete && s.offset == 0
+    assert p.receive(out[0], 16384, 1) is .None
+    assert p.verified(0, false) == [1]
+    assert p.offset_of(0) is .None && p.wanted(0)
+    p.pick(1, { q => q == 0 }, { _, _ => false }, 1, mut out)
+    let _ = p.receive(out[0], 16384, 2)
+    let _ = p.verified(0, true)
+    assert p.offset_of(0) == .Some(0) && !p.wanted(0) && !p.complete()
+}
+
+fn fill_piece(mut p: Picker, piece: u64) -> bool {
+    let out: Vec<BlockRef> = []
+    p.pick(1, { q => q == piece }, { _, _ => false }, 64, mut out)
+    if out.len() == 0 { return false }
+    for b in out { let _ = p.receive(b, p.block_len(b), 1) }
+    let _ = p.verified(piece, true)
+    true
+}
+
+test "with less room than the file, played pieces give up their slots" {
+    let p = picker(40)
+    // Only the window ahead of the read position and the file's ends are fetched.
+    assert p.wanted(0) && p.wanted(30) && !p.wanted(60) && p.wanted(99)
+    for i in 0..36 { assert fill_piece(mut p, i) }
+    assert fill_piece(mut p, 98) && fill_piece(mut p, 99)
+    p.seek([30])
+    assert p.wanted(60)
+    for i in 36..66 { assert fill_piece(mut p, i) }
+    // The first piece is an index piece and stays; others behind were evicted.
+    assert p.offset_of(0).is_some() && p.offset_of(30).is_some() && p.offset_of(1) is .None
+    assert p.have_count <= 40
+}
+
+test "a piece that failed with several senders is fetched from one peer" {
+    let p = Picker.new(1, 32768, 32768, 1)
+    let out: Vec<BlockRef> = []
+    p.pick(1, { _ => true }, { _, _ => false }, 1, mut out)
+    let _ = p.receive(out[0], 16384, 1)
+    p.pick(2, { _ => true }, { _, _ => false }, 1, mut out)
+    let _ = p.receive(out[0], 16384, 2)
+    assert p.verified(0, false).len() == 2
+    p.pick(3, { _ => true }, { _, _ => false }, 1, mut out)
+    assert out.len() == 1
+    p.pick(4, { _ => true }, { _, _ => false }, 10, mut out)
+    assert out.len() == 0
+    let first: BlockRef = BlockRef { piece: 0, block: 0 }
+    assert p.receive(first, 16384, 4) is .None
+    p.forget(3)
+    p.pick(4, { _ => true }, { _, _ => false }, 10, mut out)
+    assert out.len() == 2
+}
+
+test "padding does not share the blame for a bad piece" {
+    let p = Picker.new(1, 32768, 32768, 1)
+    let out: Vec<BlockRef> = []
+    p.pick(7, { _ => true }, { _, _ => false }, 2, mut out)
+    let _ = p.receive(out[0], 16384, 7)
+    let _ = p.receive(out[1], 16384, 0)
+    assert p.verified(0, false) == [7]
+}

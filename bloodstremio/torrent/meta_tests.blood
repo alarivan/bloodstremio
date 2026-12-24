@@ -1,0 +1,39 @@
+namespace bloodstremio.torrent
+
+fn info(body: str) -> Option<Meta> {
+    let text = "d${body}12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae"
+    parse_meta(std.bytes.of_str(text).view_of())
+}
+
+test "single file and padding (BEP 47), symlinks have no bytes" {
+    assert info("6:lengthi100e4:name5:a.mkv") is .Some(m) && m.total == 100 && m.files.len() == 1 && !m.private
+    let multi = info("5:filesld6:lengthi10e4:pathl5:b.txteed4:attr1:p6:lengthi20e4:pathl4:.pad2:20eed4:attr1:l4:pathl1:leee")
+    assert multi is .Some(p) && p.files.len() == 3 && p.files[1].pad && p.files[1].offset == 10 && p.files[2].length == 0
+}
+
+test "BEP 27 private flag" {
+    assert info("6:lengthi1e4:name1:a7:privatei1e") is .Some(m) && m.private
+}
+
+test "broken or hostile info dictionaries are refused" {
+    assert info("4:name1:a") is .None
+    assert info("5:filesle6:lengthi1e") is .None
+    assert info("5:filesle") is .None
+    assert info("6:lengthi0e") is .None
+    assert info("6:lengthi-5e") is .None
+    // One hash for two pieces.
+    assert info("6:lengthi16385e") is .None
+    assert info("5:filesld6:lengthi-1eee") is .None
+    assert parse_meta(b"d6:lengthi1e12:piece lengthi0e6:pieces20:aaaaaaaaaaaaaaaaaaaae") is .None
+    assert parse_meta(b"d6:lengthi1e12:piece lengthi16384e6:pieces19:aaaaaaaaaaaaaaaaaaae") is .None
+    assert parse_meta(b"") is .None
+}
+
+test "the file played: the index, else the largest video" {
+    let body = "5:filesld6:lengthi300e4:pathl5:x.isoeed6:lengthi200e4:pathl5:e.MKVeed6:lengthi100e4:pathl5:s.mp4eee"
+    let .Some(m) = info(body) else { assert false; return }
+    assert m.choose(.None) == .Some(1)
+    assert m.choose(.Some(2)) == .Some(2)
+    assert m.choose(.Some(9)) == .Some(1)
+    assert info("5:filesld6:lengthi300e4:pathl5:x.isoeee") is .Some(n) && n.choose(.None) == .Some(0)
+}

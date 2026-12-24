@@ -30,6 +30,15 @@ test "a chosen source is kept by bingeGroup, never swapped silently" {
     assert choose(found, "torbox", "") == .None
 }
 
+test "torrent sources are listed only with Torrents on, and a chosen one is kept" {
+    let reply = std.bytes.of_str("{\"streams\":[{\"name\":\"n\",\"infoHash\":\"0123456789abcdef0123456789abcdef01234567\",\"fileIdx\":2,\"behaviorHints\":{\"bingeGroup\":\"g\"}}]}")
+    let off = bloodstremio.core.sources(reply.view_of(), "a", "A", "v", 0, 1, false, false, 60)?
+    let on = bloodstremio.core.sources(reply.view_of(), "a", "A", "v", 0, 1, false, true, 60)?
+    assert off.list.len() == 0 && off.torrents == 1
+    assert choose(on.list.view_of(), "a", "g") == .Some(0)
+    assert on.list[0].url == "torrent:0123456789abcdef0123456789abcdef01234567?idx=2"
+}
+
 test "quoting" {
     assert shell_quote("a'b&c") == "'a'\\''b&c'"
     assert curl_quote("{\"a\":\"\\\\\"}") == "\"{\\\"a\\\":\\\"\\\\\\\\\\\"}\""

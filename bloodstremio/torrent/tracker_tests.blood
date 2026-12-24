@@ -1,0 +1,51 @@
+namespace bloodstremio.torrent
+
+fn sample() -> Announce {
+    Announce { hash: [0xab; 20], peer_id: [0x41; 20], downloaded: 1, left: 2, uploaded: 3, event: EVENT_STARTED, key: 0xdeadbeef }
+}
+
+test "BEP 15 connect and announce layouts" {
+    let out = std.bytes.Bytes.new()
+    push_udp_connect(mut out, 7)
+    assert out.view_of().eq(b"\x00\x00\x04\x17\x27\x10\x19\x80\x00\x00\x00\x00\x00\x00\x00\x07")
+    out.clear()
+    push_udp_announce(mut out, 0x1122334455667788, 9, sample())
+    let d = out.view_of()
+    assert d.len() == 98 && be64(d, 0) == 0x1122334455667788 && be32(d, 8) == 1 && be32(d, 12) == 9
+    assert d[16] == 0xab && d[36] == 0x41 && be64(d, 56) == 1 && be64(d, 64) == 2 && be64(d, 72) == 3
+    assert be32(d, 80) == 2 && be32(d, 88) == 0xdeadbeef && be16(d, 96) == ANNOUNCE_PORT
+}
+
+test "BEP 15 replies are checked against the transaction" {
+    let connect = b"\x00\x00\x00\x00\x00\x00\x00\x07\x00\x00\x00\x00\x00\x00\x00\x2a"
+    assert parse_udp_connect(connect, 7) == .Some(42)
+    assert parse_udp_connect(connect, 8) == .None
+    assert parse_udp_connect(connect[0..15], 7) == .None
+    let reply = b"\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x07\x08\x00\x00\x00\x00\x00\x00\x00\x01\x08\x08\x08\x08\x1a\xe1\x01"
+    assert parse_udp_announce(reply, 9, false) is .Some(.Some(r)) && r.interval == 1800 && r.peers.len() == 1
+    assert parse_udp_announce(reply, 10, false) is .None
+    assert parse_udp_announce(reply[0..19], 9, false) is .None
+    assert parse_udp_announce(b"\x00\x00\x00\x03\x00\x00\x00\x09nope", 9, false) is .Some(.None)
+    let v6 = b"\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x00\x3c\x00\x00\x00\x00\x00\x00\x00\x01\x26\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x50"
+    assert parse_udp_announce(v6, 9, true) is .Some(.Some(s)) && s.peers.len() == 1 && s.peers[0].v6
+}
+
+test "BEP 3 announce request" {
+    let out = std.bytes.Bytes.new()
+    let .Some(url) = parse_tracker("http://t.example:8080/announce?passkey=x") else { assert false; return }
+    push_http_announce(mut out, url, sample())
+    let text = std.text.from_utf8_slice(out.view_of())?
+    assert text.starts_with("GET /announce?passkey=x&info_hash=%AB%AB")
+    assert text.contains("&peer_id=AAAAAAAAAAAAAAAAAAAA&port=1&uploaded=3&downloaded=1&left=2&compact=1&numwant=200&key=DEADBEEF&event=started HTTP/1.0\r\n")
+    assert text.ends_with("Host: t.example:8080\r\n\r\n")
+}
+
+test "BEP 7 and 23 replies, compact and as dictionaries" {
+    assert parse_http_reply(b"HTTP/1.1 200 OK\r\n\r\nd8:intervali1800e5:peers6:iiiipp6:peers618:iiiiiiiiiiiiiiiippe") is .Some(r) && r.interval == 1800 && r.peers.len() == 2
+    assert parse_http_reply(b"HTTP/1.0 200 OK\r\n\r\nd8:intervali60e5:peersld2:ip7:8.8.8.84:porti6881eed2:ip9:t.example4:porti1eeee") is .Some(l) && l.peers.len() == 1
+    assert parse_http_reply(b"HTTP/1.0 200 OK\r\n\r\nd14:failure reason4:nopee") is .None
+    assert parse_http_reply(b"HTTP/1.0 404 Not Found\r\n\r\nde") is .None
+    assert parse_http_reply(b"HTTP/1.0 200 OK\r\n\r\n<html>") is .None
+    assert parse_http_reply(b"HTTP/1.0 200 OK\r\nContent-Length: 1") is .None
+    assert parse_http_reply(b"") is .None
+}

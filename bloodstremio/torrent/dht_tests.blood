@@ -1,0 +1,84 @@
+namespace bloodstremio.torrent
+
+fn hex20(s: str) -> [u8; 20] { parse_hash(std.bytes.of_str(s).view_of()) ?? [0; 20] }
+
+test "CRC-32C check value" {
+    assert crc32c(b"123456789") == 0xe3069283
+}
+
+fn bep42(ip: str, rand: u8, id: str) -> bool {
+    let .Some(a) = Addr.parse(ip, 1) else { return false }
+    let want = hex20(id)
+    let made = secure_id(a, rand, want)
+    // The first 21 bits come from the address, the last byte is the random value.
+    id_is_secure(want, a) && made[0] == want[0] && made[1] == want[1] && made[2] & 0xf8 == want[2] & 0xf8 && made[19] == rand
+}
+
+test "BEP 42 node id vectors" {
+    assert bep42("124.31.75.21", 1, "5fbfbff10c5d6a4ec8a88e4c6ab4c28b95eee401")
+    assert bep42("21.75.31.124", 86, "5a3ce9c14e7a08645677bbd1cfe7d8f956d53256")
+    assert bep42("65.23.51.170", 22, "a5d43220bc8f112a3d426c84764f8c2a1150e616")
+    assert bep42("84.124.73.14", 65, "1b0321dd1bb1fe518101ceef99462b947a01ff41")
+    assert bep42("43.213.53.83", 90, "e56f6cbf5b7c4be0237986d5243b87aa6d51305a")
+    assert !id_is_secure(hex20("5fbfbff10c5d6a4ec8a88e4c6ab4c28b95eee401"), Addr.v4(21, 75, 31, 124, 1))
+}
+
+test "BEP 5 responses and errors, the spec's examples" {
+    let peers = parse_dht_reply(b"d1:rd2:id20:abcdefghij01234567895:token8:aoeusnth6:valuesl6:axje.u6:idhtnmee1:t2:aa1:y1:re")
+    assert peers is .Some(p) && p.txid == 0x6161 && p.peers.len() == 2 && p.peers[0] == Addr.v4('a', 'x', 'j', 'e', 0x2e75)
+    let nodes = parse_dht_reply(b"d1:rd2:id20:abcdefghij01234567895:nodes9:def456...5:token8:aoeusnthe1:t2:aa1:y1:re")
+    assert nodes is .Some(n) && n.nodes.len() == 9 && n.peers.len() == 0
+    let err = parse_dht_reply(b"d1:eli201e23:A Generic Error Ocurrede1:t2:aa1:y1:ee")
+    assert err is .Some(e) && e.id == .None
+}
+
+test "queries are not answered, and broken replies are refused (BEP 43)" {
+    assert parse_dht_reply(b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe") is .None
+    assert parse_dht_reply(b"d1:rd2:id3:abce1:t2:aa1:y1:re") is .None
+    assert parse_dht_reply(b"d1:rde1:t4:aaaa1:y1:re") is .None
+    assert parse_dht_reply(b"d1:t2:aae") is .None
+    assert parse_dht_reply(b"d1:rd2:id20:abcdefghij0123456789e1:t2:aa1:y1:rexx") is .None
+    assert parse_dht_reply(b"garbage") is .None
+}
+
+test "our get_peers is read-only and asks for both families" {
+    let out = std.bytes.Bytes.new()
+    let id: [u8; 20] = ['i'; 20]
+    let target: [u8; 20] = ['t'; 20]
+    push_get_peers(mut out, 0x6161, id, target)
+    let d = out.view_of()
+    assert bskip(d, 0) == .Some(d.len())
+    assert dict_int(d, 0, "ro") == .Some(1)
+    assert dict_str(d, 0, "q") is .Some(q) && d[q.from..q.to].eq(b"get_peers")
+    let args = dict_get(d, 0, "a") ?? 0
+    assert dict_str(d, args, "info_hash") is .Some(h) && d[h.from..h.to].eq(target)
+    let want = dict_get(d, args, "want") ?? 0
+    assert (list_items(d, want) ?? []).len() == 2
+}
+
+test "one node per network, closest first" {
+    let l = Lookup { nodes: [], asked: 0, seeded: 0, next_start: 0 }
+    let target: [u8; 20] = [0; 20]
+    add_node(mut l, target, DhtNode { addr: Addr.v4(8, 8, 8, 1, 1), id: [9; 20], anonymous: false, state: 0, txid: 0, sent: 0 })
+    add_node(mut l, target, DhtNode { addr: Addr.v4(9, 9, 9, 1, 1), id: [1; 20], anonymous: false, state: 0, txid: 0, sent: 0 })
+    add_node(mut l, target, DhtNode { addr: Addr.v4(8, 8, 8, 2, 2), id: [0; 20], anonymous: false, state: 0, txid: 0, sent: 0 })
+    assert l.nodes.len() == 2 && l.nodes[0].id[0] == 1 && l.nodes[1].id[0] == 9
+}
+
+test "a bootstrap node resolved later is asked at once" {
+    provide { Sys } {
+        let target: [u8; 20] = [1; 20]
+        let d = Dht.new(target, target)
+        d.seed(Addr.v4(8, 8, 8, 8, 6881))
+        let queries: Vec<(Addr, u16)> = []
+        d.step(1000, true, true, false, mut queries)
+        assert queries.len() == 1
+        d.seed(Addr.v4(9, 9, 9, 9, 6881))
+        queries.clear()
+        d.step(1100, true, true, false, mut queries)
+        assert queries.len() == 1 && queries[0].0 == Addr.v4(9, 9, 9, 9, 6881)
+        queries.clear()
+        d.step(1200, true, true, false, mut queries)
+        assert queries.len() == 0
+    }
+}

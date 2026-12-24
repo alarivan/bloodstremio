@@ -1,0 +1,352 @@
+/// The libc calls the engine makes, and the addresses it is willing to talk to. Only calls whose C
+/// types are the same on 32- and 64-bit Linux and Android are declared: std.sys.Poll and Dns are not.
+namespace bloodstremio.torrent
+
+@repr(C) @derive(Copy)
+pub struct PollFd { fd: i32, events: u16, revents: u16 }
+
+pub const POLLIN: u16 = 1
+pub const POLLOUT: u16 = 4
+pub const POLLERR: u16 = 8
+pub const POLLHUP: u16 = 16
+
+const AF_INET: i32 = 2
+const AF_INET6: i32 = 10
+const SOCK_STREAM: i32 = 1
+const SOCK_DGRAM: i32 = 2
+/// SOCK_NONBLOCK | SOCK_CLOEXEC
+const SOCK_FLAGS: i32 = 0o2004000
+const MSG_NOSIGNAL: i32 = 0x4000
+const O_RDWR: i32 = 2
+const O_CREAT: i32 = 0o100
+const O_TRUNC: i32 = 0o1000
+const O_CLOEXEC: i32 = 0o2000000
+
+/// ssize_t results are declared i32: no call here moves 2 GiB. size_t and socklen_t arguments come
+/// from the slice lengths.
+pub extern service Sys {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket";
+    fn bind(fd: i32, addr: [u8]) -> i32 = "bind";
+    fn connect(fd: i32, addr: [u8]) -> i32 = "connect";
+    fn listen(fd: i32, backlog: i32) -> i32 = "listen";
+    fn accept4(fd: i32, addr: std.ffi.CSize, len: std.ffi.CSize, flags: i32) -> i32 = "accept4";
+    fn send(fd: i32, data: [u8], flags: i32) -> i32 = "send";
+    fn recv(fd: i32, mut data: [u8], flags: i32) -> i32 = "recv";
+    fn sendto(fd: i32, data: [u8], flags: i32, addr: [u8]) -> i32 = "sendto";
+    fn recvfrom(fd: i32, mut data: [u8], flags: i32, @ptr mut addr: [u8], mut addr_len: u32) -> i32 = "recvfrom";
+    fn setsockopt(fd: i32, level: i32, name: i32, value: [u8]) -> i32 = "setsockopt";
+    fn getsockname(fd: i32, @ptr mut addr: [u8], mut addr_len: u32) -> i32 = "getsockname";
+    fn poll(mut fds: [PollFd], timeout_ms: i32) -> i32 = "poll";
+    fn close(fd: i32) -> i32 = "close";
+    fn open(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "open64";
+    fn unlink(path: std.ffi.CStr) -> i32 = "unlink";
+    fn pread(fd: i32, mut data: [u8], offset: u64) -> i32 = "pread64";
+    fn pwrite(fd: i32, data: [u8], offset: u64) -> i32 = "pwrite64";
+    fn clock_gettime(clock: i32, mut spec: [u8]) -> i32 = "clock_gettime";
+    fn getrandom(mut data: [u8], flags: u32) -> i32 = "getrandom";
+}
+
+/// Milliseconds on the monotonic clock.
+pub fn now_ms() -> u64 needs { Sys } {
+    // `struct timespec` is {i32, i32} on 32-bit and {i64, i64} on 64-bit: in both, the seconds are
+    // the first four bytes and the nanoseconds are whichever of the next two words is not zero.
+    let t: [u8; 16] = [0; 16]
+    let _ = Sys.clock_gettime(1, mut t)
+    le32(t, 0) * 1000 + (le32(t, 4) | le32(t, 8)) / 1_000_000
+}
+
+/// Microseconds, wrapping at 32 bits, for uTP timestamps.
+pub fn now_us() -> u32 needs { Sys } {
+    let t: [u8; 16] = [0; 16]
+    let _ = Sys.clock_gettime(1, mut t)
+    (le32(t, 0) * 1_000_000 + (le32(t, 4) | le32(t, 8)) / 1000).to_u32()
+}
+
+/// Unpredictable bytes from the kernel.
+pub fn fill_random(mut out: [u8]) needs { Sys } {
+    let at: u64 = 0
+    while at < out.len() {
+        let n = Sys.getrandom(mut out[at..], 0)
+        // It only fails before the kernel has entropy, which is long past when an app runs.
+        assert n > 0
+        at += n.to_u64()
+    }
+}
+
+pub fn random_u32() -> u32 needs { Sys } {
+    let b: [u8; 4] = [0; 4]
+    fill_random(mut b)
+    be32(b, 0).to_u32()
+}
+
+pub fn be16(d: [u8], at: u64) -> u16 { (d[at].to_u64() << 8 | d[at + 1].to_u64()).to_u16() }
+
+pub fn be32(d: [u8], at: u64) -> u64 {
+    d[at].to_u64() << 24 | d[at + 1].to_u64() << 16 | d[at + 2].to_u64() << 8 | d[at + 3].to_u64()
+}
+
+fn le32(d: [u8], at: u64) -> u64 {
+    d[at].to_u64() | d[at + 1].to_u64() << 8 | d[at + 2].to_u64() << 16 | d[at + 3].to_u64() << 24
+}
+
+pub fn be64(d: [u8], at: u64) -> u64 { be32(d, at) << 32 | be32(d, at + 4) }
+
+/// An IPv4 or IPv6 endpoint; IPv4 uses the first four bytes of `ip`.
+@derive(Copy, Eq)
+pub struct Addr { v6: bool, ip: [u8; 16], port: u16 }
+
+pub fn Addr.v4(a: u8, b: u8, c: u8, d: u8, port: u16) -> Addr {
+    let ip: [u8; 16] = [0; 16]
+    ip[0] = a
+    ip[1] = b
+    ip[2] = c
+    ip[3] = d
+    Addr { v6: false, ip, port }
+}
+
+/// The compact form of BEP 23 (6 bytes) or BEP 7 (18 bytes) at `at`.
+pub fn Addr.compact(d: [u8], at: u64, v6: bool) -> Addr {
+    let ip: [u8; 16] = [0; 16]
+    let n: u64 = if v6 { 16 } else { 4 }
+    for i in 0..n { ip[i] = d[at + i] }
+    normalize(Addr { v6, ip, port: be16(d, at + n) })
+}
+
+/// An IPv4 address written inside IPv6 is that IPv4 address.
+fn normalize(a: Addr) -> Addr {
+    if !a.v6 { return a }
+    for i in 0..10 { if a.ip[i] != 0 { return a } }
+    if a.ip[10] != 0xff || a.ip[11] != 0xff { return a }
+    Addr.v4(a.ip[12], a.ip[13], a.ip[14], a.ip[15], a.port)
+}
+
+/// Every address in a compact list; a list of the wrong length gives none.
+pub fn compact_list(d: [u8], v6: bool, mut out: Vec<Addr>, max: u64) {
+    let size: u64 = if v6 { 18 } else { 6 }
+    if d.len() % size != 0 { return }
+    let at: u64 = 0
+    while at < d.len() && out.len() < max {
+        out.push(Addr.compact(d, at, v6))
+        at += size
+    }
+}
+
+/// Whether the address is a unicast address on the public internet. Trackers, DHT nodes and peers
+/// named by others must be, so that a torrent cannot make the device talk to its own network
+/// (server-side request forgery). Follows libtorrent's `is_global` and also refuses the reserved,
+/// shared and documentation ranges.
+pub fn Addr.is_public(a: Addr) -> bool {
+    if a.port == 0 { return false }
+    if !a.v6 { return public_v4(a.ip[0], a.ip[1], a.ip[2]) }
+    // Global unicast is 2000::/3; loopback, link-local, unique-local, multicast and the NAT64
+    // prefix are all outside it.
+    if a.ip[0] & 0xe0 != 0x20 { return false }
+    // Documentation, 2001:db8::/32.
+    if a.ip[0] == 0x20 && a.ip[1] == 0x01 && a.ip[2] == 0x0d && a.ip[3] == 0xb8 { return false }
+    // 6to4 carries an IPv4 address.
+    if a.ip[0] == 0x20 && a.ip[1] == 0x02 { return public_v4(a.ip[2], a.ip[3], a.ip[4]) }
+    true
+}
+
+fn public_v4(a: u8, b: u8, c: u8) -> bool {
+    !(a == 0 || a == 10 || a == 127 || a >= 224
+        || (a == 100 && b >= 64 && b < 128)
+        || (a == 169 && b == 254)
+        || (a == 172 && b >= 16 && b < 32)
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 192 && b == 168)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113))
+}
+
+fn hex_value(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') }
+    else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) }
+    else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) }
+    else { .None }
+}
+
+fn parse_v4(s: [u8]) -> Option<[u8; 4]> {
+    let out: [u8; 4] = [0; 4]
+    let part: u64 = 0
+    let value: u64 = 0
+    let digits: u64 = 0
+    for i in 0..=s.len() {
+        if i == s.len() || s[i] == '.' {
+            if digits == 0 || part > 3 { return .None }
+            out[part] = value.to_u8()
+            part += 1
+            value = 0
+            digits = 0
+        } else {
+            if s[i] < '0' || s[i] > '9' { return .None }
+            value = value * 10 + (s[i] - '0').to_u64()
+            digits += 1
+            if digits > 3 || value > 255 { return .None }
+        }
+    }
+    if part != 4 { return .None }
+    .Some(out)
+}
+
+/// An IP address as text (RFC 4291 forms; no zone), with a port; none for a host name.
+pub fn Addr.parse(host: str, port: u16) -> Option<Addr> {
+    let s = std.bytes.of_str(host)
+    if s.len() > 45 { return .None }
+    if parse_v4(s.view_of()) is .Some(v) { return .Some(Addr.v4(v[0], v[1], v[2], v[3], port)) }
+    let groups: [u16; 8] = [0; 8]
+    let n: u64 = 0
+    // Where `::` stands, or 8 when there is none.
+    let gap: u64 = 8
+    let i: u64 = 0
+    if s.len() >= 2 && s[0] == ':' && s[1] == ':' {
+        gap = 0
+        i = 2
+    }
+    while i < s.len() {
+        let value: u64 = 0
+        let digits: u64 = 0
+        let start = i
+        while i < s.len() {
+            let .Some(h) = hex_value(s[i]) else { break }
+            value = value * 16 + h.to_u64()
+            digits += 1
+            if digits > 4 { return .None }
+            i += 1
+        }
+        // A dotted IPv4 tail takes the last two groups.
+        if i < s.len() && s[i] == '.' {
+            let .Some(v) = parse_v4(s.view_of()[start..]) else { return .None }
+            if n > 6 { return .None }
+            groups[n] = v[0].to_u16() * 256 + v[1].to_u16()
+            groups[n + 1] = v[2].to_u16() * 256 + v[3].to_u16()
+            n += 2
+            break
+        }
+        if digits == 0 || n >= 8 { return .None }
+        groups[n] = value.to_u16()
+        n += 1
+        if i == s.len() { break }
+        if s[i] != ':' { return .None }
+        i += 1
+        if i < s.len() && s[i] == ':' {
+            if gap != 8 { return .None }
+            gap = n
+            i += 1
+        } else if i == s.len() {
+            return .None
+        }
+    }
+    if (gap == 8 && n != 8) || (gap != 8 && n > 7) { return .None }
+    let ip: [u8; 16] = [0; 16]
+    for k in 0..n {
+        let at = if k < gap { k } else { k + 8 - n }
+        ip[at * 2] = (groups[k] >> 8).to_u8()
+        ip[at * 2 + 1] = (groups[k] & 255).to_u8()
+    }
+    .Some(normalize(Addr { v6: true, ip, port }))
+}
+
+/// `struct sockaddr_in` or `sockaddr_in6`, and its length. The same layout on every Linux ABI.
+fn sockaddr(a: Addr, mut out: [u8; 28]) -> u64 {
+    for i in 0..28 { out[i] = 0 }
+    out[2] = (a.port >> 8).to_u8()
+    out[3] = (a.port & 255).to_u8()
+    if a.v6 {
+        out[0] = AF_INET6.to_u8()
+        for i in 0..16 { out[8 + i] = a.ip[i] }
+        28
+    } else {
+        out[0] = AF_INET.to_u8()
+        for i in 0..4 { out[4 + i] = a.ip[i] }
+        16
+    }
+}
+
+fn from_sockaddr(b: [u8; 28]) -> Addr {
+    let ip: [u8; 16] = [0; 16]
+    let port = be16(b, 2)
+    if b[0] == AF_INET6.to_u8() {
+        for i in 0..16 { ip[i] = b[8 + i] }
+        normalize(Addr { v6: true, ip, port })
+    } else {
+        Addr.v4(b[4], b[5], b[6], b[7], port)
+    }
+}
+
+/// A non-blocking UDP socket, or -1.
+pub fn udp_socket(v6: bool) -> i32 needs { Sys } {
+    let fd = Sys.socket(if v6 { AF_INET6 } else { AF_INET }, SOCK_DGRAM | SOCK_FLAGS, 0)
+    if fd >= 0 {
+        // SOL_SOCKET, SO_RCVBUF 1 MiB (the kernel caps it): uTP data arrives in bursts.
+        let size: [u8; 4] = [0, 0, 0x10, 0]
+        let _ = Sys.setsockopt(fd, 1, 8, size)
+    }
+    if fd >= 0 && v6 {
+        // IPPROTO_IPV6, IPV6_V6ONLY: IPv4 has its own socket.
+        let one: [u8; 4] = [1, 0, 0, 0]
+        let _ = Sys.setsockopt(fd, 41, 26, one)
+    }
+    fd
+}
+
+/// A non-blocking TCP socket with a connect under way, or -1.
+pub fn tcp_connect(a: Addr) -> i32 needs { Sys } {
+    let fd = Sys.socket(if a.v6 { AF_INET6 } else { AF_INET }, SOCK_STREAM | SOCK_FLAGS, 0)
+    if fd < 0 { return -1 }
+    let sa: [u8; 28] = [0; 28]
+    let n = sockaddr(a, mut sa)
+    // In progress is -1 too; a failed connect is reported by poll as an error.
+    let _ = Sys.connect(fd, sa[0..n])
+    fd
+}
+
+/// A listening socket on 127.0.0.1 only, on a port the kernel picks: (fd, port).
+pub fn listen_loopback() -> Option<(i32, u16)> needs { Sys } {
+    let fd = Sys.socket(AF_INET, SOCK_STREAM | SOCK_FLAGS, 0)
+    if fd < 0 { return .None }
+    let sa: [u8; 28] = [0; 28]
+    let n = sockaddr(Addr.v4(127, 0, 0, 1, 0), mut sa)
+    let len: u32 = 28
+    let got: [u8; 28] = [0; 28]
+    if Sys.bind(fd, sa[0..n]) != 0 || Sys.listen(fd, 16) != 0 || Sys.getsockname(fd, mut got, mut len) != 0 {
+        let _ = Sys.close(fd)
+        return .None
+    }
+    .Some((fd, be16(got, 2)))
+}
+
+pub fn accept_one(fd: i32) -> i32 needs { Sys } {
+    Sys.accept4(fd, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(0), SOCK_FLAGS)
+}
+
+pub fn udp_send(fd: i32, to: Addr, data: [u8]) needs { Sys } {
+    let sa: [u8; 28] = [0; 28]
+    let n = sockaddr(to, mut sa)
+    // A datagram that cannot go out is lost like any other.
+    let _ = Sys.sendto(fd, data, MSG_NOSIGNAL, sa[0..n])
+}
+
+/// The next datagram: its length and sender, or none when there is none.
+pub fn udp_recv(fd: i32, mut into: [u8]) -> Option<(u64, Addr)> needs { Sys } {
+    let sa: [u8; 28] = [0; 28]
+    let len: u32 = 28
+    let n = Sys.recvfrom(fd, mut into, 0, mut sa, mut len)
+    if n < 0 { return .None }
+    .Some((n.to_u64(), from_sockaddr(sa)))
+}
+
+pub fn tcp_send(fd: i32, data: [u8]) -> i32 needs { Sys } { Sys.send(fd, data, MSG_NOSIGNAL) }
+
+/// The cache file: created, opened and at once unlinked, so its space is given back when the
+/// engine closes or the app dies, and a new session cannot collide with an old one. -1 on failure.
+pub fn open_unlinked(path: str) -> i32 needs { Sys } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return -1 }
+        let fd = Sys.open(c, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        if fd >= 0 { let _ = Sys.unlink(c) }
+        fd
+    }
+}

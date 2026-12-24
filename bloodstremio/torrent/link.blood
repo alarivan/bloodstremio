@@ -1,0 +1,211 @@
+/// What names a torrent: a `magnet:` URI (BEP 9) or the app's `torrent:` link, and tracker URLs.
+namespace bloodstremio.torrent
+
+const MAX_LINK: u64 = 16_384
+const MAX_TRACKERS: u64 = 20
+const MAX_TRACKER_URL: u64 = 512
+const MAX_LINK_PEERS: u64 = 20
+
+/// A `udp://` or `http://` tracker. `https://` and `wss://` are not spoken.
+pub struct TrackerUrl {
+    udp: bool
+    /// A name or an address literal, without brackets.
+    host: str
+    port: u16
+    /// Path and query of an HTTP announce, starting with `/`.
+    path: str
+}
+
+pub struct Link {
+    hash: [u8; 20]
+    /// Stremio's `fileIdx`.
+    idx: Option<u64>
+    trackers: Vec<TrackerUrl>
+    /// `x.pe` peers given as address literals.
+    peers: Vec<Addr>
+}
+
+fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') }
+    else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) }
+    else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) }
+    else { .None }
+}
+
+/// `%XX` decoded; none for a broken escape or text that is not UTF-8.
+pub fn percent_decode(s: [u8]) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '%' {
+            if i + 2 >= s.len() { return .None }
+            let .Some(hi) = hex(s[i + 1]) else { return .None }
+            let .Some(lo) = hex(s[i + 2]) else { return .None }
+            out.push_byte(hi * 16 + lo)
+            i += 3
+        } else {
+            out.push_byte(s[i])
+            i += 1
+        }
+    }
+    let text = std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => return .None }
+    .Some(text)
+}
+
+/// 40 hex digits or 32 base32 letters (BEP 9).
+pub fn parse_hash(s: [u8]) -> Option<[u8; 20]> {
+    let out: [u8; 20] = [0; 20]
+    if s.len() == 40 {
+        for i in 0..20 {
+            let .Some(hi) = hex(s[i * 2]) else { return .None }
+            let .Some(lo) = hex(s[i * 2 + 1]) else { return .None }
+            out[i] = hi * 16 + lo
+        }
+        return .Some(out)
+    }
+    if s.len() != 32 { return .None }
+    let bits: u64 = 0
+    let have: u64 = 0
+    let n: u64 = 0
+    for c in s {
+        let v: u8 = if c >= 'a' && c <= 'z' { c - 'a' } else if c >= 'A' && c <= 'Z' { c - 'A' }
+            else if c >= '2' && c <= '7' { c - '2' + 26 } else { return .None }
+        bits = (bits << 5 | v.to_u64()) & 0xffff
+        have += 5
+        if have >= 8 {
+            have -= 8
+            out[n] = ((bits >> have) & 255).to_u8()
+            n += 1
+        }
+    }
+    .Some(out)
+}
+
+/// Printable ASCII without spaces: safe to put in a request line or a `Host` header.
+fn visible(s: [u8]) -> bool {
+    for c in s { if c <= ' ' || c >= 127 { return false } }
+    true
+}
+
+fn split_authority(s: str, fallback: u16) -> Option<(str, u16)> {
+    let b = std.bytes.of_str(s)
+    if b.len() == 0 { return .None }
+    let host_end: u64 = b.len()
+    let port_at: u64 = b.len()
+    let from: u64 = 0
+    if b[0] == '[' {
+        host_end = 1
+        while host_end < b.len() && b[host_end] != ']' { host_end += 1 }
+        if host_end == b.len() { return .None }
+        from = 1
+        if host_end + 1 < b.len() {
+            if b[host_end + 1] != ':' { return .None }
+            port_at = host_end + 2
+        }
+    } else {
+        for i in 0..b.len() {
+            if b[i] == ':' {
+                host_end = i
+                port_at = i + 1
+                break
+            }
+        }
+    }
+    if host_end <= from || host_end - from > 253 { return .None }
+    for i in from..host_end {
+        let c = b[i]
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '.' || c == '-' || c == '_' || (from == 1 && c == ':')
+        if !ok { return .None }
+    }
+    let port: u64 = fallback.to_u64()
+    if port_at < b.len() {
+        port = 0
+        for i in port_at..b.len() {
+            if b[i] < '0' || b[i] > '9' { return .None }
+            port = port * 10 + (b[i] - '0').to_u64()
+            if port > 65535 { return .None }
+        }
+    }
+    if port == 0 { return .None }
+    .Some((std.text.from_utf8_slice(b.view_of()[from..host_end]) ?? "", port.to_u16()))
+}
+
+pub fn parse_tracker(url: str) -> Option<TrackerUrl> {
+    let b = std.bytes.of_str(url)
+    if b.len() > MAX_TRACKER_URL || !visible(b.view_of()) { return .None }
+    let udp = url.starts_with("udp://")
+    if !udp && !url.starts_with("http://") { return .None }
+    let start: u64 = if udp { 6 } else { 7 }
+    let end = start
+    while end < b.len() && b[end] != '/' && b[end] != '?' && b[end] != '#' { end += 1 }
+    let authority = std.text.from_utf8_slice(b.view_of()[start..end]) ?? ""
+    // No user names: `http://a@b` is a way to disguise the host.
+    if authority.contains("@") { return .None }
+    let .Some((host, port)) = split_authority(authority, if udp { 0 } else { 80 }) else { return .None }
+    let rest = end
+    while rest < b.len() && b[rest] != '#' { rest += 1 }
+    let path = std.text.from_utf8_slice(b.view_of()[end..rest]) ?? ""
+    let path = if path.starts_with("/") { path.clone() } else { "/$path" }
+    .Some(TrackerUrl { udp, host, port, path })
+}
+
+/// `torrent:<40 hex>?idx=N&tr=…` or `magnet:?xt=urn:btih:<hash>&tr=…&x.pe=…`; none when the link
+/// names no v1 torrent. Unusable trackers are left out.
+pub fn parse_link(link: str) -> Option<Link> {
+    let b = std.bytes.of_str(link)
+    if b.len() > MAX_LINK { return .None }
+    let magnet = link.starts_with("magnet:?")
+    let hash: Option<[u8; 20]> = .None
+    let idx: Option<u64> = .None
+    let trackers: Vec<TrackerUrl> = []
+    let peers: Vec<Addr> = []
+    let at: u64 = 8
+    if !magnet {
+        if !link.starts_with("torrent:") || b.len() < 48 || (b.len() > 48 && b[48] != '?') { return .None }
+        hash = parse_hash(b.view_of()[8..48])
+        if hash.is_none() { return .None }
+        at = 49
+    }
+    while at < b.len() {
+        let end = at
+        while end < b.len() && b[end] != '&' { end += 1 }
+        let eq = at
+        while eq < end && b[eq] != '=' { eq += 1 }
+        if eq < end {
+            let key = std.text.from_utf8_slice(b.view_of()[at..eq]) ?? ""
+            let raw = b.view_of()[eq + 1..end]
+            let value = percent_decode(raw) ?? ""
+            // BEP 9 lets a magnet number repeated keys (`tr.1=`).
+            if magnet && key == "xt" && value.starts_with("urn:btih:") {
+                let v = std.bytes.of_str(value)
+                hash = parse_hash(v.view_of()[9..])
+            } else if (key == "tr" || (magnet && key.starts_with("tr."))) && trackers.len() < MAX_TRACKERS {
+                if parse_tracker(value) is .Some(t) { trackers.push(t.clone()) }
+            } else if magnet && key == "x.pe" && peers.len() < MAX_LINK_PEERS {
+                if split_authority(value, 0) is .Some(hp) {
+                    if Addr.parse(hp.0, hp.1) is .Some(a) { peers.push(a) }
+                }
+            } else if !magnet && key == "idx" {
+                let n: Option<u64> = try std.num.parse_u64(value)
+                if n is .None { return .None }
+                idx = n
+            }
+        }
+        at = end + 1
+    }
+    let .Some(found) = hash else { return .None }
+    .Some(Link { hash: found, idx, trackers, peers })
+}
+
+/// Lower-case hex.
+pub fn to_hex(d: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(d.len() * 2)
+    for c in d {
+        let hi = c >> 4
+        let lo = c & 15
+        out.push_byte(if hi < 10 { '0' + hi } else { 'a' + hi - 10 })
+        out.push_byte(if lo < 10 { '0' + lo } else { 'a' + lo - 10 })
+    }
+    out.to_str() ?? ""
+}

@@ -819,16 +819,65 @@ pub fn fallback_binge(name: str, detail: str) -> str {
     cut("$name $detail".replace("\n", " ").replace("\r", " ").replace("\t", " "), 200)
 }
 
-/// An addon's streams: those a player can open by URL and, with `links`, pages to watch on another
-/// service.
-pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u64, total: u64, links: bool, most: u64) -> SourceBatch fails { std.json.Bad } {
+/// `torrent:<infohash>?idx=<file>&tr=<tracker>…`, what the player gives its torrent client; `None`
+/// without a usable infohash. Addons name trackers as `tracker:<url>`, beside `dht:` entries.
+fn torrent_link(s: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let hash = (s.opt_str("infoHash")? ?? "").lower()
+    if hash.len() != 40 { return .None }
+    for i in 0..40 {
+        let c = hash.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return .None }
+    }
+    let link = "torrent:$hash"
+    let next = "?"
+    if s.opt_field("fileIdx")? is .Some(file) && file.kind()? is .Number {
+        link.push("?idx=${number(file)?}")
+        next = "&"
+    }
+    if s.opt_field("sources")? is .Some(list) && list.kind()? is .Array {
+        let each = list
+        let trackers: u64 = 0
+        while trackers < 20 && each.next_elem()? is .Some(entry) {
+            let named = scalar(entry)?
+            if !named.starts_with("tracker:") || named.len() > 300 { continue }
+            link.push(next)
+            link.push("tr=")
+            std.enc.push_percent(mut link, named[8..named.len()], .Component)
+            next = "&"
+            trackers += 1
+        }
+    }
+    .Some(link)
+}
+
+/// Addons put a torrent's seeders and size after its file name: first, so a short row still shows them.
+fn counts_first(detail: str) -> str {
+    let out: Vec<str> = []
+    let rest: Vec<str> = []
+    for line in detail.split("\n") {
+        if line.contains("👤") || line.contains("💾") { out.push(line.clone()) } else { rest.push(line.clone()) }
+    }
+    for line in rest { out.push(line.clone()) }
+    std.text.join(out, "\n")
+}
+
+/// An addon's streams: those a player can open by URL, with `torrents` those it can download itself,
+/// and with `links` pages to watch on another service.
+pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u64, total: u64, links: bool, torrents: bool, most: u64) -> SourceBatch fails { std.json.Bad } {
     let out = SourceBatch { video: video.clone(), rank, total }
     let .Some(list) = std.json.Cursor.new(reply).opt_field("streams")? else { out.failed = true; return out }
     let streams = list
     while out.list.len() < most && streams.next_elem()? is .Some(s) {
         let url = s.opt_str("url")? ?? ""
+        let torrent = false
         if !url.starts_with("http") {
-            if s.opt_field("infoHash")? is .Some(_) { out.torrents += 1 }
+            url = ""
+            if s.opt_field("infoHash")? is .Some(_) {
+                if torrents { url = torrent_link(s)? ?? "" } else { out.torrents += 1 }
+            }
+            torrent = !url.is_empty()
+        }
+        if url.is_empty() {
             // Web pages only: anything else an addon names could start something on the device.
             let link = s.opt_str("externalUrl")? ?? ""
             if links && link.starts_with("https://") && link.len() <= 2000 {
@@ -853,10 +902,16 @@ pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u6
         let detail = s.opt_str("description")? ?? (s.opt_str("title")? ?? "")
         // So a phone's pick is the one the TV plays.
         if binge.is_empty() { binge = fallback_binge(s.opt_str("name")? ?? addon_name.clone(), detail) }
+        let name = s.opt_str("name")? ?? addon_name.clone()
+        if torrent {
+            // One line of name leaves the row two for the detail.
+            name = name.replace("\n", " ")
+            detail = counts_first(detail)
+        }
         out.list.push(Source {
             addon: addon_id.clone()
             provider: addon_name.clone()
-            name: s.opt_str("name")? ?? addon_name.clone()
+            name: move name
             detail: cut(detail, DESCRIPTION_BYTES)
             url: move url
             binge: move binge

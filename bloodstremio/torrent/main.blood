@@ -1,0 +1,83 @@
+/// A harness for running the engine by hand:
+/// `main LINK DIR SECONDS [--local] [--utp] [--max BYTES] [host NAME IP | dht IP PORT]...`.
+/// Prints the URL to play; status goes to stderr. `--local` allows loopback and private addresses.
+namespace bloodstremio.torrent
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Sys } {
+        let args = arguments()
+        if args.len() < 3 {
+            std.sys.Stdio.eprintln("usage: LINK DIR SECONDS [--local] [--utp] [--max BYTES] [host NAME IP | dht IP PORT]...")
+            return 2
+        }
+        let local = false
+        let utp = false
+        let max: u64 = 8_000_000_000
+        let hosts = std.bytes.Bytes.new()
+        let i: u64 = 3
+        while i < args.len() {
+            if args[i] == "--local" { local = true }
+            else if args[i] == "--utp" { utp = true }
+            else if args[i] == "--max" && i + 1 < args.len() {
+                max = std.num.parse_u64(args[i + 1]) ?? max
+                i += 1
+            } else if i + 2 < args.len() {
+                hosts.push_str("${args[i]} ${args[i + 1]} ${args[i + 2]}\n")
+                i += 2
+            }
+            i += 1
+        }
+        let config = Config { link: args[0].clone(), dir: args[1].clone(), max_bytes: max, allow_local: local, prefer_utp: utp }
+        let .Some(e) = Engine.open(move config) else {
+            std.sys.Stdio.eprintln("bad link")
+            return 1
+        }
+        e.resolve(hosts.to_str() ?? "")
+        say("${e.url()}\n")
+        let seconds = std.num.parse_u64(args[2]) ?? 60
+        let end = now_ms() + seconds * 1000
+        let line = std.bytes.Bytes.new()
+        let shown: u64 = 0
+        while now_ms() < end {
+            e.step(100)
+            if now_ms() >= shown + 1000 {
+                shown = now_ms()
+                e.status(mut line)
+                let got = e.downloaded
+                let have = e.picker.have_count
+                let of = if e.ready { e.picker.pieces } else { 0 }
+                std.sys.Stdio.eprintln("${line.to_str() ?? ""} | $got bytes, $have/$of pieces, ${e.peers.len()} sockets, ${e.candidates.len()} known")
+            }
+        }
+        e.close()
+    }
+    0
+}
+
+/// The command line, from the kernel: std.os.args() crashes on 32-bit ARM.
+fn arguments() -> Vec<str> needs { Sys } {
+    let all: [u8; 16384] = [0; 16384]
+    let n: i32 = 0
+    let fd = Sys.open(std.ffi.cstr_static("/proc/self/cmdline"), 0, 0)
+    if fd >= 0 {
+        n = Sys.pread(fd, mut all, 0)
+        let _ = Sys.close(fd)
+    }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let skip = true
+    for i in 0..(if n > 0 { n.to_u64() } else { 0 }) {
+        if all[i] != 0 { continue }
+        // The first is the program's name.
+        if !skip { out.push(std.text.from_utf8_lossy(all[from..i])) }
+        skip = false
+        from = i + 1
+    }
+    out
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str(s))? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot write the URL")
+    }
+}

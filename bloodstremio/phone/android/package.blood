@@ -2,9 +2,9 @@
 /// iPhone host would call from Swift), and the few lines of C that Android's JNI needs.
 Package {
     name: "bloodstremio.phone.android"
-    deps: [Dep { name: "bloodstremio.phone.core" }, Dep { name: "bloodstremio.core" }]
+    deps: [Dep { name: "bloodstremio.phone.core" }, Dep { name: "bloodstremio.core" }, Dep { name: "bloodstremio.torrent" }]
     ffi: Ffi {
-        symbols: ["bloodstremio_phone_*", "bloodstremio_digest", "bloodstremio_emit", "JNI_OnLoad"]
+        symbols: ["bloodstremio_phone_*", "bloodstremio_torrent_*", "bloodstremio_digest", "bloodstremio_emit", "JNI_OnLoad"]
         common: Link { c_sources: ["jni.c"], c_flags: ["-std=c23"] }
     }
 }

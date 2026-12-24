@@ -58,7 +58,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Plays one https video. Driven by the remote, and from a computer by {@code am start} extras and
+ * Plays one video, an https address or a {@code torrent:} link. Driven by the remote, and from a computer by {@code am start} extras and
  * the {@code app.bloodstremio.tv.CONTROL} broadcast. {@code player.json} reports what it is doing:
  * {@code adb shell cat /sdcard/Android/data/app.bloodstremio.tv/files/player.json}.
  *
@@ -91,6 +91,10 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
+    /** Downloads what a `torrent:` url names; null for any other url, and while stopped. */
+    private Torrent torrent;
+    /** The message on screen says why the torrent has nothing to show yet. */
+    private boolean stalling;
     private PlayerView view;
     private PlayerOverlay overlay;
     private String id = "", title = "", url = "", meta = "", type = "", addon = "", binge = "";
@@ -336,6 +340,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     private void load(Intent intent) {
         closeProgress();
+        closeTorrent();
         url = text(intent, "url");
         title = text(intent, "title");
         id = text(intent, "id");
@@ -363,7 +368,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         for (String name : new String[] {"sub_size", "sub_style", "sub_lang", "audio_lang"}) {
             if (intent.hasExtra(name) && !setting(name, text(intent, name))) Log.w(TAG, "bad " + name);
         }
-        player.setMediaItem(MediaItem.fromUri(url), intent.getLongExtra("position", 0));
+        if (!open(intent.getLongExtra("position", 0))) return;
         chooseTracks();
         player.prepare();
         player.play();
@@ -378,6 +383,47 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         });
         flash();
         writeState();
+    }
+
+    /** Gives the player `url` from `position`; false, having said why, when it is a torrent that cannot start. */
+    private boolean open(long position) {
+        if (!url.startsWith("torrent:")) {
+            player.setMediaItem(MediaItem.fromUri(url), position);
+            return true;
+        }
+        // Checked here too: `adb` can hand the player any link.
+        boolean on = Options.get(this, "torrents").equals("on");
+        if (on) torrent = Torrent.open(this, url);
+        if (torrent == null) {
+            // Nothing of the video before this one may play on.
+            player.stop();
+            player.clearMediaItems();
+            error = on ? "bad torrent link" : "torrents are off";
+            overlay.message(title + "\n" + (on ? "This torrent link can't be read." : "Torrents are off. Turn them on in Settings.")
+                    + "\nPress Back to pick another source.");
+            writeState();
+            return false;
+        }
+        // Finding peers can take far longer than a web server takes to send its first bytes.
+        player.setMediaSource(new DefaultMediaSourceFactory(new DefaultHttpDataSource.Factory().setReadTimeoutMs(60_000))
+                .createMediaSource(MediaItem.fromUri(torrent.url())), position);
+        return true;
+    }
+
+    /** Ends the download and deletes what it fetched. The position and duration stay readable. */
+    /** Torrents were turned off: one that is playing ends. UI thread. */
+    void torrentsOff() {
+        if (torrent == null) return;
+        closeTorrent();
+        finish();
+    }
+
+    private void closeTorrent() {
+        if (torrent == null) return;
+        // Stopped first, so the player does not report the vanished address as an error.
+        player.stop();
+        torrent.close();
+        torrent = null;
     }
 
     private long duration() {
@@ -429,6 +475,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         updateCountdown();
         overlay.position(player, duration, progress != null && progress.previous != null,
                 nextName != null, progress == null || progress.current == null ? null : progress.current.label);
+        // Other messages (an error, "Finding…") keep the screen.
+        if (error == null && !switching) {
+            boolean waiting = torrent != null && player.getPlaybackState() == Player.STATE_BUFFERING;
+            if (waiting) overlay.message(torrent.status());
+            else if (stalling) overlay.message(null);
+            stalling = waiting;
+        }
     }
 
     /** Runs only while the video does and no panel is being read. */
@@ -786,12 +839,20 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         while (cause.getCause() != null) cause = cause.getCause();
         error = e.getErrorCodeName() + ": " + cause.getMessage();
         Log.e(TAG, error, e);
-        overlay.message(title + "\n" + plainly(e.errorCode) + "\nPress Back to pick another source.");
+        // The engine's own reason (no space, no video in it), which it answers the player with.
+        String why = torrent != null && e.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                ? torrent.status() : plainly(e.errorCode, torrent != null);
+        // Nothing more is downloaded or shared behind an error.
+        stalling = false;
+        closeTorrent();
+        overlay.message(title + "\n" + why + "\nPress Back to pick another source.");
         writeState();
     }
 
     /** What went wrong, for someone who does not read error codes (they are in the log). */
-    private static String plainly(int code) {
+    private static String plainly(int code, boolean torrent) {
+        // A torrent's reading errors are its peers', not this address's or the internet's.
+        if (torrent && code / 1000 == 2) return "No data from this torrent. One with more seeders may work.";
         if (code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                 || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
             return "Couldn't reach this source. Check the TV's internet.";
@@ -861,6 +922,14 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        // Stopping closed the torrent: the same one again, from where it was.
+        if (torrent == null && url.startsWith("torrent:")) {
+            error = null;
+            if (open(player.getCurrentPosition())) {
+                chooseTracks();
+                player.prepare();
+            }
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -888,6 +957,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             report(false);
             progress.push();
         }
+        // Nothing is uploaded or kept while the video is off screen.
+        closeTorrent();
         super.onStop();
     }
 
@@ -898,6 +969,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         unregisterReceiver(control);
         if (current == this) current = null;
         player.removeListener(this);
+        closeTorrent();
         player.release();
         super.onDestroy();
     }

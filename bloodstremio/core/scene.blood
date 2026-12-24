@@ -332,7 +332,8 @@ fn settings_screen(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32
         let value = s.value(setting)
         let turns = !(setting is .Update || setting is .SignOut || setting is .Phones)
         let shown = if setting is .Rows || setting is .Phones { "$value  ›" } else if focused && turns { "‹  $value  ›" } else { value.clone() }
-        let y = LIST_Y + float(i) * LIST_ROW
+        // A little closer than other lists, so all of them fit the screen.
+        let y = LIST_Y + float(i) * (LIST_ROW - 3.0)
         setting_row(mut fixed, y, setting.label(), shown, focused, a, measure)
         if setting is .Accent {
             let w = measure(shown, 15.0, REGULAR)
@@ -873,7 +874,7 @@ fn source_panel(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, 
         } else if failed == asked {
             "Couldn't reach your addons. Check the TV's internet, then press Back and try again."
         } else if torrents > 0 {
-            "Only torrents (${torrents}), which this app can't play. A debrid addon makes them playable."
+            "Only torrents (${torrents}). You can turn them on in Settings, or add a debrid addon."
         } else {
             "No addon offers a source."
         }

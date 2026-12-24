@@ -1,0 +1,14 @@
+/// The torrent engine: a streaming BitTorrent v1 client, one thread, one `poll` loop, serving the
+/// chosen file over a loopback HTTP server. See README.md for the BEPs and the threat model.
+/// Android builds get only the libc calls listed here; `bloodstremio.torrent.main` is the CLI harness.
+Package {
+    name: "bloodstremio.torrent"
+    entry: "bloodstremio.torrent.main"
+    ffi: Ffi {
+        symbols: [
+            "socket", "bind", "connect", "listen", "accept4", "send", "recv", "sendto", "recvfrom",
+            "setsockopt", "getsockname", "poll", "close", "open64", "unlink", "pread64", "pwrite64",
+            "clock_gettime", "getrandom",
+        ]
+    }
+}

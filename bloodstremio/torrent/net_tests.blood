@@ -1,0 +1,32 @@
+namespace bloodstremio.torrent
+
+fn public(ip: str) -> bool { Addr.parse(ip, 6881) is .Some(a) && a.is_public() }
+
+test "only public unicast addresses are contacted" {
+    assert public("8.8.8.8") && public("93.184.216.34") && public("100.63.255.255") && public("100.128.0.1")
+    assert public("2606:4700:4700::1111") && public("2001:4860:4860:0:0:0:0:8888")
+    let refused: [str; 20] = [
+        "0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255",
+        "192.168.1.1", "224.0.0.1", "255.255.255.255", "::", "::1", "fe80::1", "fd00::1", "ff02::1",
+        "::ffff:127.0.0.1", "::ffff:192.168.1.1", "64:ff9b::a00:1", "2002:c0a8:101::1", "2001:db8::1",
+    ]
+    for i in 0..20 { assert !public(refused[i]) }
+    assert Addr.parse("8.8.8.8", 0) is .Some(a) && !a.is_public()
+}
+
+test "address text is read strictly" {
+    assert Addr.parse("1.2.3.4", 1) is .Some(a) && a == Addr.v4(1, 2, 3, 4, 1)
+    assert Addr.parse("::ffff:1.2.3.4", 1) is .Some(m) && m == Addr.v4(1, 2, 3, 4, 1)
+    assert Addr.parse("1:2:3:4:5:6:7:8", 1) is .Some(f) && f.v6 && f.ip[15] == 8
+    let bad: [str; 12] = ["", "1.2.3", "1.2.3.4.5", "256.1.1.1", "a.b.c.d", "example.com", "1:2:3:4:5:6:7", "1::2::3",
+        "12345::", "1:2:3:4:5:6:7:8:9", "fe80::1%wlan0", "1:"]
+    for i in 0..12 { assert Addr.parse(bad[i], 1) is .None }
+}
+
+test "compact peer lists" {
+    let out: Vec<Addr> = []
+    compact_list(b"\x08\x08\x08\x08\x1a\xe1\x01\x01\x01\x01\x00\x50", false, mut out, 10)
+    assert out.len() == 2 && out[0] == Addr.v4(8, 8, 8, 8, 6881) && out[1].port == 80
+    compact_list(b"\x08\x08\x08\x08\x1a", false, mut out, 10)
+    assert out.len() == 2
+}

@@ -1,0 +1,144 @@
+/// Tracker messages: UDP (BEP 15) and HTTP (BEP 3, with the compact lists of BEP 23 and BEP 7).
+namespace bloodstremio.torrent
+
+/// BEP 15's `event`, and the HTTP names for the same.
+pub const EVENT_NONE: u64 = 0
+pub const EVENT_COMPLETED: u64 = 1
+pub const EVENT_STARTED: u64 = 2
+pub const EVENT_STOPPED: u64 = 3
+
+const UDP_MAGIC: u64 = 0x41727101980
+const MAX_PEERS_PER_REPLY: u64 = 500
+/// We accept no connections, so there is no port to give; libtorrent announces 1 then.
+pub const ANNOUNCE_PORT: u16 = 1
+
+pub struct Announce {
+    hash: [u8; 20]
+    peer_id: [u8; 20]
+    downloaded: u64
+    left: u64
+    uploaded: u64
+    event: u64
+    /// The same for every announce of a session (BEP 7).
+    key: u32
+}
+
+pub struct Reply {
+    /// Seconds before the next announce.
+    interval: u64
+    peers: Vec<Addr>
+}
+
+pub fn push_udp_connect(mut out: std.bytes.Bytes, txid: u32) {
+    out.push_u64_be(UDP_MAGIC)
+    out.push_u32_be(0)
+    out.push_u32_be(txid)
+}
+
+/// The connection id, when this answers our connect.
+pub fn parse_udp_connect(d: [u8], txid: u32) -> Option<u64> {
+    if d.len() < 16 || be32(d, 0) != 0 || be32(d, 4) != txid.to_u64() { return .None }
+    .Some(be64(d, 8))
+}
+
+pub fn push_udp_announce(mut out: std.bytes.Bytes, connection: u64, txid: u32, a: Announce) {
+    out.push_u64_be(connection)
+    out.push_u32_be(1)
+    out.push_u32_be(txid)
+    out.push_bytes(a.hash)
+    out.push_bytes(a.peer_id)
+    out.push_u64_be(a.downloaded)
+    out.push_u64_be(a.left)
+    out.push_u64_be(a.uploaded)
+    out.push_u32_be(a.event.to_u32())
+    // IP address: the one the tracker sees.
+    out.push_u32_be(0)
+    out.push_u32_be(a.key)
+    out.push_u32_be(200)
+    out.push_u16_be(ANNOUNCE_PORT)
+}
+
+/// `.Some` when this answers our announce; `.Some(.None)` when it is the tracker's error.
+/// Over an IPv6 socket the peers are 18 bytes each.
+pub fn parse_udp_announce(d: [u8], txid: u32, v6: bool) -> Option<Option<Reply>> {
+    if d.len() < 8 || be32(d, 4) != txid.to_u64() { return .None }
+    if be32(d, 0) == 3 { return .Some(.None) }
+    if be32(d, 0) != 1 || d.len() < 20 { return .None }
+    let peers: Vec<Addr> = []
+    let size: u64 = if v6 { 18 } else { 6 }
+    let at: u64 = 20
+    while at + size <= d.len() && peers.len() < MAX_PEERS_PER_REPLY {
+        peers.push(Addr.compact(d, at, v6))
+        at += size
+    }
+    .Some(.Some(Reply { interval: be32(d, 8), peers }))
+}
+
+pub fn push_http_announce(mut out: std.bytes.Bytes, url: TrackerUrl, a: Announce) {
+    out.push_str("GET ")
+    out.push_str(url.path)
+    out.push_byte(if url.path.contains("?") { '&' } else { '?' })
+    out.push_str("info_hash=")
+    push_escaped(mut out, a.hash)
+    out.push_str("&peer_id=")
+    push_escaped(mut out, a.peer_id)
+    out.push_str("&port=")
+    out.push_u64(ANNOUNCE_PORT.to_u64())
+    out.push_str("&uploaded=")
+    out.push_u64(a.uploaded)
+    out.push_str("&downloaded=")
+    out.push_u64(a.downloaded)
+    out.push_str("&left=")
+    out.push_u64(a.left)
+    out.push_str("&compact=1&numwant=200&key=")
+    out.push_hex(a.key.to_u64(), 8, std.enc.Case.Upper)
+    if a.event == EVENT_STARTED { out.push_str("&event=started") }
+    if a.event == EVENT_STOPPED { out.push_str("&event=stopped") }
+    if a.event == EVENT_COMPLETED { out.push_str("&event=completed") }
+    // HTTP/1.0: the reply is not chunked and ends with the connection.
+    out.push_str(" HTTP/1.0\r\nUser-Agent: Bloodstremio/1\r\nConnection: close\r\nHost: ")
+    let literal = url.host.contains(":")
+    if literal { out.push_byte('[') }
+    out.push_str(url.host)
+    if literal { out.push_byte(']') }
+    if url.port != 80 {
+        out.push_byte(':')
+        out.push_u64(url.port.to_u64())
+    }
+    out.push_str("\r\n\r\n")
+}
+
+/// A whole HTTP announce response; none when it is not a usable one (including `failure reason`).
+/// Peers may be compact strings or BEP 3's list of dictionaries, whose `ip` must be a literal.
+pub fn parse_http_reply(d: [u8]) -> Option<Reply> {
+    if d.len() < 12 || !d[0..7].eq(b"HTTP/1.") || !d[9..12].eq(b"200") { return .None }
+    let at: u64 = 0
+    loop {
+        if at + 4 > d.len() { return .None }
+        if d[at] == '\r' && d[at + 1] == '\n' && d[at + 2] == '\r' && d[at + 3] == '\n' { break }
+        at += 1
+    }
+    let body = d[at + 4..]
+    let .Some(_) = bskip(body, 0) else { return .None }
+    if body[0] != 'd' || dict_get(body, 0, "failure reason").is_some() { return .None }
+    let interval = dict_int(body, 0, "interval") ?? 1800
+    let peers: Vec<Addr> = []
+    if dict_get(body, 0, "peers") is .Some(p) {
+        if bstr(body, p) is .Some(s) {
+            compact_list(body[s.from..s.to], false, mut peers, MAX_PEERS_PER_REPLY)
+        } else if list_items(body, p) is .Some(items) {
+            for item in items {
+                if peers.len() >= MAX_PEERS_PER_REPLY { break }
+                let .Some(ip) = dict_str(body, item, "ip") else { continue }
+                let port = dict_int(body, item, "port") ?? 0
+                if port <= 0 || port > 65535 { continue }
+                let host = std.text.from_utf8_slice(body[ip.from..ip.to]) ?? ""
+                if Addr.parse(host, port.to_u16()) is .Some(a) { peers.push(a) }
+            }
+        }
+    }
+    if dict_str(body, 0, "peers6") is .Some(s) {
+        compact_list(body[s.from..s.to], true, mut peers, MAX_PEERS_PER_REPLY)
+    }
+    .Some(Reply { interval: if interval > 0 { interval.to_u64() } else { 1800 }, peers })
+}

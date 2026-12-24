@@ -1,0 +1,261 @@
+/// Fetching the info dictionary from peers (BEP 9) and serving it once verified. It is used only
+/// when its SHA-1 is the infohash.
+namespace bloodstremio.torrent
+
+pub const MAX_METADATA: u64 = 8_388_608
+const PIECE: u64 = 16_384
+const RETRY: u64 = 5_000
+/// How long a peer that did not answer in time is passed over.
+const BACKOFF: u64 = 30_000
+/// Without progress for this long, the claimed size is doubted.
+const STALL: u64 = 10_000
+
+struct Metadata {
+    /// The size being fetched; 0 while unknown.
+    size: u64
+    buf: std.bytes.Bytes
+    got: Vec<bool>
+    /// Which peer each piece was asked of (0 none), when, and who sent it.
+    asked: Vec<u64>
+    asked_at: Vec<u64>
+    from: Vec<u64>
+    /// After a bad hash, all pieces come from one peer at a time, so it can be blamed.
+    single: bool
+    source: u64
+    progress: u64
+    /// The verified dictionary.
+    raw: std.bytes.Bytes
+}
+
+fn Metadata.new() -> Metadata {
+    Metadata {
+        size: 0,
+        buf: std.bytes.Bytes.new(),
+        got: [],
+        asked: [],
+        asked_at: [],
+        from: [],
+        single: false,
+        source: 0,
+        progress: 0,
+        raw: std.bytes.Bytes.new(),
+    }
+}
+
+fn pieces_of(size: u64) -> u64 { (size + PIECE - 1) / PIECE }
+
+/// The size most peers claim; a lone liar is outvoted.
+fn claimed_size(e: Engine) -> u64 {
+    let best: u64 = 0
+    let votes: u64 = 0
+    for i in 0..e.peers.len() {
+        let size = e.peers[i].metadata_size
+        if e.peers[i].state != ACTIVE || e.peers[i].ut_metadata == 0 || size == 0 { continue }
+        let n: u64 = 0
+        for j in 0..e.peers.len() { if e.peers[j].metadata_size == size { n += 1 } }
+        if n > votes {
+            votes = n
+            best = size
+        }
+    }
+    best
+}
+
+fn restart_metadata(mut e: Engine, size: u64, now: u64) {
+    e.metadata.size = size
+    e.metadata.buf = std.bytes.Bytes.zeroed(size)
+    e.metadata.got.clear()
+    e.metadata.asked.clear()
+    e.metadata.asked_at.clear()
+    e.metadata.from.clear()
+    for _ in 0..pieces_of(size) {
+        e.metadata.got.push(false)
+        e.metadata.asked.push(0)
+        e.metadata.asked_at.push(0)
+        e.metadata.from.push(0)
+    }
+    e.metadata.progress = now
+}
+
+/// Whether peer `i` can be asked for the metadata now.
+fn offers(e: Engine, i: u64, size: u64, now: u64) -> bool {
+    e.peers[i].state == ACTIVE && !e.peers[i].dead && e.peers[i].ut_metadata != 0 && e.peers[i].metadata_size == size
+        && e.peers[i].metadata_snub <= now
+}
+
+fn metadata_due(mut e: Engine, now: u64) {
+    if e.ready || e.failure != "" { return }
+    if e.metadata.size == 0 || now - e.metadata.progress > STALL {
+        let size = claimed_size(e)
+        if size == 0 { return }
+        if size != e.metadata.size { restart_metadata(mut e, size, now) }
+        else { e.metadata.progress = now }
+    }
+    let size = e.metadata.size
+    // Who did not answer is passed over, so that another peer gets the piece.
+    for p in 0..e.metadata.got.len() {
+        let uid = e.metadata.asked[p]
+        if uid == 0 || e.metadata.got[p] || now - e.metadata.asked_at[p] <= RETRY { continue }
+        for i in 0..e.peers.len() {
+            if e.peers[i].uid == uid && e.peers[i].metadata_snub <= e.metadata.asked_at[p] { e.peers[i].metadata_snub = now + BACKOFF }
+        }
+    }
+    if e.metadata.single {
+        let here = false
+        for i in 0..e.peers.len() {
+            if e.peers[i].uid == e.metadata.source && offers(e, i, size, now) { here = true }
+        }
+        if !here {
+            // Start over with another source; with none, keep what the current one has sent.
+            for i in 0..e.peers.len() {
+                if e.peers[i].uid != e.metadata.source && offers(e, i, size, now) {
+                    e.metadata.source = e.peers[i].uid
+                    for p in 0..e.metadata.got.len() {
+                        e.metadata.got[p] = false
+                        e.metadata.asked[p] = 0
+                    }
+                    break
+                }
+            }
+        }
+    }
+    for i in 0..e.peers.len() {
+        if !offers(e, i, size, now) { continue }
+        let uid = e.peers[i].uid
+        if e.metadata.single && e.metadata.source != uid { continue }
+        // At most two pieces waiting on each peer.
+        let waiting: u64 = 0
+        for p in 0..e.metadata.got.len() {
+            if e.metadata.asked[p] == uid && !e.metadata.got[p] && now - e.metadata.asked_at[p] <= RETRY { waiting += 1 }
+        }
+        for p in 0..e.metadata.got.len() {
+            if waiting >= 2 { break }
+            if e.metadata.got[p] || (e.metadata.asked[p] != 0 && now - e.metadata.asked_at[p] <= RETRY) { continue }
+            e.metadata.asked[p] = uid
+            e.metadata.asked_at[p] = now
+            push_meta_msg(mut e.peers[i].out, e.peers[i].ut_metadata, META_REQUEST, p, 0, b"")
+            waiting += 1
+        }
+    }
+}
+
+fn on_metadata_msg(mut e: Engine, i: u64, m: MetaMsg, body: [u8], now: u64) needs { Sys } {
+    let ext = e.peers[i].ut_metadata
+    let uid = e.peers[i].uid
+    if m.kind == META_REQUEST {
+        if ext == 0 { return }
+        let size = e.metadata.raw.len()
+        let count = pieces_of(size)
+        // Flood protection: each peer may fetch the whole dictionary twice.
+        if e.ready && m.piece < count && e.peers[i].metadata_served < 2 * count {
+            e.peers[i].metadata_served += 1
+            let from = m.piece * PIECE
+            let data = e.metadata.raw.view_range(from, std.num.min(from + PIECE, size))
+            push_meta_msg(mut e.peers[i].out, ext, META_DATA, m.piece, size, data)
+        } else {
+            push_meta_msg(mut e.peers[i].out, ext, META_REJECT, m.piece, 0, b"")
+        }
+        return
+    }
+    if e.ready || e.metadata.size == 0 || m.piece >= e.metadata.got.len() || e.metadata.asked[m.piece] != uid { return }
+    if m.kind == META_REJECT {
+        e.metadata.asked[m.piece] = 0
+        e.peers[i].metadata_size = 0
+        return
+    }
+    // BEP 9 says unknown types are ignored.
+    if m.kind != META_DATA || e.metadata.got[m.piece] { return }
+    let from = m.piece * PIECE
+    let length = std.num.min(PIECE, e.metadata.size - from)
+    if m.total_size != e.metadata.size || m.data.len() != length {
+        drop_peer(mut e, i)
+        return
+    }
+    e.metadata.buf.copy_from_slice(from, body, m.data.from, length)
+    e.metadata.got[m.piece] = true
+    e.metadata.from[m.piece] = uid
+    e.peers[i].metadata_snub = 0
+    e.metadata.progress = now
+    for p in 0..e.metadata.got.len() { if !e.metadata.got[p] { return } }
+    let digest = std.crypto.sha1(e.metadata.buf.view_of())
+    let ok = true
+    for k in 0..20 { if digest[k] != e.hash[k] { ok = false } }
+    if ok {
+        e.metadata.raw = std.mem.replace(mut e.metadata.buf, std.bytes.Bytes.new())
+        prepare(mut e)
+        return
+    }
+    // Poisoned: a sole sender is banned, and from now on one peer at a time is asked.
+    let senders = e.metadata.from.clone()
+    let sole = true
+    for s in senders { if s != senders[0] { sole = false } }
+    if sole {
+        for k in 0..e.peers.len() { if e.peers[k].uid == senders[0] { ban(mut e, k) } }
+    }
+    e.metadata.single = true
+    e.metadata.source = 0
+    restart_metadata(mut e, e.metadata.size, now)
+}
+
+/// The metadata is verified: choose the file, open the cache and start picking pieces.
+fn prepare(mut e: Engine) needs { Sys } {
+    let .Some(meta) = parse_meta(e.metadata.raw.view_of()) else {
+        e.failure = "This torrent's description is broken"
+        return
+    }
+    let .Some(file) = meta.choose(e.want) else {
+        e.failure = "No video file in this torrent"
+        return
+    }
+    let offset = meta.files[file].offset
+    let length = meta.files[file].length
+    let first = offset / meta.piece_len
+    let count = (offset + length - 1) / meta.piece_len - first + 1
+    let slots = e.max_bytes / meta.piece_len
+    if slots < std.num.min(count, Picker.min_slots(meta.piece_len)) {
+        e.failure = "Not enough free space"
+        return
+    }
+    let dir = e.dir.clone()
+    let name = to_hex(e.hash)
+    let fd = open_unlinked("$dir/$name")
+    if fd < 0 {
+        e.failure = "Storage error"
+        return
+    }
+    e.data = fd
+    e.file = file
+    e.first_piece = first
+    e.file_offset = offset
+    e.file_length = length
+    e.content_type = content_type(meta.files[file].name).clone()
+    e.picker = Picker.new(count, meta.piece_len, meta.piece_size(first + count - 1), slots)
+    e.meta = move meta
+    e.ready = true
+    if e.meta.private { go_private(mut e) }
+    let pieces = e.meta.pieces()
+    for i in 0..e.peers.len() {
+        if e.peers[i].state != ACTIVE { continue }
+        let size = e.peers[i].bitfield_len
+        if size != 0 && (size != (pieces + 7) / 8 || !bitfield_ok(e.peers[i].have.view_of()[0..size], pieces)) {
+            drop_peer(mut e, i)
+            continue
+        }
+        // BEP 10 allows a second handshake: now it can say our metadata size.
+        if e.peers[i].extended { push_ext_handshake(mut e.peers[i].out, e.metadata.raw.len(), e.meta.private) }
+        update_interest(mut e, i)
+    }
+}
+
+/// BEP 27: a private torrent's peers come from its tracker alone, one tracker at a time.
+fn go_private(mut e: Engine) {
+    // Start with a tracker that has answered.
+    for i in 0..e.trackers.len() {
+        if e.trackers[i].known {
+            e.tracker_in_use = i
+            break
+        }
+    }
+    for i in 0..e.peers.len() { if e.peers[i].source != FROM_TRACKER { e.peers[i].dead = true } }
+    e.candidates.retain({ c => c.source == FROM_TRACKER })
+}

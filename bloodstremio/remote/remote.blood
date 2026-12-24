@@ -131,6 +131,7 @@ pub fn check(r: Request) fails { Invalid } {
         "set" => match r.action {
             "autoplay" => if !is_word(r.name, 8) { fail invalid("bad value") }
             "links" => if !is_word(r.name, 8) { fail invalid("bad value") }
+            "torrents" => if !is_word(r.name, 8) { fail invalid("bad value") }
             "skip" => if !is_word(r.name, 8) { fail invalid("bad value") }
             "audio" => if !is_word(r.name, 8) { fail invalid("bad value") }
             "subtitles" => if !is_word(r.name, 8) { fail invalid("bad value") }

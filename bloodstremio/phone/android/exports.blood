@@ -53,3 +53,19 @@ pub fn digest(op: u32, a: [u8], b: [u8], c: [u8]) -> bool {
     provide { Loader } { Loader.emit(out) }
     true
 }
+
+/// `app.bloodstremio.Torrent`'s sessions (`common/native/torrent_jni.h`).
+@export("bloodstremio_torrent_open")
+pub fn torrent_open(config: [u8], mut url: [u8]) -> u64 {
+    provide { bloodstremio.torrent.Sys } { bloodstremio.torrent.host_open(config, mut url) }
+}
+
+@export("bloodstremio_torrent_step")
+pub fn torrent_step(session: u64, hosts: [u8], mut status: [u8]) -> u64 {
+    provide { bloodstremio.torrent.Sys } { bloodstremio.torrent.host_step(session, hosts, mut status) }
+}
+
+@export("bloodstremio_torrent_close")
+pub fn torrent_close(session: u64) -> bool {
+    provide { bloodstremio.torrent.Sys } { bloodstremio.torrent.host_close(session) }
+}

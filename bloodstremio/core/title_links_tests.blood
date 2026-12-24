@@ -6,7 +6,7 @@ fn link_bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 
 fn linked() -> TitleView fails { std.json.Bad } {
     let t = TitleView { card: Card { id: "tt1", kind: "movie", name: "Film" }, sources_for: "tt1" }
-    let batch = sources(link_bytes(LINKS), "a", "Addon", "tt1", 0, 1, true, 60)?
+    let batch = sources(link_bytes(LINKS), "a", "Addon", "tt1", 0, 1, true, false, 60)?
     t.batches = [move batch]
     t
 }
@@ -25,7 +25,7 @@ test "a link to another service is listed, opened by hand, and never played or p
     assert effects.len() == 1 && effects[0].op == "play" && effects[0].url == "https://x/v.mp4"
     // With links alone, Play stays where it is and moves to the list.
     let only = TitleView { card: Card { id: "tt1", kind: "movie" }, sources_for: "tt1" }
-    let batch = sources(link_bytes("{\"streams\":[{\"name\":\"Netflix\",\"externalUrl\":\"https://n/1\"}]}"), "a", "Addon", "tt1", 0, 1, true, 60)?
+    let batch = sources(link_bytes("{\"streams\":[{\"name\":\"Netflix\",\"externalUrl\":\"https://n/1\"}]}"), "a", "Addon", "tt1", 0, 1, true, false, 60)?
     only.batches = [move batch]
     let none: Vec<Effect> = []
     press_button(mut only, .Play, mut none)
@@ -33,7 +33,7 @@ test "a link to another service is listed, opened by hand, and never played or p
 }
 
 test "links are listed only when the setting is on" {
-    assert sources(link_bytes(LINKS), "a", "Addon", "tt1", 0, 1, false, 60)?.list.len() == 1
+    assert sources(link_bytes(LINKS), "a", "Addon", "tt1", 0, 1, false, false, 60)?.list.len() == 1
 }
 
 test "the unauthorised where-to-watch addon is not asked" {

@@ -5,12 +5,14 @@ Package {
     deps: [
         Dep { name: "bloodstremio.core" },
         Dep { name: "bloodstremio.remote" },
+        Dep { name: "bloodstremio.torrent" },
         Dep { name: "account", source: .Path { path: "../account" } },
     ]
     ffi: Ffi {
         symbols: [
             "ANativeActivity_onCreate", "blood_android_*", "bloodstremio_create", "bloodstremio_digest",
             "bloodstremio_emit", "bloodstremio_scene_*", "bloodstremio_measure", "bloodstremio_effect", "bloodstremio_jni_onload", "JNI_OnLoad",
+            "bloodstremio_torrent_*",
         ]
         common: Link {
             c_sources: [

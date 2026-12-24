@@ -1,0 +1,37 @@
+namespace bloodstremio.core
+
+const HASH: str = "0123456789abcdef0123456789abcdef01234567"
+
+const TORRENTS: str = "{\"streams\":[{\"name\":\"Torrentio\\n1080p\",\"title\":\"Show.S01E02.1080p.mkv\\n👤 45 💾 2.1 GB\",\"infoHash\":\"0123456789ABCDEF0123456789abcdef01234567\",\"fileIdx\":0,\"sources\":[\"tracker:udp://t.example:1337/announce\",\"dht:0123456789abcdef0123456789abcdef01234567\"],\"behaviorHints\":{\"bingeGroup\":\"torrentio|1080p\"}},{\"name\":\"no file\",\"infoHash\":\"0123456789abcdef0123456789abcdef01234567\"},{\"name\":\"bad\",\"infoHash\":\"0123456789abcdef0123456789abcdef0123456&\"}]}"
+
+fn parsed(reply: str, torrents: bool) -> SourceBatch fails { std.json.Bad } {
+    sources(std.bytes.of_str(reply), "a", "Addon", "tt1:1:2", 0, 1, false, torrents, 60)?
+}
+
+test "torrents are only counted while off" {
+    let off = parsed(TORRENTS, false)?
+    assert off.list.len() == 0 && off.torrents == 3
+}
+
+test "torrents are listed while on, with the file, the trackers and the counts first" {
+    let on = parsed(TORRENTS, true)?
+    // The one whose hash is not one is left out.
+    assert on.list.len() == 2 && on.torrents == 0
+    assert on.list[0].url == "torrent:$HASH?idx=0&tr=udp%3A%2F%2Ft.example%3A1337%2Fannounce"
+    assert on.list[1].url == "torrent:$HASH"
+    assert on.list[0].name == "Torrentio 1080p" && on.list[0].detail == "👤 45 💾 2.1 GB\nShow.S01E02.1080p.mkv"
+    assert on.list[0].binge == "torrentio|1080p" && !on.list[0].external
+}
+
+test "a torrent link carries at most twenty trackers" {
+    let names = ""
+    for i in 0..25 { names.push("\"tracker:udp://t$i\",") }
+    let on = parsed("{\"streams\":[{\"infoHash\":\"$HASH\",\"sources\":[${names}\"dht:x\"]}]}", true)?
+    assert on.list[0].url.split("tr=").len() == 21 && on.list[0].url.starts_with("torrent:$HASH?tr=")
+}
+
+test "the torrents setting is off until turned on" {
+    let s = App {}
+    assert s.value(.Torrents) == "Off" && !set_value(mut s, "torrents", "maybe")
+    assert set_value(mut s, "torrents", "on") && s.value(.Torrents) == "On"
+}

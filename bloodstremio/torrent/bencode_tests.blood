@@ -1,0 +1,50 @@
+namespace bloodstremio.torrent
+
+test "BEP 3 examples decode" {
+    assert bstr(b"4:spam", 0) is .Some(s) && s.from == 2 && s.to == 6
+    assert bint(b"i3e", 0) == .Some(3)
+    assert bint(b"i-3e", 0) == .Some(-3)
+    assert bint(b"i0e", 0) == .Some(0)
+    assert bskip(b"l4:spam4:eggse", 0) == .Some(14)
+    let dict = b"d3:cow3:moo4:spam4:eggse"
+    assert dict_str(dict, 0, "spam") is .Some(v) && dict[v.from..v.to].eq(b"eggs")
+    let nested = b"d4:spaml1:a1:bee"
+    assert dict_get(nested, 0, "spam") is .Some(at) && list_items(nested, at) is .Some(items) && items.len() == 2
+}
+
+test "BEP 3 invalid integers are refused" {
+    assert bint(b"i-0e", 0) == .None
+    assert bint(b"i03e", 0) == .None
+    assert bint(b"ie", 0) == .None
+    assert bint(b"i-e", 0) == .None
+    assert bint(b"i12", 0) == .None
+    assert bint(b"i9999999999999999999999e", 0) == .None
+}
+
+test "malformed and hostile documents are refused" {
+    assert bskip(b"", 0) == .None
+    assert bskip(b"e", 0) == .None
+    assert bskip(b"5:ab", 0) == .None
+    assert bskip(b"05:abcde", 0) == .None
+    assert bskip(b"99999999999999999999:a", 0) == .None
+    assert bskip(b"l4:spam", 0) == .None
+    assert bskip(b"d1:ae", 0) == .None
+    assert bskip(b"di1ei2ee", 0) == .None
+    assert bskip(b"4spam", 0) == .None
+    let deep = std.bytes.Bytes.new()
+    for _ in 0..100_000 { deep.push_byte('l') }
+    assert bskip(deep.view_of(), 0) == .None
+    assert dict_get(b"d3:fooi1e", 0, "bar") == .None
+    assert list_items(b"li1e", 0) == .None
+}
+
+test "written values read back" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('d')
+    put_key(mut out, "a")
+    put_bint(mut out, 42)
+    put_key(mut out, "b")
+    put_bstr(mut out, b"xy")
+    out.push_byte('e')
+    assert out.view_of().eq(b"d1:ai42e1:b2:xye")
+}

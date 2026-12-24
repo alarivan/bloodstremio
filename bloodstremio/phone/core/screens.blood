@@ -383,7 +383,7 @@ fn sources(mut a: App, mut f: Frame) {
         } else if failed == asked {
             "Couldn't reach your addons. Check your internet."
         } else if torrents > 0 {
-            "Only torrents, which this app can't play. A debrid addon makes them playable."
+            "Only torrents. You can turn them on in Settings, or add a debrid addon."
         } else {
             "No addon offers a source."
         }
