@@ -6,9 +6,9 @@
 > no content and no addons: it shows what the addons in your own account return, and what you watch
 > through them is your responsibility.
 
-[![The Bloodstremio demo](screenshots/demo-poster.jpg)](screenshots/demo.mp4)
+[![The Bloodstremio demo](screenshots/demo-poster.jpg)](https://cdn.jsdelivr.net/gh/alarivan/bloodstremio@v10/screenshots/demo.mp4)
 
-**[▶ Watch the demo](screenshots/demo.mp4)** (50 seconds, sound on). Its titles and artwork are our own 3D
+**[▶ Watch the demo](https://cdn.jsdelivr.net/gh/alarivan/bloodstremio@v10/screenshots/demo.mp4)** (50 seconds, sound on). Its titles and artwork are our own 3D
 sketches.
 
 ## What you get
