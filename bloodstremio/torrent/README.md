@@ -74,5 +74,9 @@ Peers, trackers, DHT nodes, the torrent's own metadata and anything else on the 
   the room stays behind the player), in one unlinked file named by infohash, never by a name from the
   torrent; upload of verified pieces at most 512 kB/s to 4 peers.
 - **Guessing:** ids, transaction ids, keys and the token come from `getrandom`.
+- **VPN only** (the apps' setting): every socket that leaves the device is bound to the VPN's IPv4 address,
+  so when the VPN goes the kernel refuses to send, whether or not the app has noticed; there is no IPv6,
+  and names are looked up over the VPN. A split tunnel is refused. Tying the whole process to the VPN
+  (`bindProcessToNetwork`) is not enough: after a drop Android gives new sockets no tie at all.
 - **Not defended:** privacy. Peers and trackers see the device's IP address and what it downloads, and
   the peer wire protocol is not encrypted. The setting is off by default for that reason.

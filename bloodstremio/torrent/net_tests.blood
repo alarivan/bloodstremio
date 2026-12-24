@@ -32,3 +32,14 @@ test "compact peer lists" {
     compact_list(b"\x08\x08\x08\x08\x1a", false, mut out, 10)
     assert out.len() == 2
 }
+
+test "a socket kept to an address the device does not have is refused, and there is no IPv6" {
+    provide { std.sys.Host } { provide { Sys } {
+        let gone: Option<Addr> = .Some(Addr.v4(203, 0, 113, 7, 0))
+        assert udp_socket(false, gone) < 0 && tcp_connect(Addr.v4(127, 0, 0, 1, 9), gone) < 0
+        let here: Option<Addr> = .Some(Addr.v4(127, 0, 0, 1, 0))
+        let fd = udp_socket(false, here)
+        assert fd >= 0 && udp_socket(true, here) < 0
+        let _ = Sys.close(fd)
+    } }
+}

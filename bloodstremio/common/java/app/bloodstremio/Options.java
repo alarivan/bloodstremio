@@ -34,7 +34,8 @@ final class Options {
     static boolean set(Context context, String name, String value) {
         String allowed;
         switch (name) {
-            case "autoplay": case "links": case "torrents": allowed = "on|off"; break;
+            case "autoplay": case "links": allowed = "on|off"; break;
+            case "torrents": allowed = "off|vpn|on"; break;
             case "skip": allowed = "button|auto|off"; break;
             case "audio": allowed = "original|[a-z]{2,3}"; break;
             case "subtitles": allowed = "off|[a-z]{2,3}"; break;
@@ -42,6 +43,7 @@ final class Options {
             default: return false;
         }
         if (!value.matches(allowed)) return false;
+        boolean same = get(context, name).equals(value);
         if (name.equals("hide") || name.equals("show")) {
             List<String> hidden = hidden(context);
             hidden.remove(value);
@@ -52,8 +54,8 @@ final class Options {
         saved(context).edit().putString(name, value).apply();
         if (name.equals("torrents")) {
             tell(context, name, value);
-            // Off means off now, also for the one playing.
-            if (value.equals("off") && PlayerActivity.current != null) PlayerActivity.current.torrentsOff();
+            // Off, or VPN only from now on, holds also for the one playing: it was not opened that way.
+            if (!same && !value.equals("on") && PlayerActivity.current != null) PlayerActivity.current.torrentsOff();
         }
         return true;
     }

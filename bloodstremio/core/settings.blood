@@ -95,7 +95,11 @@ pub fn App.value(s: App, setting: Setting) -> str {
         .Accent => ACCENTS[accent_at(s.accent)].label.clone()
         .Upcoming => if s.hides(UPCOMING_KEY) { "Off" } else { "On" }
         .Links => if s.settings.links == "on" { "On" } else { "Off" }
-        .Torrents => if s.settings.torrents == "on" { "On" } else { "Off" }
+        .Torrents => match s.settings.torrents {
+            "on" => "On"
+            "vpn" => "VPN only"
+            _ => "Off"
+        }
         .Rows => {
             let rows = s.home_rows()
             let shown: u64 = 0
@@ -144,7 +148,7 @@ pub fn set_value(mut s: App, name: str, value: str) -> bool {
     match name {
         "autoplay" => { if value != "on" && value != "off" { return false } ; s.settings.autoplay = value.clone() }
         "links" => { if value != "on" && value != "off" { return false } ; s.settings.links = value.clone() }
-        "torrents" => { if value != "on" && value != "off" { return false } ; s.settings.torrents = value.clone() }
+        "torrents" => { if value != "on" && value != "vpn" && value != "off" { return false } ; s.settings.torrents = value.clone() }
         "skip" => { if value != "button" && value != "auto" && value != "off" { return false } ; s.settings.skip = value.clone() }
         "audio" => { if !offers(SPOKEN, value) { return false } ; s.settings.audio = value.clone() }
         "subtitles" => { if !offers(WRITTEN, value) { return false } ; s.settings.subtitles = value.clone() }
@@ -188,7 +192,7 @@ pub fn change(mut s: App, setting: Setting, back: bool) {
         .Audio => turn(mut s, "audio", SPOKEN, s.settings.audio.clone(), back)
         .Subtitles => turn(mut s, "subtitles", WRITTEN, s.settings.subtitles.clone(), back)
         .Links => turn(mut s, "links", ["off", "on"], s.settings.links.clone(), back)
-        .Torrents => turn(mut s, "torrents", ["off", "on"], s.settings.torrents.clone(), back)
+        .Torrents => turn(mut s, "torrents", ["off", "vpn", "on"], s.settings.torrents.clone(), back)
         .Accent => {
             let n = ACCENTS.len()
             let next = (accent_at(s.accent) + if back { n - 1 } else { 1 }) % n

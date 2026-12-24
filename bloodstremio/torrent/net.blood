@@ -273,7 +273,7 @@ fn from_sockaddr(b: [u8; 28]) -> Addr {
 /// Connecting a UDP socket sends nothing.
 pub fn own_ipv6() -> Option<Addr> needs { Sys } {
     let .Some(far) = Addr.parse("2001:4860:4860::8888", 53) else { return .None }
-    let fd = udp_socket(true)
+    let fd = udp_socket(true, .None)
     if fd < 0 { return .None }
     let sa: [u8; 28] = [0; 28]
     let n = sockaddr(far, mut sa)
@@ -284,9 +284,26 @@ pub fn own_ipv6() -> Option<Addr> needs { Sys } {
     if ok { .Some(from_sockaddr(got)) } else { .None }
 }
 
+/// `socket(2)`; with `via`, an IPv4 address of this device, it may send from there and nowhere else.
+/// That is the VPN kill switch: the address goes with the VPN, and the kernel then refuses to send.
+/// -1 when it cannot, and for IPv6 with `via`.
+fn socket_via(v6: bool, kind: i32, via: Option<Addr>) -> i32 needs { Sys } {
+    if via.is_some() && v6 { return -1 }
+    let fd = Sys.socket(if v6 { AF_INET6 } else { AF_INET }, kind | SOCK_FLAGS, 0)
+    if fd >= 0 && via is .Some(from) {
+        let sa: [u8; 28] = [0; 28]
+        let n = sockaddr(from, mut sa)
+        if Sys.bind(fd, sa[0..n]) != 0 {
+            let _ = Sys.close(fd)
+            return -1
+        }
+    }
+    fd
+}
+
 /// A non-blocking UDP socket, or -1.
-pub fn udp_socket(v6: bool) -> i32 needs { Sys } {
-    let fd = Sys.socket(if v6 { AF_INET6 } else { AF_INET }, SOCK_DGRAM | SOCK_FLAGS, 0)
+pub fn udp_socket(v6: bool, via: Option<Addr>) -> i32 needs { Sys } {
+    let fd = socket_via(v6, SOCK_DGRAM, via)
     if fd >= 0 && v6 {
         // IPPROTO_IPV6, IPV6_V6ONLY: IPv4 has its own socket.
         let one: [u8; 4] = [1, 0, 0, 0]
@@ -296,8 +313,8 @@ pub fn udp_socket(v6: bool) -> i32 needs { Sys } {
 }
 
 /// A non-blocking TCP socket with a connect under way, or -1.
-pub fn tcp_connect(a: Addr) -> i32 needs { Sys } {
-    let fd = Sys.socket(if a.v6 { AF_INET6 } else { AF_INET }, SOCK_STREAM | SOCK_FLAGS, 0)
+pub fn tcp_connect(a: Addr, via: Option<Addr>) -> i32 needs { Sys } {
+    let fd = socket_via(a.v6, SOCK_STREAM, via)
     if fd < 0 { return -1 }
     let sa: [u8; 28] = [0; 28]
     let n = sockaddr(a, mut sa)

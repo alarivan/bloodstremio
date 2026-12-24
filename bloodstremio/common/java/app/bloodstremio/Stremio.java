@@ -192,7 +192,7 @@ final class Stremio {
                 JSONObject a = addons.getJSONObject(i);
                 byte[] which = about("addon", a.optString("id"), "name", a.optString("name"), "video", video,
                         "rank", i, "total", total, "links", links || Options.get(context, "links").equals("on"),
-                        "torrents", Options.get(context, "torrents").equals("on"));
+                        "torrents", !Options.get(context, "torrents").equals("off"));
                 String url = a.getString("base");
                 pool.execute(() -> {
                     byte[] batch = null;

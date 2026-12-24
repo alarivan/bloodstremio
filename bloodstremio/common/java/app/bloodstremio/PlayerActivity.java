@@ -392,14 +392,14 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             return true;
         }
         // Checked here too: `adb` can hand the player any link.
-        boolean on = Options.get(this, "torrents").equals("on");
-        if (on) torrent = Torrent.open(this, url);
+        String refused = Torrent.refusal(this);
+        if (refused == null) torrent = Torrent.open(this, url);
         if (torrent == null) {
             // Nothing of the video before this one may play on.
             player.stop();
             player.clearMediaItems();
-            error = on ? "bad torrent link" : "torrents are off";
-            overlay.message(title + "\n" + (on ? "This torrent link can't be read." : "Torrents are off. Turn them on in Settings.")
+            error = refused != null ? refused : "bad torrent link";
+            overlay.message(title + "\n" + (refused != null ? refused : "This torrent link can't be read.")
                     + "\nPress Back to pick another source.");
             writeState();
             return false;
@@ -475,6 +475,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         updateCountdown();
         overlay.position(player, duration, progress != null && progress.previous != null,
                 nextName != null, progress == null || progress.current == null ? null : progress.current.label);
+        if (torrent != null && torrent.lost()) {
+            closeTorrent();
+            stalling = false;
+            error = Torrent.VPN_LOST;
+            overlay.message(title + "\n" + error + "\nPress Back to pick another source.");
+            writeState();
+        }
         // Other messages (an error, "Finding…") keep the screen.
         if (error == null && !switching) {
             boolean waiting = torrent != null && player.getPlaybackState() == Player.STATE_BUFFERING;
@@ -840,7 +847,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         error = e.getErrorCodeName() + ": " + cause.getMessage();
         Log.e(TAG, error, e);
         // The engine's own reason (no space, no video in it), which it answers the player with.
-        String why = torrent != null && e.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        String why = torrent != null && (torrent.lost() || e.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
                 ? torrent.status() : plainly(e.errorCode, torrent != null);
         // Nothing more is downloaded or shared behind an error.
         stalling = false;

@@ -39,5 +39,6 @@ test "a torrent link carries at most twenty trackers" {
 test "the torrents setting is off until turned on" {
     let s = App {}
     assert s.value(.Torrents) == "Off" && !set_value(mut s, "torrents", "maybe")
+    assert set_value(mut s, "torrents", "vpn") && s.value(.Torrents) == "VPN only"
     assert set_value(mut s, "torrents", "on") && s.value(.Torrents) == "On"
 }

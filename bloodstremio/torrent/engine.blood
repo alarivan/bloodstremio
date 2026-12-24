@@ -29,6 +29,8 @@ pub struct Config {
     max_bytes: u64
     /// Tests only: also talk to loopback and private addresses. The app has no way to set it.
     allow_local: bool = false
+    /// The VPN's IPv4 address, to reach the network from it alone (`socket_via`); empty for any way out.
+    source: str = ""
 }
 
 /// An address we may connect to.
@@ -59,6 +61,8 @@ pub struct Engine {
     listener: i32
     udp4: i32
     udp6: i32
+    /// `Config.source`: every socket that leaves the device is bound to it.
+    via: Option<Addr>
     trackers: Vec<Tracker>
     /// The tracker a private torrent announces to.
     tracker_in_use: u64
@@ -121,6 +125,9 @@ fn new_peer_id() -> [u8; 20] needs { Sys } {
 /// Parses the link and opens the local server; none for a bad link or no sockets.
 pub fn Engine.open(move config: Config) -> Option<Engine> needs { Sys } {
     let .Some(link) = parse_link(config.link) else { return .None }
+    // A source that cannot be read must not become "any way out".
+    let via = Addr.parse(config.source, 0)
+    if !config.source.is_empty() && !(via is .Some(from) && !from.v6) { return .None }
     let .Some((listener, port)) = listen_loopback() else { return .None }
     let secret: [u8; 16] = [0; 16]
     fill_random(mut secret)
@@ -140,8 +147,9 @@ pub fn Engine.open(move config: Config) -> Option<Engine> needs { Sys } {
         token: to_hex(secret),
         port,
         listener,
-        udp4: udp_socket(false),
-        udp6: udp_socket(true),
+        udp4: udp_socket(false, via),
+        udp6: udp_socket(true, via),
+        via,
         trackers: [],
         tracker_in_use: 0,
         unresolved: [],
@@ -283,7 +291,7 @@ fn connect_more(mut e: Engine, now: u64) needs { Sys } {
                 || (c.tried != 0 && now - c.tried < 30_000 * c.fails.to_u64()) { continue }
             if connected_to(e, c.addr) || !allowed(e, c.addr) { continue }
             e.candidates[i].tried = now
-            let fd = tcp_connect(c.addr)
+            let fd = tcp_connect(c.addr, e.via)
             if fd < 0 {
                 e.candidates[i].fails += 1
                 continue

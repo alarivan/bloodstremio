@@ -35,7 +35,7 @@ bloodstremio subtitles VALUE               off, auto or a language; small medium
                                            outline shadow box (player open)
 bloodstremio audio LANGUAGE                e.g. en, ja; auto for the default (player open)
 bloodstremio settings                      open the settings screen
-bloodstremio set NAME VALUE                autoplay on|off, links on|off (Watch on), torrents on|off,
+bloodstremio set NAME VALUE                autoplay on|off, links on|off (Watch on), torrents off|vpn|on,
                                            skip button|auto|off, audio original|en|ja...,
                                            subtitles off|en|ja...
 bloodstremio row TITLE on|off              show or hide a Home row, e.g. Upcoming
@@ -475,7 +475,8 @@ fn tv(command: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fa
 /// TV cannot be asked.
 fn torrents_on() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     try {
-        tv("cat /sdcard/Android/data/$PACKAGE/files/torrents 2>/dev/null || true")?.trim() == "on"
+        let mode = tv("cat /sdcard/Android/data/$PACKAGE/files/torrents 2>/dev/null || true")?
+        mode.trim() == "on" || mode.trim() == "vpn"
     } catch {
         Failed { .. } => return false
     }

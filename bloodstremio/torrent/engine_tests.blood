@@ -165,7 +165,7 @@ test "silent peers and a size liar do not keep the metadata from arriving" {
 
 /// A client connected to the engine's local server.
 fn dial(e: Engine) -> i32 needs { Sys } {
-    let fd = tcp_connect(Addr.v4(127, 0, 0, 1, e.port))
+    let fd = tcp_connect(Addr.v4(127, 0, 0, 1, e.port), .None)
     let fds: Vec<PollFd> = [PollFd { fd, events: POLLOUT, revents: 0 }]
     let _ = Sys.poll(mut fds.items.slice_mut(0, 1), 1000)
     fd

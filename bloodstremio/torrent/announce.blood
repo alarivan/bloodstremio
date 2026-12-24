@@ -100,7 +100,7 @@ fn start_announce(mut e: Engine, i: u64, now: u64) needs { Sys } {
         send_udp(mut e, i, now)
         return
     }
-    let fd = tcp_connect(e.trackers[i].addr)
+    let fd = tcp_connect(e.trackers[i].addr, e.via)
     if fd < 0 {
         tracker_failed(mut e, i, now)
         return

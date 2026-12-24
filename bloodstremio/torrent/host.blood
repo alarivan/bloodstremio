@@ -3,15 +3,16 @@
 /// never two at once.
 namespace bloodstremio.torrent
 
-/// `config` is three lines: the link, the cache directory, the most bytes the cache may take.
+/// `config` is four lines: the link, the cache directory, the most bytes the cache may take, and
+/// `Config.source` (empty for none).
 /// Writes the local URL into `url` and returns a handle; 0 for a bad link or no socket.
 pub fn host_open(config: [u8], mut url: [u8]) -> u64 needs { Sys } {
     let text = std.text.from_utf8_slice(config) catch { std.Malformed { .. } => return 0 }
     let lines = text.split("\n")
-    if lines.len() != 3 { return 0 }
+    if lines.len() != 4 { return 0 }
     let parsed: Option<u64> = try std.num.parse_u64(lines[2])
     let .Some(max) = parsed else { return 0 }
-    let .Some(engine) = Engine.open(Config { link: lines[0].clone(), dir: lines[1].clone(), max_bytes: max }) else { return 0 }
+    let .Some(engine) = Engine.open(Config { link: lines[0].clone(), dir: lines[1].clone(), max_bytes: max, source: lines[3].clone() }) else { return 0 }
     let at = engine.url()
     let bytes = std.bytes.of_str(at)
     if bytes.len() > url.len() {
