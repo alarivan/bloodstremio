@@ -122,8 +122,7 @@ final class RemoteCommands {
         key();
         if (!awake()) throw new Cannot("Turn the TV on first.");
         boolean blocked = onMain(() -> {
-            // Android 10 and later let an app open itself only while it is on screen.
-            if (Build.VERSION.SDK_INT >= 29 && HomeActivity.current == null && PlayerActivity.current == null) return true;
+            if (hidden()) return true;
             HomeActivity.pending = Stremio.bytes(update.toString());
             context.startActivity(new Intent(context, HomeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return false;
@@ -131,15 +130,24 @@ final class RemoteCommands {
         if (blocked) throw new Cannot("Open Bloodstremio on the TV first.");
     }
 
+    /** Whether the app may not bring anything forward: Android 10 and later need it on screen. UI thread. */
+    private static boolean hidden() {
+        return Build.VERSION.SDK_INT >= 29
+                && (HomeActivity.current == null || !HomeActivity.current.started)
+                && (PlayerActivity.current == null || !PlayerActivity.current.started);
+    }
+
     private void control(String action, long seconds, String value) throws Cannot {
         String cmd = action.equals("seek") ? "seekby" : action;
-        boolean playing = onMain(() -> {
+        boolean starts = cmd.equals("resume") || cmd.equals("next") || cmd.equals("previous");
+        String refused = onMain(() -> {
             PlayerActivity player = PlayerActivity.current;
-            if (player == null) return false;
+            if (player == null) return "Nothing is playing.";
+            if (starts && hidden()) return "Open Bloodstremio on the TV first.";
             player.control(cmd, seconds * 1000, value);
-            return true;
+            return "";
         });
-        if (!playing) throw new Cannot("Nothing is playing.");
+        if (!refused.isEmpty()) throw new Cannot(refused);
     }
 
     private JSONObject status() throws Cannot {

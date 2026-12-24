@@ -13,7 +13,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.net.URLConnection;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,32 +32,41 @@ final class Pictures {
         }
     };
     // UI thread only.
-    private final Set<String> asked = new HashSet<>();
+    private final Map<String, Set<View>> asked = new HashMap<>();
     private final ExecutorService net = Executors.newFixedThreadPool(3);
     private final Handler main = new Handler(Looper.getMainLooper());
 
     /** The picture if it is here; otherwise it is fetched and {@code view} redrawn. UI thread. */
     Bitmap get(String url, int width, View view) {
         Bitmap b = cache.get(url);
-        if (b == null && url.startsWith("https://") && asked.add(url)) {
+        if (b == null && url.startsWith("https://")) {
+            Set<View> waiting = asked.get(url);
+            // The same poster can stand in two rows: each is redrawn.
+            if (waiting != null) {
+                waiting.add(view);
+                return null;
+            }
+            asked.put(url, waiting = new HashSet<>());
+            waiting.add(view);
             net.execute(() -> {
                 Bitmap made = load(url, width);
                 main.post(() -> {
                     if (made == null) {
                         // Asked for again later, not on every draw.
-                        main.postDelayed(() -> {
-                            asked.remove(url);
-                            view.invalidate();
-                        }, 20_000);
+                        main.postDelayed(() -> redraw(url), 20_000);
                         return;
                     }
                     cache.put(url, made);
-                    asked.remove(url);
-                    view.invalidate();
+                    redraw(url);
                 });
             });
         }
         return b;
+    }
+
+    private void redraw(String url) {
+        Set<View> waiting = asked.remove(url);
+        if (waiting != null) for (View view : waiting) view.invalidate();
     }
 
     private static Bitmap load(String url, int width) {

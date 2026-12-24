@@ -769,6 +769,8 @@ pub fn stream_addons(addons: Vec<Service>, kind: str, video: str) -> Vec<Service
     let out: Vec<Service> = []
     if video == "" || video.contains("/") || video.contains("?") || video.contains("#") || video.contains(" ") { return out }
     for a in addons {
+        // Stremio's "where to watch" addon is for clients it has authorised, and this is not one.
+        if a.base.contains("://watchhub.strem.io") { continue }
         let kind_ok = a.types.len() == 0 || a.types.contains(kind)
         if !kind_ok || !accepts(a.prefixes, video) { continue }
         let service = copy_service(a)
@@ -806,8 +808,9 @@ pub fn release_tag(filename: str) -> str {
     ""
 }
 
-/// An addon's streams; only those a player can open by URL.
-pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u64, total: u64) -> SourceBatch fails { std.json.Bad } {
+/// An addon's streams: those a player can open by URL and, with `links`, pages to watch on another
+/// service.
+pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u64, total: u64, links: bool) -> SourceBatch fails { std.json.Bad } {
     let out = SourceBatch { video: video.clone(), rank, total }
     let .Some(list) = std.json.Cursor.new(reply).opt_field("streams")? else { out.failed = true; return out }
     let streams = list
@@ -815,6 +818,20 @@ pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u6
         let url = s.opt_str("url")? ?? ""
         if !url.starts_with("http") {
             if s.opt_field("infoHash")? is .Some(_) { out.torrents += 1 }
+            // Web pages only: anything else an addon names could start something on the device.
+            let link = s.opt_str("externalUrl")? ?? ""
+            if links && link.starts_with("https://") && link.len() <= 2000 {
+                let service = cut((s.opt_str("name")? ?? addon_name.clone()).replace("\n", " "), 60)
+                out.list.push(Source {
+                    addon: addon_id.clone()
+                    provider: addon_name.clone()
+                    name: "Watch on $service"
+                    detail: cut(s.opt_str("description")? ?? (s.opt_str("title")? ?? ""), DESCRIPTION_BYTES)
+                    url: move link
+                    binge: "external:$service"
+                    external: true
+                })
+            }
             continue
         }
         let binge = ""
@@ -823,6 +840,11 @@ pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u6
             if binge.is_empty() { binge = release_tag(hints.str_or("filename", "") ?? "") }
         }
         let detail = s.opt_str("description")? ?? (s.opt_str("title")? ?? "")
+        // Neither a group nor a resolution: what the source says of itself tells it from the others,
+        // so a phone's pick is the one the TV plays.
+        if binge.is_empty() && !detail.is_empty() {
+            binge = cut("${s.opt_str("name")? ?? addon_name.clone()} $detail".replace("\n", " ").replace("\r", " ").replace("\t", " "), 200)
+        }
         out.list.push(Source {
             addon: addon_id.clone()
             provider: addon_name.clone()

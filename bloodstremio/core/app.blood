@@ -339,7 +339,11 @@ pub fn App.update(mut s: App, move u: Update) {
     if std.mem.take(mut u.found) is .Some(found) { s.take_found(move found) }
     if std.mem.take(mut u.phones) is .Some(phones) { s.phones = move phones }
     // An agent's intent leaves the pairing screen, and pairing closes with it.
-    if s.screen is .Phone && (!u.screen.is_empty() || u.open is .Some) { s.effects.push(Effect { op: "pairing_close", id: "" }) }
+    if s.screen is .Phone && (!u.screen.is_empty() || u.open is .Some) {
+        s.effects.push(Effect { op: "pairing_close", id: "" })
+        // Back from what opens must not return to a pairing page that no longer pairs.
+        s.screen = .Settings
+    }
     if u.offline is .Some(lost) {
         s.offline = lost
         // Details that failed to load without a connection are asked for again.
@@ -372,6 +376,10 @@ pub fn App.update(mut s: App, move u: Update) {
         s.title.asked_addon = o.addon.clone()
         s.title.asked_binge = o.binge.clone()
         s.title.asked_position = o.position
+        // A film's sources were asked for before the phone's choice was known.
+        if o.binge.starts_with("external:") {
+            for i in 0..s.effects.len() { if s.effects[i].op == "sources" { s.effects[i].label = "links" } }
+        }
     }
     // Back on screen after the player: the title's progress may have moved.
     if s.screen is .Title {

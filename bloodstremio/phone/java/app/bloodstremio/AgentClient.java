@@ -57,6 +57,8 @@ final class AgentClient {
 
     void post(String url, String body, long round) {
         String key = preferences.getString("key", "");
+        // A late answer may still ask after the screen has closed.
+        if (net.isShutdown()) return;
         net.execute(() -> {
             int status = 0;
             String reply = "";

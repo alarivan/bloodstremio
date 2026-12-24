@@ -1,8 +1,11 @@
 package app.bloodstremio;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.net.Uri;
 import android.util.Log;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -35,6 +38,10 @@ final class HomeLoader {
     private final ExecutorService net = Executors.newFixedThreadPool(4);
     private final ExecutorService refresher = Executors.newSingleThreadExecutor();
     private final ExecutorService finder = Executors.newSingleThreadExecutor();
+    /** Account changes, never cut short: leaving the screen must not lose what the viewer chose. */
+    private static final ExecutorService writer = Executors.newSingleThreadExecutor();
+    /** UI thread only. */
+    private boolean closed;
     /** The latest search asked for; an earlier one stops waiting. */
     private volatile int searches;
     // UI thread only.
@@ -75,7 +82,7 @@ final class HomeLoader {
     /** Refetches the account's home when it is older than half a minute, or at once with `now`. */
     void refresh(boolean now) {
         String key = Account.key(screen);
-        if (key == null) return;
+        if (key == null || closed) return;
         if (refreshing) {
             stale |= now; // what was fetched may miss a change made meanwhile
             return;
@@ -114,6 +121,7 @@ final class HomeLoader {
     }
 
     void close() {
+        closed = true;
         net.shutdownNow();
         refresher.shutdownNow();
         finder.shutdownNow();
@@ -220,6 +228,7 @@ final class HomeLoader {
 
     /** What a screen asked for (`bloodstremio.core.Effect`), from the UI thread. */
     void effect(JSONObject e) {
+        if (closed) return;
         String kind = e.optString("kind"), id = e.optString("id"), video = e.optString("video");
         switch (e.optString("op")) {
             case "accent": Theme.setAccent(screen, id); break;
@@ -234,11 +243,13 @@ final class HomeLoader {
             case "title": title(kind, id); break;
             case "sources":
                 int of = account;
-                net.execute(() -> Stremio.sources(screen, kind, video, net, batch -> {
+                boolean links = e.optString("label").equals("links");
+                net.execute(() -> Stremio.sources(screen, kind, video, links, net, batch -> {
                     if (of == account) session.deliver(batch);
                 }));
                 break;
             case "play": play(e); break;
+            case "open": open(e.optString("url")); break;
             case "write": change(kind, id, e.optString("label"), e.optString("poster"), video); break;
             default: session.host.effect(e);
         }
@@ -306,7 +317,7 @@ final class HomeLoader {
     /** The title page (cached one first) and the account's state of it. */
     private void title(String kind, String id) {
         String key = Account.key(screen);
-        if (key == null) return;
+        if (key == null || closed) return;
         int of = account;
         net.execute(() -> {
             File cached = new File(cache, "title-" + Http.name(id));
@@ -348,6 +359,17 @@ final class HomeLoader {
         }
     }
 
+    /** Another service's page for a title, in its app when it has one. */
+    private void open(String url) {
+        // Checked in Blood too: an addon names this.
+        if (!url.startsWith("https://")) return;
+        try {
+            screen.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(screen, "Nothing on this device opens that", Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void play(JSONObject e) {
         Intent intent = new Intent(screen, PlayerActivity.class)
                 .putExtra("url", e.optString("url"))
@@ -368,7 +390,7 @@ final class HomeLoader {
     private void change(String kind, String id, String name, String poster, String what) {
         String key = Account.key(screen);
         if (key == null) return;
-        refresher.execute(() -> {
+        writer.execute(() -> {
             try {
                 byte[] now = bytes(Stremio.now());
                 byte[] item = Brain.digest(Brain.FIRST_ITEM, Stremio.library(key, id), null, null);
@@ -412,7 +434,7 @@ final class HomeLoader {
     /** Shows an update and caches it, unless the account changed meanwhile. */
     private void keep(String name, byte[] update, int of) {
         screen.runOnUiThread(() -> {
-            if (of != account) return;
+            if (of != account || closed) return;
             session.deliver(update);
             refresher.execute(() -> write(name, update));
         });

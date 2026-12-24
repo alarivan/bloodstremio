@@ -17,7 +17,7 @@ pub struct Saved {
 }
 
 /// `start` (width, saved, text: the phone's name, line: the agent's setup, status: `key` when one is
-/// kept, now), `update` (line: the loader's update), `tick` (once a second while on screen), `tap`
+/// kept, now), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen), `tap`
 /// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost`,
 /// `found` (host, port), `model` (status), `said` (text), `said_failed`, `agent` (port: the request,
 /// status: the HTTP status, text: the body), `agent_key` (status: `key` when one is kept), `typed`
@@ -230,6 +230,7 @@ pub fn back(mut a: App) {
 
 pub fn App.event(mut a: App, e: Event) {
     match e.t {
+        "width" => if e.width > 200.0 { a.width = e.width }
         "start" => {
             if e.width > 200.0 { a.width = e.width }
             if bloodstremio.remote.is_name(e.text) { a.device = e.text.clone() }
@@ -271,6 +272,7 @@ pub fn App.event(mut a: App, e: Event) {
         "lost" => {
             a.online = false
             let pairing = waiting(a, "pair")
+            if waiting(a, "play") { a.note = "Couldn't reach ${a.saved.name}." }
             a.pending = Map.new<u64, str>()
             if pairing { a.note = "Couldn't reach the TV. Is your phone on the same Wi-Fi?"; unpaired(mut a) }
             if a.on_tv() { effect(mut a, "find") }
@@ -302,12 +304,13 @@ fn deliver(mut a: App) {
     for e in out {
         // The TV's home shows details of the focused poster; the phone has no such place.
         if e.op == "meta" { continue }
-        if e.op == "play" {
+        let starts = e.op == "play" || e.op == "open"
+        if starts {
             played = e.id.clone()
             label = e.label.clone()
         }
-        if e.op == "play" && a.on_tv() {
-            a.note = "Playing ${e.label} on ${a.saved.name}"
+        if starts && a.on_tv() {
+            a.note = "${if e.op == "open" { "Opening" } else { "Playing" }} ${e.label} on ${a.saved.name}"
             request = a.next_id
             send(mut a, bloodstremio.remote.Request {
                 cmd: "play", title: e.id.clone(), kind: e.kind.clone(), video: e.video.clone()
@@ -393,7 +396,10 @@ fn search(mut a: App, query: str) {
     a.tv.screen = .Home
     a.page = .None
     a.note = ""
+    // A failed search is asked again; one already answered is acted on at once.
+    if a.tv.search.failed { a.tv.search.query = "" }
     a.tv.ask(q)
+    if a.tv.search.done && a.tv.search.found == a.tv.search.query { searched(mut a) }
 }
 
 /// Continue Watching and the library, without repeats.

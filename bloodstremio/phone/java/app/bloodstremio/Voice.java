@@ -8,6 +8,8 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
+import android.os.Handler;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -164,8 +166,14 @@ final class Voice implements RecognitionListener {
             case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE:
             case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED:
                 // Often only the language's model is missing, whichever of the two is said.
-                if (Build.VERSION.SDK_INT >= 33 && recognizer != null) recognizer.triggerModelDownload(request());
-                why = "Offline speech for your language isn't on this phone yet. Android has been asked to get it.";
+                why = "Offline speech for your language isn't on this phone. Add it in Android's speech settings.";
+                if (Build.VERSION.SDK_INT >= 33 && recognizer != null) {
+                    recognizer.triggerModelDownload(request());
+                    // Destroying now drops the request before it is sent.
+                    new Handler(Looper.getMainLooper()).postDelayed(recognizer::destroy, 2000);
+                    recognizer = null;
+                    why = "Offline speech for your language isn't on this phone yet. Android has been asked to get it.";
+                }
                 break;
             case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
                 why = "Android's speech service isn't allowed to use the microphone.";

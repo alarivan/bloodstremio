@@ -32,7 +32,8 @@ final class Progress {
         }
     }
 
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    /** One thread for every playback: the last episode's closing write lands before the next one reads. */
+    private static final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Context context;
     private final String key, meta, type, video;
     volatile Episode next, previous;
@@ -133,7 +134,8 @@ final class Progress {
     void close(long position, long duration) {
         io.execute(() -> {
             apply(position, duration, false);
-            if (item != null) {
+            // A video that never played says nothing about where the viewer is.
+            if (item != null && !first) {
                 Episode n = next;
                 byte[] changed = Brain.digest(Brain.STOPPED, item, Stremio.bytes(n == null ? "" : n.video),
                         Stremio.bytes(Stremio.now()));
@@ -148,6 +150,5 @@ final class Progress {
                 if (Session.current != null) Session.current.accountMoved();
             });
         });
-        io.shutdown();
     }
 }

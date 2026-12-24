@@ -400,7 +400,11 @@ fn sources(mut a: App, mut f: Frame) {
         let h: f32 = 0.0
         box(mut b, EDGE, y + 4.0, inner, 0.0, 10.0, CARD)
         let card = b.items.len() - 1
-        if bloodstremio.core.offer_of(s, multiple) is .Some(o) {
+        if s.external {
+            label(mut b, EDGE + 14.0, y + 12.0, inner - 28.0, 22.0, 15.0, 1, TEXT, 0, s.name, "")
+            label(mut b, EDGE + 14.0, y + 34.0, inner - 28.0, 18.0, 12.0, 0, DIM, 0, s.detail, "")
+            h = 68.0
+        } else if bloodstremio.core.offer_of(s, multiple) is .Some(o) {
             box(mut b, EDGE + 10.0, y + 14.0, 48.0, 22.0, 6.0, if o.quality == "4K" { TEXT } else { CHIP })
             label(mut b, EDGE + 10.0, y + 14.0, 48.0, 22.0, 12.0, 1, if o.quality == "4K" { BG } else { TEXT }, 1, o.quality, "")
             if o.cached { line(mut b, EDGE + 6.0, y + 40.0, 56.0, 10.0, 1, GOOD, 1, "Cached") }

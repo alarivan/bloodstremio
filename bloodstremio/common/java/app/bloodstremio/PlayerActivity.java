@@ -101,7 +101,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private PlayerOverlay overlay;
     private String id = "", title = "", url = "", meta = "", type = "", addon = "", binge = "";
     private String error;
-    private boolean started;
+    boolean started;
     private Progress progress;
     private int sinceReport, sincePush;
     private String queuedUrl = "", queuedTitle = "", queuedId = "";
@@ -158,13 +158,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     /** What `adb` and a paired phone ask of the player. UI thread. */
     void control(String cmd, long ms, String value) {
         Log.i(TAG, "control " + cmd + " " + ms);
+        // Behind another screen there is no surface: what starts a video comes back to the front first.
+        if (!started && (cmd.equals("resume") || cmd.equals("next") || cmd.equals("previous"))) {
+            startActivity(new Intent(PlayerActivity.this, PlayerActivity.class));
+        }
         switch (cmd) {
             case "pause": player.pause(); break;
-            case "resume":
-                // Behind another screen there is no surface: come back to the front first.
-                if (!started) startActivity(new Intent(PlayerActivity.this, PlayerActivity.class));
-                player.play();
-                break;
+            case "resume": player.play(); break;
             case "stop": finish(); break;
             case "seek": seekTo(ms); break;
             case "seekby": seekTo(player.getCurrentPosition() + ms); break;
@@ -238,12 +238,14 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         root.addView(view);
         root.addView(overlay);
         setContentView(root);
-        if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) touchScreen();
+        if (PlayerOverlay.touched(this)) touchScreen();
 
         // Only adb and the system hold DUMP.
         // Exported for `adb` (the DUMP holder); Android 14 insists it is said.
         registerReceiver(control, new IntentFilter(CONTROL), Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED);
-        load(getIntent());
+        // Restored after Android ended the process: what was playing then, not what it was started with.
+        Bundle was = saved == null ? null : saved.getBundle("playing");
+        load(was == null ? getIntent() : new Intent().putExtras(was));
         main.post(heartbeat);
     }
 
@@ -502,7 +504,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         overlay.message("Finding " + next.tag + "…");
         String wantAddon = addon, wantBinge = binge, series = meta, kind = type, shownName = title;
         List<JSONObject> found = new ArrayList<>();
-        Stremio.sources(this, kind, next.video, net, batch -> main.post(() -> {
+        Stremio.sources(this, kind, next.video, false, net, batch -> main.post(() -> {
             if (!switching || !series.equals(meta) || batch == null) return;
             try {
                 JSONObject b = new JSONObject(Stremio.text(batch)).getJSONObject("sources");
@@ -807,7 +809,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             report(false);
             tick();
         }
-        if (state == Player.STATE_ENDED) {
+        // Ended while the next episode, already asked for, is still being looked up: wait for it.
+        if (state == Player.STATE_ENDED && !switching) {
             if (autoplay && !cancelled && (!queuedUrl.isEmpty() || progress != null && progress.next != null)) playEpisode(true);
             else finish();
         }
@@ -929,8 +932,29 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         started = true;
     }
 
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        Bundle now = new Bundle();
+        // A subtitle and skip times given by hand belong to the video they came with.
+        if (id.equals(text(getIntent(), "id")) && getIntent().getExtras() != null) now.putAll(getIntent().getExtras());
+        now.putString("url", url);
+        now.putString("title", title);
+        now.putString("id", id);
+        now.putString("meta", meta);
+        now.putString("type", type);
+        now.putString("addon", addon);
+        now.putString("binge", binge);
+        now.putString("next_url", queuedUrl);
+        now.putString("next_title", queuedTitle);
+        now.putString("next_id", queuedId);
+        now.putLong("position", player.getCurrentPosition());
+        out.putBundle("playing", now);
+    }
+
     @Override protected void onStop() {
         started = false;
+        // An episode still being looked up must not start unseen.
+        switching = false;
         player.pause();
         writeState();
         // Home may be all the viewer presses: what was watched must be saved now.

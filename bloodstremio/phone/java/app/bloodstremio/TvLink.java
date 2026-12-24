@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.util.Base64;
 import android.util.Log;
 
+import java.util.ArrayDeque;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -174,6 +175,9 @@ final class TvLink {
         }
     }
 
+    private final ArrayDeque<NsdServiceInfo> unresolved = new ArrayDeque<>();
+    private boolean resolving;
+
     /** Looks for the TV on the network, for when its address changed. UI thread. */
     void find() {
         if (search != null || wanted == null) return;
@@ -186,18 +190,31 @@ final class TvLink {
             @Override public void onDiscoveryStopped(String type) {}
             @Override public void onServiceLost(NsdServiceInfo service) {}
             @Override public void onServiceFound(NsdServiceInfo service) {
-                resolve(nsd, service, pin);
+                main.post(() -> {
+                    unresolved.add(service);
+                    resolveNext(nsd, pin);
+                });
             }
         };
         nsd.discoverServices("_bloodstremio._tcp", NsdManager.PROTOCOL_DNS_SD, search);
         main.postDelayed(this::stopSearch, 10_000);
     }
 
+    /** Android before 13 resolves one service at a time and refuses the rest. UI thread. */
     @SuppressWarnings("deprecation") // The replacement needs Android 14.
-    private void resolve(NsdManager nsd, NsdServiceInfo service, String pin) {
-        nsd.resolveService(service, new NsdManager.ResolveListener() {
-            @Override public void onResolveFailed(NsdServiceInfo s, int error) {}
+    private void resolveNext(NsdManager nsd, String pin) {
+        if (resolving || unresolved.isEmpty()) return;
+        resolving = true;
+        nsd.resolveService(unresolved.poll(), new NsdManager.ResolveListener() {
+            private void done() {
+                main.post(() -> {
+                    resolving = false;
+                    resolveNext(nsd, pin);
+                });
+            }
+            @Override public void onResolveFailed(NsdServiceInfo s, int error) { done(); }
             @Override public void onServiceResolved(NsdServiceInfo s) {
+                done();
                 if (s.getHost() == null) return;
                 String at = s.getHost().getHostAddress();
                 probes.execute(() -> {
@@ -221,5 +238,7 @@ final class TvLink {
             // Never started.
         }
         search = null;
+        unresolved.clear();
+        resolving = false;
     }
 }

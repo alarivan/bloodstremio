@@ -18,9 +18,34 @@
   (Android 12 and newer).
   Turn on [smarter mode](#smarter-mode) and a model does whole requests: "start the show I was
   watching last", "that one in 4K, on the TV".
+- **Watch on** (a setting, off by default): links your addons give to Netflix, Prime Video and other
+  services open there. Stremio's own WatchHub addon isn't used: it is for clients Stremio authorises.
 - **Player:** subtitles and audio, skip intro and recap, next episode.
 
 You need a Stremio account with your addons already installed. It plays links, not torrents. Torrent-only addons need a debrid service configured in them.
+
+## Screenshots
+
+**TV**
+
+<p>
+  <img src="screenshots/tv-home.jpg" width="49%" alt="TV home: Continue Watching with new-episode badges and upcoming episodes">
+  <img src="screenshots/tv-library.jpg" width="49%" alt="TV library with filters and sorting">
+  <img src="screenshots/tv-sources.jpg" width="49%" alt="TV sources: watch on Netflix, Apple TV, Prime Video and others">
+  <img src="screenshots/tv-player.jpg" width="49%" alt="TV player with subtitles and a Skip intro button">
+</p>
+
+**Phone**
+
+<p>
+  <img src="screenshots/phone-home.jpg" width="24%" alt="Phone home, with the field to type or speak a request">
+  <img src="screenshots/phone-sources.jpg" width="24%" alt="Phone sources: watch on Netflix, Apple TV and others">
+  <img src="screenshots/phone-agent.jpg" width="24%" alt="Smarter mode started a show on the TV; the phone is its remote">
+  <img src="screenshots/phone-confirm.jpg" width="24%" alt="Smarter mode asks before removing a title from the library">
+</p>
+
+Taken on emulators with a demo account. The artwork is our own 3D sketches, not official posters. The "Watch on"
+lists are examples, shown with that setting on.
 
 ## Install
 

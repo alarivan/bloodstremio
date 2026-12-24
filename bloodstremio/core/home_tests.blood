@@ -203,7 +203,7 @@ test "the settings change values, hide Home rows and ask the TV to remember them
     // The update row installs the release the platform reports.
     s.update(Update { screen: "settings", release: .Some(Release { installed: 3, available: 4 }) })
     let _ = s.take_effects()
-    for _ in 0..8 { assert s.press(.Down) }
+    for _ in 0..9 { assert s.press(.Down) }
     assert texts(shown(s)).contains("Install version 4")
     assert s.press(.Ok) && ops(s.take_effects()) == "update:"
 }
@@ -417,7 +417,7 @@ test "cards keep the poster the addon serves, and only recent films are in cinem
 
 fn tag_of(name: str) -> str fails { std.json.Bad } {
     let reply = "{\"streams\":[{\"url\":\"https://x/1\",\"behaviorHints\":{\"filename\":\"$name\"}}]}"
-    sources(bytes(reply), "a", "A", "v", 0, 1)?.list[0].binge.clone()
+    sources(bytes(reply), "a", "A", "v", 0, 1, false)?.list[0].binge.clone()
 }
 
 test "the same release is found again in the next episode, whatever its checksum" {
@@ -475,7 +475,7 @@ test "Sign out takes a second press" {
     let s = App {}
     s.update(Update { screen: "settings" })
     let _ = s.take_effects()
-    for _ in 0..9 { assert s.press(.Down) }
+    for _ in 0..10 { assert s.press(.Down) }
     assert s.press(.Ok) && s.take_effects().len() == 0 && texts(shown(s)).contains("Press OK again")
     // Moving away forgets the first press.
     assert s.press(.Up) && s.press(.Down) && s.press(.Ok) && s.take_effects().len() == 0
@@ -541,7 +541,7 @@ test "the phone screen opens and closes pairing, and removing phones takes a sec
     let s = App {}
     s.update(Update { screen: "settings", phones: .Some(Phones { names: ["Galaxy"] }) })
     let _ = s.take_effects()
-    for _ in 0..7 { assert s.press(.Down) }
+    for _ in 0..8 { assert s.press(.Down) }
     assert s.press(.Ok) && s.screen is .Phone && ops(s.take_effects()) == "pairing_open:"
     assert s.press(.Ok) && s.take_effects().len() == 0 && s.press(.Ok) && ops(s.take_effects()) == "unpair:"
     assert s.press(.Back) && s.screen is .Settings && ops(s.take_effects()) == "pairing_close:"
@@ -554,4 +554,25 @@ test "a phone's named source and position win over what the TV remembers" {
     s.update(Update { sources: .Some(offer(0, 1, ["x", "y"])) })
     let played = s.take_effects()
     assert played.len() == 1 && played[0].url == "https://x/y" && played[0].position == 5000
+}
+
+test "a phone's position and link pick end with that start" {
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "movie", id: "tt1", play: true, addon: "a", binge: "external:N", position: 5000 }), mine: .Some(mine_of("")) })
+    // The links are asked for whatever this device's setting.
+    let asked = s.take_effects()
+    let linked: u64 = 0
+    for e in asked { if e.op == "sources" && e.label == "links" { linked += 1 } }
+    assert linked == 1
+    s.update(Update { sources: .Some(offer(0, 1, ["external:N"])) })
+    let _ = s.take_effects()
+    assert s.title.asked_position == 0
+}
+
+test "a second row under one key replaces the first" {
+    let s = App {}
+    s.ask("dune")
+    s.update(found("dune", ["tt1"], false))
+    s.update(found("dune", ["tt2"], true))
+    assert s.search.rows.len() == 1 && s.search.rows[0].cards[0].id == "tt2"
 }

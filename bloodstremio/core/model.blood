@@ -148,8 +148,10 @@ pub struct Source {
     pub detail: str
     pub url: str
     /// Same for the same release across episodes: `bingeGroup`, else the file name from its
-    /// resolution on.
+    /// resolution on. For a link, `external:` and the service's name.
     pub binge: str = ""
+    /// `url` is another service's page to open ("Watch on …"), not something to play here.
+    pub external: bool = false
 }
 
 /// One addon's answer for a video; `rank` of `total` in the account's order.
@@ -196,7 +198,7 @@ pub struct Effect {
     pub id: str = ""
     pub video: str = ""
     pub url: str = ""
-    /// `play`: what the player calls it.
+    /// `play`: what the player calls it. `sources`: `links` lists them whatever the setting.
     pub label: str = ""
     pub position: u64 = 0
     pub addon: str = ""

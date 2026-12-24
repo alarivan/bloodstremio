@@ -1,0 +1,43 @@
+namespace bloodstremio.core
+
+const LINKS: str = "{\"streams\":[{\"name\":\"Netflix\",\"title\":\"Subscription\",\"externalUrl\":\"https://www.netflix.com/title/1\"},{\"name\":\"Bad\",\"externalUrl\":\"intent://x#Intent;end\"},{\"name\":\"1080p\",\"url\":\"https://x/v.mp4\"}]}"
+
+fn link_bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+fn linked() -> TitleView fails { std.json.Bad } {
+    let t = TitleView { card: Card { id: "tt1", kind: "movie", name: "Film" }, sources_for: "tt1" }
+    let batch = sources(link_bytes(LINKS), "a", "Addon", "tt1", 0, 1, true)?
+    t.batches = [move batch]
+    t
+}
+
+test "a link to another service is listed, opened by hand, and never played or picked" {
+    let t = linked()?
+    let list = t.batches[0].list.view_of()
+    // The address that is not a web page is dropped.
+    assert list.len() == 2 && list[0].name == "Watch on Netflix" && list[0].external && !list[1].external
+    let out: Vec<Effect> = []
+    play_source(t, t.sources()[0], mut out)
+    assert out.len() == 1 && out[0].op == "open" && out[0].url == "https://www.netflix.com/title/1"
+    // Play picks the first that plays here.
+    let effects: Vec<Effect> = []
+    press_button(mut t, .Play, mut effects)
+    assert effects.len() == 1 && effects[0].op == "play" && effects[0].url == "https://x/v.mp4"
+    // With links alone, Play stays where it is and moves to the list.
+    let only = TitleView { card: Card { id: "tt1", kind: "movie" }, sources_for: "tt1" }
+    let batch = sources(link_bytes("{\"streams\":[{\"name\":\"Netflix\",\"externalUrl\":\"https://n/1\"}]}"), "a", "Addon", "tt1", 0, 1, true)?
+    only.batches = [move batch]
+    let none: Vec<Effect> = []
+    press_button(mut only, .Play, mut none)
+    assert only.buttons().len() == 1 && none.len() == 0 && only.pane is .List
+}
+
+test "links are listed only when the setting is on" {
+    assert sources(link_bytes(LINKS), "a", "Addon", "tt1", 0, 1, false)?.list.len() == 1
+}
+
+test "the unauthorised where-to-watch addon is not asked" {
+    let addons: Vec<Service> = [Service { base: "https://watchhub.strem.io", id: "w" }, Service { base: "https://other.example", id: "o" }]
+    let asked = stream_addons(addons, "movie", "tt1")
+    assert asked.len() == 1 && asked[0].id == "o"
+}

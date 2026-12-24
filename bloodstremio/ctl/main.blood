@@ -35,7 +35,7 @@ bloodstremio subtitles VALUE               off, auto or a language; small medium
                                            outline shadow box (player open)
 bloodstremio audio LANGUAGE                e.g. en, ja; auto for the default (player open)
 bloodstremio settings                      open the settings screen
-bloodstremio set NAME VALUE                autoplay on|off, skip button|auto|off,
+bloodstremio set NAME VALUE                autoplay on|off, links on|off (Watch on), skip button|auto|off,
                                            audio original|en|ja..., subtitles off|en|ja...
 bloodstremio row TITLE on|off              show or hide a Home row, e.g. Upcoming
 bloodstremio update                        install the newest release on the TV
@@ -219,6 +219,8 @@ fn find_sources(kind: str, video: str) -> Found needs { std.sys.Env, std.sys.Fs,
     let found = Found { sources: [], torrent_only: 0 }
     for addon in account_addons("stream")? {
         if !serves(addon.types.view_of(), addon.prefixes.view_of(), kind, video) { continue }
+        // Stremio's "where to watch" addon is for clients it has authorised, as the app skips it too.
+        if addon.base.contains("://watchhub.strem.io") { continue }
         // One addon failing must not hide the others' sources.
         try {
             let reply = fetch("${addon.base}/stream/$kind/$video.json", "")?

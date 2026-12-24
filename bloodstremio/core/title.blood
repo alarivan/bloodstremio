@@ -44,7 +44,12 @@ pub struct TitleView {
     pub asked_position: u64 = 0
 }
 
-pub fn TitleView.is_series(t: TitleView) -> bool { t.card.kind != "movie" }
+pub fn TitleView.is_series(t: TitleView) -> bool {
+    if t.card.kind == "movie" { return false }
+    // A channel or live event has no episodes: it plays like a film.
+    if t.card.kind != "series" && t.page is .Some(p) && p.videos.len() == 0 { return false }
+    true
+}
 
 /// Season numbers in the order shown.
 pub fn TitleView.seasons(t: TitleView) -> Vec<u64> {
@@ -91,7 +96,8 @@ pub fn TitleView.resume_video(t: TitleView) -> str {
 
 pub fn TitleView.buttons(t: TitleView) -> Vec<Button> {
     let out: Vec<Button> = []
-    if !t.resume_video().is_empty() { out.push(.Play) }
+    let video = t.resume_video()
+    if !video.is_empty() { out.push(.Play) }
     if t.mine is .Some { out.push(.Library) }
     out
 }
@@ -123,7 +129,9 @@ pub fn open_sources(mut t: TitleView, video: str, mut effects: Vec<Effect>) {
     t.batches = []
     t.source = 0
     t.pane = .List
-    effects.push(Effect { op: "sources", kind: t.card.kind.clone(), id: t.card.id.clone(), video: video.clone() })
+    // A phone that picked a link needs links listed, whatever this device's own setting.
+    let label = if t.asked_binge.starts_with("external:") { "links" } else { "" }
+    effects.push(Effect { op: "sources", kind: t.card.kind.clone(), id: t.card.id.clone(), video: video.clone(), label })
 }
 
 pub fn close_sources(mut t: TitleView) {
@@ -141,12 +149,19 @@ pub fn resume_at(t: TitleView, video: str) -> u64 {
     0
 }
 
+/// The first source that plays here: a link to another service is only ever chosen by hand.
+fn first_playable(t: TitleView) -> Option<u64> {
+    let list = t.sources()
+    for i in 0..list.len() { if !t.batches[list[i].batch].list[list[i].index].external { return .Some(i) } }
+    .None
+}
+
 pub fn play_source(t: TitleView, at: SourceAt, mut effects: Vec<Effect>) {
     let source = t.batches[at.batch].list[at.index]
     let tag = t.episode_tag(t.sources_for)
     let name = if t.page is .Some(p) { p.card.name.clone() } else { t.card.name.clone() }
     effects.push(Effect {
-        op: "play"
+        op: if source.external { "open" } else { "play" }
         kind: t.card.kind.clone()
         id: t.card.id.clone()
         video: t.sources_for.clone()
@@ -191,15 +206,20 @@ fn play_asked(mut t: TitleView, mut effects: Vec<Effect>) {
     let pick: Option<u64> = if asked { find_source(t, t.asked_addon, t.asked_binge) } else { remembered(t) }
     if pick is .None && t.pending() > 0 {
         let preferred = asked || (t.mine is .Some(m) && !m.binge.is_empty())
-        let first_answered = t.batches.len() > 0 && t.batches[0].rank == 0 && !t.batches[0].list.is_empty()
+        // Every addon before the one that would play has answered, empty answers included.
+        let first_answered = if first_playable(t) is .Some(i) { let b = t.sources()[i].batch; t.batches[b].rank == b } else { false }
         if preferred || !first_answered { return }
     }
     let list = t.sources()
     t.play_now = false
-    let at = pick ?? 0
+    // A phone that asked for a link gets that link or nothing.
+    if pick is .None && t.asked_binge.starts_with("external:") { return }
+    let at = pick ?? (first_playable(t) ?? list.len())
     if at < list.len() {
         t.source = at
         play_source(t, list[at], mut effects)
+        // The phone's position was for this one start; later ones resume from the account.
+        t.asked_position = 0
     }
 }
 
@@ -229,6 +249,10 @@ pub fn TitleView.press(mut t: TitleView, key: Key, mut effects: Vec<Effect>) -> 
     t.moved = true
     t.autoplay = false
     t.play_now = false
+    // The remote takes over from whatever a phone asked for.
+    t.asked_position = 0
+    t.asked_binge = ""
+    t.asked_addon = ""
     if key is .Back {
         // Back from an episode's sources returns to the episodes.
         if !t.sources_for.is_empty() && t.is_series() { close_sources(mut t); return true }
@@ -287,7 +311,9 @@ pub fn press_button(mut t: TitleView, button: Button, mut effects: Vec<Effect>) 
             let video = t.resume_video()
             if t.sources_for == video {
                 let list = t.sources()
-                if list.len() > 0 { play_source(t, list[remembered(t) ?? 0], mut effects) }
+                let at = remembered(t) ?? (first_playable(t) ?? list.len())
+                // Only links to other services: show them, for a choice by hand.
+                if at < list.len() { play_source(t, list[at], mut effects) } else if list.len() > 0 { t.pane = .List }
             } else {
                 place_on(mut t, video)
                 t.moved = false
@@ -350,7 +376,7 @@ fn add_batch(mut t: TitleView, b: SourceBatch) {
 fn copy_batch(b: SourceBatch) -> SourceBatch {
     let list: Vec<Source> = []
     for s in b.list {
-        list.push(Source { addon: s.addon.clone(), provider: s.provider.clone(), name: s.name.clone(), detail: s.detail.clone(), url: s.url.clone(), binge: s.binge.clone() })
+        list.push(Source { addon: s.addon.clone(), provider: s.provider.clone(), name: s.name.clone(), detail: s.detail.clone(), url: s.url.clone(), binge: s.binge.clone(), external: s.external })
     }
     SourceBatch { video: b.video.clone(), rank: b.rank, total: b.total, list: move list, torrents: b.torrents, failed: b.failed }
 }

@@ -77,7 +77,11 @@ pub fn App.take_found(mut s: App, move f: Found) {
         // A new answer starts at its first poster, not where the last query's row was left.
         let key = f.rows[i].key.clone()
         s.cols.insert(move key, 0)
-        s.search.rows.push(pull_row(mut f.rows, i))
+        // One row a key, the newest: the same addon installed twice, or a search asked again.
+        let row = pull_row(mut f.rows, i)
+        let at = s.search.rows.len()
+        for k in 0..s.search.rows.len() { if s.search.rows[k].key == row.key { at = k } }
+        if at < s.search.rows.len() { let _ = std.mem.replace(mut s.search.rows[at], move row) } else { s.search.rows.push(move row) }
     }
     s.search.done = f.done
     s.search.failed = f.failed

@@ -1,7 +1,9 @@
 package app.bloodstremio;
 
+import android.app.UiModeManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -84,12 +86,26 @@ final class PlayerOverlay extends View {
         super(context);
         this.prefs = prefs;
         theme = new Theme(context);
-        fingers = context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
+        fingers = touched(context);
         if (fingers) H = 480;
         size(16f / 9);
         played = new LinearGradient(0, 0, 1, 0, theme.accent, theme.bright, Shader.TileMode.CLAMP);
         edge = new LinearGradient(PANEL, 0, PANEL + 30, 0, 0x88000000, 0, Shader.TileMode.CLAMP);
     }
+
+    /** Whether the screen is worked by touch. Some TVs, emulated ones among them, claim a touchscreen. */
+    static boolean touched(Context context) {
+        return context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+                && context.getSystemService(UiModeManager.class).getCurrentModeType() != Configuration.UI_MODE_TYPE_TELEVISION;
+    }
+
+    /** The middle of the transport buttons: the screen's, unless the pills on the left reach it. */
+    private float middle() { return Math.max(W / 2, MARGIN + 398); }
+
+    /** Too narrow for the skip button and the time left side by side with the transport. */
+    private boolean narrow() { return W < 1000; }
+
+    private float actionX() { return W - MARGIN - (narrow() ? 88 : 200); }
 
     private void size(float aspect) {
         W = H * aspect;
@@ -370,7 +386,9 @@ final class PlayerOverlay extends View {
             case MimeTypes.AUDIO_TRUEHD: return "TrueHD";
             case MimeTypes.APPLICATION_SUBRIP: return "SRT";
             case MimeTypes.TEXT_SSA: return "ASS";
-            default: return mime.substring(mime.indexOf('/') + 1).replace("vnd.", "").toUpperCase(Locale.ROOT);
+            case MimeTypes.TEXT_VTT: case MimeTypes.APPLICATION_MP4VTT: return "VTT";
+            case MimeTypes.APPLICATION_TX3G: return "MP4 text";
+            default: return mime.substring(mime.indexOf('/') + 1).replace("vnd.", "").replace("x-", "").toUpperCase(Locale.ROOT);
         }
     }
 
@@ -440,11 +458,11 @@ final class PlayerOverlay extends View {
         button(c, SUBS, MARGIN + 61, 122, 36, subtitles);
         button(c, AUDIO, MARGIN + 194, 124, 36, audio);
         button(c, SETTINGS, MARGIN + 284, 36, 36, "");
-        if (series) button(c, PREVIOUS, W / 2 - 64, 42, 42, "");
-        button(c, PLAY, W / 2, 54, 54, "");
-        if (series) button(c, NEXT, W / 2 + 64, 42, 42, "");
-        if (action != null) button(c, ACTION, right - 200, 176, 36, action);
-        label(c, minutes, right, BASE - 62, 14, WHITE, Paint.Align.RIGHT, 100);
+        if (series) button(c, PREVIOUS, middle() - 64, 42, 42, "");
+        button(c, PLAY, middle(), 54, 54, "");
+        if (series) button(c, NEXT, middle() + 64, 42, 42, "");
+        if (action != null) button(c, ACTION, actionX(), 176, 36, action);
+        if (action == null || !narrow()) label(c, minutes, right, BASE - 62, 14, WHITE, Paint.Align.RIGHT, 100);
     }
 
     private void button(Canvas c, int id, float x, float w, float h, String name) {
@@ -603,14 +621,13 @@ final class PlayerOverlay extends View {
         if (x < MARGIN + 60 && y < 84) return CLOSE;
         if (!cast.isEmpty() && x >= W - MARGIN - 220 && y < 80) return CAST;
         if (Math.abs(y - (BASE - 53)) > 34) return NONE;
-        float right = W - MARGIN;
         if (Math.abs(x - (MARGIN + 61)) <= 63) return SUBS;
         if (Math.abs(x - (MARGIN + 194)) <= 64) return AUDIO;
         if (Math.abs(x - (MARGIN + 284)) <= 26) return SETTINGS;
-        if (series && Math.abs(x - (W / 2 - 64)) <= 30) return enabled(PREVIOUS) ? PREVIOUS : NONE;
-        if (Math.abs(x - W / 2) <= 34) return PLAY;
-        if (series && Math.abs(x - (W / 2 + 64)) <= 30) return enabled(NEXT) ? NEXT : NONE;
-        if (action != null && Math.abs(x - (right - 200)) <= 90) return ACTION;
+        if (series && Math.abs(x - (middle() - 64)) <= 30) return enabled(PREVIOUS) ? PREVIOUS : NONE;
+        if (Math.abs(x - middle()) <= 34) return PLAY;
+        if (series && Math.abs(x - (middle() + 64)) <= 30) return enabled(NEXT) ? NEXT : NONE;
+        if (action != null && Math.abs(x - actionX()) <= 90) return ACTION;
         return NONE;
     }
 

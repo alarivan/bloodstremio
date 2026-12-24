@@ -9,6 +9,8 @@ pub struct Settings {
     pub skip: str = "button"
     pub audio: str = "en"
     pub subtitles: str = "en"
+    /// Whether sources also list links to watch on other services.
+    pub links: str = "off"
     /// Keys of the Home rows not shown.
     pub hidden: Vec<str> = []
     /// Who is signed in.
@@ -16,9 +18,9 @@ pub struct Settings {
 }
 
 /// The rows of the settings list, top to bottom.
-@derive(Copy, Eq) pub enum Setting { Autoplay, Skip, Audio, Subtitles, Accent, Upcoming, Rows, Phones, Update, SignOut }
+@derive(Copy, Eq) pub enum Setting { Autoplay, Skip, Audio, Subtitles, Accent, Upcoming, Rows, Links, Phones, Update, SignOut }
 
-pub const SETTINGS: u64 = 10
+pub const SETTINGS: u64 = 11
 
 pub fn setting_at(i: u64) -> Setting {
     match i {
@@ -29,8 +31,9 @@ pub fn setting_at(i: u64) -> Setting {
         4 => .Accent
         5 => .Upcoming
         6 => .Rows
-        7 => .Phones
-        8 => .Update
+        7 => .Links
+        8 => .Phones
+        9 => .Update
         _ => .SignOut
     }
 }
@@ -44,6 +47,7 @@ pub fn Setting.label(s: Setting) -> str {
         .Accent => "Accent colour"
         .Upcoming => "Show Upcoming"
         .Rows => "Home rows"
+        .Links => "Watch on links"
         .Phones => "Phone remote"
         .Update => "Update"
         .SignOut => "Sign out"
@@ -98,6 +102,7 @@ pub fn App.value(s: App, setting: Setting) -> str {
         .Subtitles => language_name(s.settings.subtitles)
         .Accent => accent_label(s.accent)
         .Upcoming => if s.hides(UPCOMING_KEY) { "Off" } else { "On" }
+        .Links => if s.settings.links == "on" { "On" } else { "Off" }
         .Rows => {
             let rows = s.home_rows()
             let shown: u64 = 0
@@ -140,11 +145,12 @@ fn remember(mut s: App, name: str, value: str) {
     s.effects.push(Effect { op: "set", id: name.clone(), label: value.clone() })
 }
 
-/// Sets `autoplay`, `skip`, `audio`, `subtitles` or `accent` by name; `false` when there is no such
+/// Sets `autoplay`, `skip`, `audio`, `subtitles`, `links` or `accent` by name; `false` when there is no such
 /// setting or value.
 pub fn set_value(mut s: App, name: str, value: str) -> bool {
     match name {
         "autoplay" => { if value != "on" && value != "off" { return false } ; s.settings.autoplay = value.clone() }
+        "links" => { if value != "on" && value != "off" { return false } ; s.settings.links = value.clone() }
         "skip" => { if value != "button" && value != "auto" && value != "off" { return false } ; s.settings.skip = value.clone() }
         "audio" => { if !offers(SPOKEN, value) { return false } ; s.settings.audio = value.clone() }
         "subtitles" => { if !offers(WRITTEN, value) { return false } ; s.settings.subtitles = value.clone() }
@@ -201,6 +207,10 @@ pub fn change(mut s: App, setting: Setting, back: bool) {
             s.effects.push(Effect { op: "accent", id: name.clone() })
         }
         .Upcoming => toggle_row(mut s, UPCOMING_KEY)
+        .Links => {
+            s.settings.links = if s.settings.links == "on" { "off" } else { "on" }
+            remember(mut s, "links", s.settings.links.clone())
+        }
         .Rows => {}
         .Phones => {}
         .Update => {}

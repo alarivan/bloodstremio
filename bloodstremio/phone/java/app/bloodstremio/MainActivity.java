@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
@@ -147,6 +148,16 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         session.start();
         model.check();
         open(getIntent());
+    }
+
+    @Override public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        try {
+            event(new JSONObject().put("t", "width")
+                    .put("width", now.screenWidthDp));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private PaneView pane() {
@@ -497,7 +508,11 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
                 .setBarcodeFormats(Barcode.FORMAT_QR_CODE).build();
         GmsBarcodeScanning.getClient(this, options).startScan()
                 .addOnSuccessListener(code -> event("link", "url", String.valueOf(code.getRawValue())))
-                .addOnFailureListener(e -> Log.w(TAG, "scanner: " + e.getClass().getSimpleName()));
+                .addOnFailureListener(e -> {
+                    // Often Play services are still fetching the scanner, the first time it is asked for.
+                    Log.w(TAG, "scanner: " + e.getClass().getSimpleName());
+                    Toast.makeText(this, "The scanner isn't ready. Try again in a moment.", Toast.LENGTH_LONG).show();
+                });
     }
 
     /** The model service's key: typed or pasted here, kept by {@link AgentClient}, never shown. */

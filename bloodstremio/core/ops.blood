@@ -17,6 +17,8 @@ struct About {
     binge: str = ""
     rank: u64 = 0
     total: u64 = 1
+    /// `sources`: also list links to other services.
+    links: bool = false
 }
 
 /// One playback report, for `account.progress`.
@@ -71,7 +73,7 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
         }
         9 => {
             let at = about(p)?
-            update_json(Update { sources: .Some(sources(a, at.addon, at.name, at.video, at.rank, at.total)?) })
+            update_json(Update { sources: .Some(sources(a, at.addon, at.name, at.video, at.rank, at.total, at.links)?) })
         }
         // Account writes (`account/`): `a` is the library item.
         10 => account.add(a, now)?

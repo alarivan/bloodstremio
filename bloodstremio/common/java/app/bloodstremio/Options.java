@@ -19,7 +19,7 @@ final class Options {
 
     static String get(Context context, String name) {
         return saved(context).getString(name, name.equals("autoplay") ? "on" : name.equals("skip") ? "button"
-                : name.equals("audio") || name.equals("subtitles") ? "en" : "");
+                : name.equals("audio") || name.equals("subtitles") ? "en" : name.equals("links") ? "off" : "");
     }
 
     /**
@@ -29,7 +29,7 @@ final class Options {
     static boolean set(Context context, String name, String value) {
         String allowed;
         switch (name) {
-            case "autoplay": allowed = "on|off"; break;
+            case "autoplay": case "links": allowed = "on|off"; break;
             case "skip": allowed = "button|auto|off"; break;
             case "audio": allowed = "original|[a-z]{2,3}"; break;
             case "subtitles": allowed = "off|[a-z]{2,3}"; break;
@@ -55,7 +55,7 @@ final class Options {
 
     static JSONObject json(Context context) throws JSONException {
         JSONObject out = new JSONObject().put("hidden", new JSONArray(hidden(context)));
-        for (String name : new String[] {"autoplay", "skip", "audio", "subtitles", "email"}) out.put(name, get(context, name));
+        for (String name : new String[] {"autoplay", "skip", "audio", "subtitles", "links", "email"}) out.put(name, get(context, name));
         return out;
     }
 }

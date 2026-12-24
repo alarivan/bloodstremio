@@ -92,7 +92,13 @@ final class Stremio {
         try {
             JSONArray list = new JSONArray();
             for (String id : ids) list.put(id);
-            return Http.post(API + "datastoreGet", auth(key).put("ids", list).put("all", ids.length == 0));
+            byte[] reply = Http.post(API + "datastoreGet", auth(key).put("ids", list).put("all", ids.length == 0));
+            // Stremio answers errors as success. Writes start from a single item: taking an error for
+            // "no such item" would replace it with a blank one.
+            if (ids.length > 0 && new JSONObject(text(reply)).optJSONArray("result") == null) {
+                throw new IOException("library item not fetched");
+            }
+            return reply;
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
@@ -165,7 +171,7 @@ final class Stremio {
     }
 
     /** Asks every stream addon at once; each answer goes to `to` as an update, failed ones empty. */
-    static void sources(Context context, String kind, String video, ExecutorService pool, Consumer<byte[]> to) {
+    static void sources(Context context, String kind, String video, boolean links, ExecutorService pool, Consumer<byte[]> to) {
         byte[] p = plan(context);
         byte[] found = p == null ? null : Brain.digest(Brain.STREAM_ADDONS, p, about("kind", kind, "video", video), null);
         try {
@@ -179,7 +185,7 @@ final class Stremio {
             for (int i = 0; i < total; i++) {
                 JSONObject a = addons.getJSONObject(i);
                 byte[] which = about("addon", a.optString("id"), "name", a.optString("name"), "video", video,
-                        "rank", i, "total", total);
+                        "rank", i, "total", total, "links", links || Options.get(context, "links").equals("on"));
                 String url = a.getString("base");
                 pool.execute(() -> {
                     byte[] batch = null;

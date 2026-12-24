@@ -21,6 +21,8 @@ public final class HomeActivity extends NativeActivity implements Host {
     static HomeActivity current;
     /** What a paired phone asked to be shown, until the screen takes it. UI thread only. */
     static byte[] pending;
+    /** Whether the screen is visible: only then may it bring itself or the player forward. */
+    boolean started;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Session session;
@@ -89,6 +91,16 @@ public final class HomeActivity extends NativeActivity implements Host {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        started = true;
+    }
+
+    @Override protected void onStop() {
+        started = false;
+        super.onStop();
     }
 
     @Override protected void onResume() {
