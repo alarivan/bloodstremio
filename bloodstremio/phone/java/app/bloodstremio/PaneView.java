@@ -212,15 +212,16 @@ final class PaneView extends View {
                 break;
             case "stop": p.addRoundRect(x - .75f * r, y - .75f * r, x + .75f * r, y + .75f * r, r * .15f, r * .15f, Path.Direction.CW); break;
             case "send": {
-                // A paper plane: its outline and the fold, nose to the upper right.
+                // A paper plane: its outline and the fold, nose to the upper right. Its three tips are
+                // the same distance from the middle, so it sits centred in the round button.
                 float u = size / 20;
-                p.moveTo(x + 10 * u, y - 10 * u);
-                p.lineTo(x + 3 * u, y + 10 * u);
-                p.lineTo(x - 1 * u, y + 1 * u);
-                p.lineTo(x - 10 * u, y - 3 * u);
+                p.moveTo(x + 8.4f * u, y - 8.4f * u);
+                p.lineTo(x + 1.4f * u, y + 11.6f * u);
+                p.lineTo(x - 2.6f * u, y + 2.6f * u);
+                p.lineTo(x - 11.6f * u, y - 1.4f * u);
                 p.close();
-                p.moveTo(x + 10 * u, y - 10 * u);
-                p.lineTo(x - 1 * u, y + 1 * u);
+                p.moveTo(x + 8.4f * u, y - 8.4f * u);
+                p.lineTo(x - 2.6f * u, y + 2.6f * u);
                 break;
             }
             case "plus":

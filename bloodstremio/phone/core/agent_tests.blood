@@ -145,6 +145,14 @@ test "a new request drops the unfinished one, and late answers to it" {
 
 test "a refused key, a lost TV and a model that never stops end plainly" {
     let a = smart_phone(true)
+    say(mut a, "busy")
+    for _ in 0..2 {
+        let busy = request(a)
+        a.effects = []
+        a.event(Event { t: "agent", port: busy.1, status: "503", text: "" })
+    }
+    assert a.agent.reply.contains("busy") && a.effects.len() == 0
+
     say(mut a, "anything")
     let r = request(a)
     a.event(Event { t: "agent", port: r.1, status: "401", text: "" })
@@ -244,4 +252,8 @@ test "one library question per answer, new episodes are dismissed as seen, and a
     b.effects = []
     for _ in 0..30 { b.event(Event { t: "tick" }) }
     assert !b.tv.title.play_now && request(b).0.contains("did not load")
+}
+
+test "Markdown marks are taken out of an answer, not the stars in a name" {
+    assert unmarked("**Office Llamas** and *Couch Wars*, then M*A*S*H.") == "Office Llamas and Couch Wars, then M*A*S*H."
 }
