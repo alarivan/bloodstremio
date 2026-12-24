@@ -391,7 +391,7 @@ final class PlayerOverlay extends View {
         c.scale(getWidth() / W, getHeight() / H);
         if (fingers && visible && !panel) {
             rect(c, MARGIN - 12, 20, 48, 48, 24, 0x66000000);
-            label(c, "‹", MARGIN + 12, 24, 30, WHITE, Paint.Align.CENTER, 40);
+            chevron(c, MARGIN + 12, 44, WHITE);
             if (!cast.isEmpty()) {
                 rect(c, W - MARGIN - 220, 22, 220, 44, 22, 0x99000000);
                 label(c, "Watch on " + cast, W - MARGIN - 110, 35, 14, WHITE, Paint.Align.CENTER, 190);
@@ -470,14 +470,32 @@ final class PlayerOverlay extends View {
             label(c, countdown ? name + "  ·  " + seconds() : name, 0, -9, 13, ink, Paint.Align.CENTER, w - 20);
             if (countdown) line(c, -w / 2 + 18, h / 2 - 6, (w - 36) * remaining(), 2);
         } else {
+            // Icon, choice and, with a D-pad, the arrow that opens it: centred in the pill together.
+            float mark = id == SUBS ? 15 : 10, arrow = fingers ? 0 : 16, room = w - 24 - mark - 7 - arrow;
+            paint.setTypeface(MEDIUM);
+            paint.setTextSize(13);
+            float words = Math.min(room, paint.measureText(name));
+            float left = -(mark + 7 + words + arrow) / 2;
             if (id == SUBS) {
-                rect(c, -47, -6, 15, 12, 2, ink);
-                label(c, "CC", -39.5f, -5, 8, selected ? WHITE : BG, Paint.Align.CENTER, 15);
-            } else label(c, "♪", -40, -11, 17, ink, Paint.Align.CENTER, 18);
-            label(c, name, 2, -9, 13, ink, Paint.Align.CENTER, 63);
-            label(c, id == SUBS ? "▲" : "▼", 44, -6, 9, ink, Paint.Align.CENTER, 14);
+                rect(c, left, -6, mark, 12, 2, ink);
+                label(c, "CC", left + mark / 2, -5, 8, selected ? WHITE : BG, Paint.Align.CENTER, mark);
+            } else label(c, "♪", left + mark / 2, -11, 17, ink, Paint.Align.CENTER, 18);
+            label(c, name, left + mark + 7 + words / 2, -9, 13, ink, Paint.Align.CENTER, room);
+            if (!fingers) label(c, id == SUBS ? "▲" : "▼", -left - 4.5f, -6, 9, ink, Paint.Align.CENTER, 14);
         }
         c.restore();
+    }
+
+    private void chevron(Canvas c, float x, float y, int color) {
+        triangle.rewind();
+        triangle.moveTo(x + 3, y - 9);
+        triangle.lineTo(x - 6, y);
+        triangle.lineTo(x + 3, y + 9);
+        paint.setColor(color);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(3);
+        c.drawPath(triangle, paint);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     private void gear(Canvas c, float x, float y, int color) {

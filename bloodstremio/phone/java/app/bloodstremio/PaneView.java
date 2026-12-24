@@ -37,6 +37,9 @@ final class PaneView extends View {
         float x, y, w, h, r;
         int color, end;
         StaticLayout text;
+        /** An icon before the text, and its size. */
+        String icon = "";
+        float size;
     }
 
     private final float dp;
@@ -90,7 +93,11 @@ final class PaneView extends View {
             item.url = o.optString("u");
             item.color = argb(o.optLong("c"));
             item.end = argb(o.optLong("e"));
-            if (item.kind.equals("txt")) item.text = layout(o, Math.max(1, Math.round(item.w)), item.color);
+            if (item.kind.equals("txt")) {
+                item.text = layout(o, Math.max(1, Math.round(item.w)), item.color);
+                item.icon = item.url;
+                item.size = (float) o.optDouble("s") * dp;
+            }
             made.add(item);
         }
         items = made;
@@ -118,6 +125,8 @@ final class PaneView extends View {
         return StaticLayout.Builder.obtain(text, 0, text.length(), p, width)
                 .setAlignment(align == 1 ? Layout.Alignment.ALIGN_CENTER
                         : align == 2 ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL)
+                // No extra space above the letters, so a centred line looks centred.
+                .setIncludePad(false)
                 .setMaxLines(Math.max(1, o.optInt("n", 1))).setEllipsize(TextUtils.TruncateAt.END).build();
     }
 
@@ -161,15 +170,84 @@ final class PaneView extends View {
                     eye(canvas, item);
                     break;
                 case "txt":
-                    canvas.save();
-                    canvas.translate(item.x, item.y);
-                    item.text.draw(canvas);
-                    canvas.restore();
+                    words(canvas, item);
                     break;
                 default:
                     break;
             }
         }
+    }
+
+    private void words(Canvas canvas, Item item) {
+        float x = item.x, y = item.y + (item.h > 0 ? (item.h - item.text.getHeight()) / 2 : 0);
+        if (!item.icon.isEmpty()) {
+            // The icon and the words, centred in the box together.
+            float words = item.text.getText().length() == 0 ? 0 : item.text.getLineWidth(0);
+            float size = item.size * (words > 0 ? .9f : 1), gap = words > 0 ? 8 * dp : 0;
+            float left = item.x + (item.w - size - gap - words) / 2;
+            paint.setColor(item.color);
+            icon(canvas, paint, item.icon, left + size / 2, item.y + item.h / 2, size);
+            x = left + size + gap - item.text.getLineLeft(0);
+        }
+        canvas.save();
+        canvas.translate(x, y);
+        item.text.draw(canvas);
+        canvas.restore();
+    }
+
+    /** An icon {@code size} across, its middle at (x, y), in the paint's colour. */
+    static void icon(Canvas canvas, Paint paint, String name, float x, float y, float size) {
+        float r = size / 2;
+        Path p = new Path();
+        boolean line = name.equals("plus") || name.equals("minus") || name.equals("back");
+        switch (name) {
+            case "play": triangle(p, x - .7f * r, x + r, y, r); break;
+            case "pause":
+                p.addRoundRect(x - .75f * r, y - r, x - .2f * r, y + r, r * .15f, r * .15f, Path.Direction.CW);
+                p.addRoundRect(x + .2f * r, y - r, x + .75f * r, y + r, r * .15f, r * .15f, Path.Direction.CW);
+                break;
+            case "next":
+                triangle(p, x - r, x + .5f * r, y, r * .85f);
+                p.addRect(x + .6f * r, y - .85f * r, x + r, y + .85f * r, Path.Direction.CW);
+                break;
+            case "stop": p.addRoundRect(x - .75f * r, y - .75f * r, x + .75f * r, y + .75f * r, r * .15f, r * .15f, Path.Direction.CW); break;
+            case "send":
+                p.moveTo(x - .9f * r, y - .9f * r);
+                p.lineTo(x + r, y);
+                p.lineTo(x - .9f * r, y + .9f * r);
+                p.lineTo(x - .5f * r, y);
+                p.close();
+                break;
+            case "plus":
+                p.moveTo(x, y - .8f * r);
+                p.lineTo(x, y + .8f * r);
+                // fall through
+            case "minus":
+                p.moveTo(x - .8f * r, y);
+                p.lineTo(x + .8f * r, y);
+                break;
+            case "back":
+                p.moveTo(x + .3f * r, y - .8f * r);
+                p.lineTo(x - .45f * r, y);
+                p.lineTo(x + .3f * r, y + .8f * r);
+                break;
+            default: return;
+        }
+        if (line) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(size * .13f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+        canvas.drawPath(p, paint);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    private static void triangle(Path p, float left, float tip, float y, float r) {
+        p.moveTo(left, y - r);
+        p.lineTo(tip, y);
+        p.lineTo(left, y + r);
+        p.close();
     }
 
     /** The TV's watched mark, an open eye in a 16 by 12 dp box. */

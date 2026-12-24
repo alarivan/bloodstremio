@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -23,7 +25,6 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.TextView;
 
 import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
@@ -206,12 +207,15 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         field.setBackground(round);
         field.setPadding(Math.round(18 * dp), Math.round(12 * dp), Math.round(18 * dp), Math.round(12 * dp));
         row.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView send = new TextView(this);
-        send.setText("➤");
+        View send = new View(this) {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            @Override protected void onDraw(Canvas canvas) {
+                paint.setColor(0xFFDC1F3A);
+                PaneView.icon(canvas, paint, "send", getWidth() / 2f, getHeight() / 2f, 20 * dp);
+            }
+        };
         send.setContentDescription("Send");
-        send.setTextSize(22);
-        send.setTextColor(0xFFDC1F3A);
-        send.setGravity(Gravity.CENTER);
         row.addView(send, new LinearLayout.LayoutParams(Math.round(48 * dp), Math.round(48 * dp)));
         Runnable submit = () -> {
             String text = field.getText().toString().trim();

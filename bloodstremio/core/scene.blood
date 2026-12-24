@@ -724,7 +724,7 @@ fn title_screen(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, 
             gradient(mut fixed, LEFT, at, 220.0, 34.0, 17.0, a.lead, a.tail)
             outline(mut fixed, LEFT, at, 220.0, 34.0, 17.0)
         } else { box(mut fixed, LEFT, at, 220.0, 34.0, 17.0, CHIP) }
-        text(mut fixed, LEFT + 18.0, at + 7.0, 14.0, SEMIBOLD, if focused { a.ink } else { WHITE }, label)
+        center(mut fixed, LEFT + 110.0, mid(at, 34.0, 14.0), 14.0, SEMIBOLD, if focused { a.ink } else { WHITE }, label, measure)
         at += 44.0
     }
 
@@ -1024,7 +1024,7 @@ fn phone_screen(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -
         }
         let label = if s.leaving { "Press OK again to remove" } else { "Remove paired phones" }
         focus(mut g, x, 404.0, 260.0, 36.0, 10.0, a)
-        text(mut g, x + 16.0, mid(404.0, 36.0, 15.0), 15.0, SEMIBOLD, WHITE, label)
+        center(mut g, x + 130.0, mid(404.0, 36.0, 15.0), 15.0, SEMIBOLD, WHITE, label, measure)
     }
     scene.groups.push(move g)
 }
