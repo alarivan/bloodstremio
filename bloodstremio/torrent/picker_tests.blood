@@ -111,6 +111,18 @@ test "a piece that failed with several senders is fetched from one peer" {
     assert out.len() == 2
 }
 
+test "a full list of unfinished pieces does not give up the file's last piece" {
+    // 8 MiB pieces: four may be unfinished.
+    let p = Picker.new(100, 8_388_608, 8_388_608, 100)
+    let out: Vec<BlockRef> = []
+    p.pick(1, false, { q => q == 99 }, { _, _ => false }, 1, mut out)
+    let last = out[0]
+    for piece in [2u64, 3, 6] { p.pick(1, false, { q => q == piece }, { _, _ => false }, 1, mut out) }
+    p.pick(1, false, { q => q == 5 }, { _, _ => false }, 1, mut out)
+    assert out.len() == 1 && out[0].piece == 5
+    assert p.receive(last, 16384, 1).is_some()
+}
+
 test "padding does not share the blame for a bad piece" {
     let p = Picker.new(1, 32768, 32768, 1)
     let out: Vec<BlockRef> = []

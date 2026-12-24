@@ -3,6 +3,7 @@ package app.bloodstremio;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -14,9 +15,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * One playback's place in the account, with Stremio's cadence: the item is fetched fresh, edited by
- * {@code account/} on each report and sent on pause, on exit and every few minutes. An item that
- * could not be fetched is never written. Also knows the next episode. Calls queue on one thread.
+ * One playback's place in the account, with Stremio's cadence: the item is fetched, edited by
+ * {@code account/} on each report and sent on pause, on exit and every few minutes, onto the item
+ * as the account has it then. An item that could not be fetched is never written. Also knows the
+ * next episode. Calls queue on one thread.
  */
 final class Progress {
     private static final String TAG = "BloodstremioPlayer";
@@ -35,12 +37,18 @@ final class Progress {
     /** One thread for every playback: the last episode's closing write lands before the next one reads. */
     private static final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Context context;
-    private final String key, meta, type, video;
+    private final String key, meta, type, video, label;
     volatile Episode next, previous;
     volatile Episode current;
     // Touched only on `io`.
     private byte[] item, title;
     private boolean first = true, dirty;
+    /** `timesWatched` as the account last had it: more in {@code item} is a mark earned since. */
+    private long sentTimes;
+    /** The `timesWatched` of a write whose reply never came, else -1. */
+    private long unsure = -1;
+    /** The position last applied: the same one again changes nothing. */
+    private long applied = -1;
 
     Progress(Context context, String type, String meta, String video, String label) {
         this.context = context.getApplicationContext();
@@ -48,19 +56,29 @@ final class Progress {
         this.type = type;
         this.meta = meta;
         this.video = video;
-        io.execute(() -> load(label));
+        this.label = label;
+        io.execute(this::load);
     }
 
-    private void load(String label) {
+    private void load() {
         title = Stremio.meta(context, Brain.TITLE, type, meta, video);
         if (title != null) current = episode(video);
         next = neighbour(Brain.NEXT_VIDEO);
         previous = neighbour(Brain.PREVIOUS_VIDEO);
-        if (key == null) return;
+        fetch();
+    }
+
+    /** The account's item as it is now; null when it has none. */
+    private byte[] latest() throws IOException {
+        return Brain.digest(Brain.FIRST_ITEM, Stremio.library(key, meta), null, null);
+    }
+
+    /** Gets the item progress is written into, unless it is here already. */
+    private void fetch() {
+        if (item != null || key == null) return;
         try {
-            byte[] reply = Stremio.library(key, meta);
-            item = Brain.digest(Brain.FIRST_ITEM, reply, null, null);
-            if (item == null) {
+            byte[] found = latest();
+            if (found == null) {
                 // Not in the account yet: the temporary entry Stremio makes for something played.
                 String name = label, poster = "";
                 if (title != null) {
@@ -68,17 +86,35 @@ final class Progress {
                     name = card.optString("name", label);
                     poster = card.optString("poster");
                 }
-                item = Brain.digest(Brain.NEW_ITEM, null, Stremio.about("id", meta, "kind", type, "name", name,
+                found = Brain.digest(Brain.NEW_ITEM, null, Stremio.about("id", meta, "kind", type, "name", name,
                         "poster", poster, "video", ""), Stremio.bytes(Stremio.now()));
             }
+            sentTimes = timesWatched(found);
+            item = found;
         } catch (IOException | JSONException e) {
-            Log.w(TAG, "progress will not be saved: " + e.getClass().getSimpleName());
+            Log.w(TAG, "library item not fetched: " + e.getClass().getSimpleName());
         }
+    }
+
+    private static long timesWatched(byte[] item) throws JSONException {
+        return new JSONObject(Stremio.text(item)).getJSONObject("state").optLong("timesWatched");
+    }
+
+    private static String state(byte[] item) {
+        try {
+            return new JSONObject(Stremio.text(item)).getJSONObject("state").toString();
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private String titleUpdate() {
+        return title == null ? "{}" : Stremio.text(title);
     }
 
     private Episode neighbour(int op) {
         if (title == null) return null;
-        byte[] id = Brain.digest(op, title, Stremio.bytes(video), null);
+        byte[] id = Brain.digest(op, title, Stremio.bytes(video), Stremio.bytes(Stremio.now()));
         if (id == null) return null;
         return episode(Stremio.text(id));
     }
@@ -105,14 +141,16 @@ final class Progress {
     }
 
     private void apply(long position, long duration, boolean jumped) {
-        if (item == null || duration <= 0) return;
+        // A player left paused must not write its old place over what was watched elsewhere since.
+        if (item == null || duration <= 0 || (position == applied && !jumped)) return;
         try {
             JSONObject report = new JSONObject().put("video", video).put("position", Math.max(0, position))
                     .put("duration", duration).put("jumped", jumped || first);
-            byte[] edit = Stremio.bytes(report + "\n" + (title == null ? "{}" : Stremio.text(title)));
+            byte[] edit = Stremio.bytes(report + "\n" + titleUpdate());
             byte[] changed = Brain.digest(Brain.PROGRESS, item, edit, Stremio.bytes(Stremio.now()));
             if (changed != null) {
                 item = changed;
+                applied = position;
                 first = false;
                 dirty = true;
             }
@@ -123,28 +161,61 @@ final class Progress {
 
     /** Sends what changed; a failed write is retried by the next one. */
     void push() {
-        io.execute(this::send);
+        io.execute(() -> {
+            fetch();
+            send();
+        });
     }
 
-    private void send() {
-        if (dirty && item != null && Stremio.put(key, item)) dirty = false;
+    /** Writes what changed onto the item as the account has it now; false when that is still to do. */
+    private boolean send() {
+        if (!dirty) return true;
+        try {
+            byte[] latest = latest();
+            byte[] out = item;
+            // That write did arrive: its watched mark must not be added again.
+            if (latest != null && unsure >= 0 && timesWatched(latest) >= unsure) sentTimes = timesWatched(item);
+            if (latest != null) {
+                String played = new JSONObject().put("video", video).put("times", sentTimes) + "\n"
+                        + titleUpdate() + "\n" + Stremio.text(item);
+                out = Brain.digest(Brain.CARRY, latest, Stremio.bytes(played), Stremio.bytes(Stremio.now()));
+            }
+            if (out == null) return false;
+            unsure = latest != null && timesWatched(out) > timesWatched(latest) ? timesWatched(out) : -1;
+            if (!Stremio.put(key, out)) return false;
+            unsure = -1;
+            sentTimes = timesWatched(out);
+            item = out;
+            dirty = false;
+            return true;
+        } catch (IOException | JSONException e) {
+            Log.w(TAG, "progress not sent: " + e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /** Playback closed. */
     void close(long position, long duration) {
         io.execute(() -> {
+            // Nothing comes after this to make up for a failed request, so each is tried three times.
+            fetch();
+            for (int tries = 1; item == null && key != null && tries < 3; tries++) {
+                SystemClock.sleep(2000L * tries);
+                fetch();
+            }
             apply(position, duration, false);
             // A video that never played says nothing about where the viewer is.
             if (item != null && !first) {
                 Episode n = next;
                 byte[] changed = Brain.digest(Brain.STOPPED, item, Stremio.bytes(n == null ? "" : n.video),
                         Stremio.bytes(Stremio.now()));
-                if (changed != null) {
+                // Only a finish moves the state; the write's own time alone is nothing to send.
+                if (changed != null && !state(changed).equals(state(item))) {
                     item = changed;
                     dirty = true;
                 }
             }
-            send();
+            for (int tries = 1; !send() && tries < 3; tries++) SystemClock.sleep(2000L * tries);
             // The screen behind came back before this write: show what the account holds now.
             new Handler(Looper.getMainLooper()).post(() -> {
                 if (Session.current != null) Session.current.accountMoved();

@@ -149,12 +149,13 @@ fn release_slot(mut p: Picker, piece: u64) {
     p.free.push(slot)
 }
 
-/// Gives up the unfinished piece that is needed latest, if it is needed later than `piece`.
+/// Gives up the unfinished piece that is needed latest, if it is needed later than `piece`. An
+/// index piece is far off but wanted soon: only what the player waits on takes its place.
 fn drop_partial(mut p: Picker, piece: u64) -> bool {
     let worst: Option<u64> = .None
     for i in 0..p.partials.len() {
         let q = p.partials[i].piece
-        if urgent_piece(p, q) || distance(p, q) <= distance(p, piece) { continue }
+        if urgent_piece(p, q) || (index_piece(p, q) && !urgent_piece(p, piece)) || distance(p, q) <= distance(p, piece) { continue }
         if worst is .Some(w) && distance(p, p.partials[w].piece) >= distance(p, q) { continue }
         worst = .Some(i)
     }

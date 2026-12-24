@@ -27,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -68,6 +69,8 @@ final class TvLink {
     private NsdManager.DiscoveryListener search;
     /** The certificate of the TV meant now. */
     private String wanted;
+    /** Failed requests to that TV. */
+    private AtomicInteger failures = new AtomicInteger();
     private boolean closed;
     private final Runnable expire = () -> {
         stopSearch();
@@ -82,7 +85,10 @@ final class TvLink {
 
     void target(String newHost, int newPort, String pin) {
         // A search for another TV is over.
-        if (!pin.equals(wanted)) stopSearch();
+        if (!pin.equals(wanted)) {
+            stopSearch();
+            failures = new AtomicInteger();
+        }
         wanted = pin;
         io.execute(() -> {
             if (newHost.equals(host) && newPort == port && pin.equals(fingerprint)) return;
@@ -96,7 +102,11 @@ final class TvLink {
     /** What comes of it is dropped if another TV is meant by then. */
     void send(String line) {
         String pin = wanted;
+        AtomicInteger failed = failures;
+        int before = failed.get();
         io.execute(() -> {
+            // Queued behind one that failed: the phone has given up on it, so it must not run late.
+            if (failed.get() != before) return;
             try {
                 // The TV closes a link quiet for 20 s, and a request written to it would be lost.
                 if (SystemClock.elapsedRealtime() - used > 15_000) drop();
@@ -109,11 +119,14 @@ final class TvLink {
                 out.flush();
                 String reply = readLine();
                 used = SystemClock.elapsedRealtime();
+                // The TV closes after a refusal. (Quotes inside a value arrive escaped.)
+                if (reply.contains("\"close\":true")) drop();
                 main.post(() -> {
                     if (Objects.equals(pin, wanted)) listener.line(reply);
                 });
             } catch (IOException | GeneralSecurityException | RuntimeException e) {
                 Log.i(TAG, "link: " + e.getClass().getSimpleName());
+                failed.incrementAndGet();
                 drop();
                 main.post(() -> {
                     if (Objects.equals(pin, wanted)) listener.lost();

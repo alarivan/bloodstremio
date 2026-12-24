@@ -135,7 +135,7 @@ pub fn understand(text: str) -> Option<Command> {
         "turn it down" => return .Some(simple("volume_down"))
         "make it quieter" => return .Some(simple("volume_down"))
         "mute" => return .Some(simple("mute"))
-        "unmute" => return .Some(simple("mute"))
+        "unmute" => return .Some(simple("unmute"))
         "home" => return .Some(simple("home"))
         "go home" => return .Some(simple("home"))
         "library" => return .Some(simple("library"))

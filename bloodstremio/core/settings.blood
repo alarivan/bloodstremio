@@ -250,7 +250,11 @@ fn press_settings(mut s: App, key: Key) {
             }
             other => change(mut s, other, false)
         }
-        .Back => s.screen = s.came_from
+        .Back => {
+            s.screen = s.came_from
+            // A title shown from here must not lead back here once this leads back to it.
+            if s.screen is .Title && s.back_to is .Settings | .Phone { s.back_to = .Home }
+        }
         .Hold => {}
     }
 }

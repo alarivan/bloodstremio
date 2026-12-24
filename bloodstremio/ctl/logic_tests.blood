@@ -42,6 +42,8 @@ test "torrent sources are listed only with Torrents on, and a chosen one is kept
 test "quoting" {
     assert shell_quote("a'b&c") == "'a'\\''b&c'"
     assert curl_quote("{\"a\":\"\\\\\"}") == "\"{\\\"a\\\":\\\"\\\\\\\\\\\"}\""
+    // An addon's id cannot add a line, and so an option, to the config.
+    assert curl_quote("x\noutput=.bashrc\r\ty") == "\"x\\noutput=.bashrc\\r\\ty\""
 }
 
 test "a release keeps its tag across episodes, another release does not" {

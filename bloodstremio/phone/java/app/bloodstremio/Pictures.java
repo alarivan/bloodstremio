@@ -25,6 +25,7 @@ import javax.net.ssl.HttpsURLConnection;
 /** Posters, fetched over https and kept in memory. */
 final class Pictures {
     private static final int LIMIT = 8 * 1024 * 1024;
+    private static final long MAX_PIXELS = 4_000_000;
 
     private final LruCache<String, Bitmap> cache = new LruCache<String, Bitmap>(48 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap b) {
@@ -102,6 +103,13 @@ final class Pictures {
                 o.inDensity = o.outWidth / o.inSampleSize;
                 o.inTargetDensity = width;
             }
+            // A very tall picture would not fit the cache: it would empty it and be fetched over and over.
+            long wide = o.outWidth / o.inSampleSize, tall = o.outHeight / o.inSampleSize;
+            if (width > 0 && wide > width) {
+                tall = tall * width / wide;
+                wide = width;
+            }
+            if (wide * tall > MAX_PIXELS) return null;
             o.inJustDecodeBounds = false;
             o.inPreferredConfig = Bitmap.Config.RGB_565;
             return BitmapFactory.decodeByteArray(data, 0, data.length, o);

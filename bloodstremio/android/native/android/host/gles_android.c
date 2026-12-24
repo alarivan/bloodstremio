@@ -35,6 +35,7 @@
 #define SLIDE_NS 180000000ll
 #define WRAP_DP 480.0f // a longer sideways move is a row going round
 #define FADE_NS 250000000ll
+#define RETRY_NS 30000000000ll // a picture that failed is asked for again after this
 
 typedef struct { uint32_t off, len; } Str;
 enum { ITEM_BOX, ITEM_IMAGE, ITEM_TEXT };
@@ -66,7 +67,8 @@ typedef struct {
     char *url;
     GLuint tex;
     uint32_t w, h;
-    bool failed, wide;
+    bool wide;
+    int64_t failed_ns; // 0: has not failed
     uint32_t seen;
 } Texture;
 
@@ -161,7 +163,8 @@ float bloodstremio_measure(const uint8_t *text, size_t len, float size, uint32_t
 
 static Str keep(const uint8_t *p, size_t n) {
     Str s = { g_next.used, 0 };
-    if (n > ARENA_BYTES - 1u - g_next.used) return s;
+    // `used` may equal ARENA_BYTES, so nothing is subtracted past it.
+    if (n >= ARENA_BYTES - g_next.used) return s;
     memcpy(g_next.arena + g_next.used, p, n);
     g_next.arena[g_next.used + n] = 0;
     s.len = (uint32_t)n;
@@ -235,15 +238,20 @@ static Texture *texture_slot(BloodAndroidRenderer *r, const char *url, size_t le
     return t;
 }
 
+static bool wanted(const Texture *t, int64_t now) {
+    return t && !t->tex && (!t->failed_ns || now - t->failed_ns > RETRY_NS);
+}
+
 static void want_images(BloodAndroidRenderer *r) {
     static const char *urls[1 + MAX_ITEMS];
     static bool wide[1 + MAX_ITEMS];
     int n = 0;
     r->scene_seq++;
+    int64_t now = mono_ns();
     float vw = r->width_px / r->scale, vh = r->height_px / r->scale;
     if (g_scene.backdrop.len) {
         Texture *t = texture_slot(r, str_of(&g_scene, g_scene.backdrop), g_scene.backdrop.len);
-        if (t && !t->tex && !t->failed) { urls[n] = t->url; wide[n++] = true; }
+        if (wanted(t, now)) { urls[n] = t->url; wide[n++] = true; }
     }
     // What is on screen first, then what one more press would bring in.
     for (int visible = 1; visible >= 0; visible--) {
@@ -256,7 +264,7 @@ static void want_images(BloodAndroidRenderer *r) {
                 bool on = x + it->w > 0.0f && x < vw && y < fminf(group->bottom, vh) && y + it->h > group->top;
                 if (on != (visible == 1)) continue;
                 Texture *t = texture_slot(r, str_of(&g_scene, it->text), it->text.len);
-                if (t && !t->tex && !t->failed) { urls[n] = t->url; wide[n++] = false; }
+                if (wanted(t, now)) { urls[n] = t->url; wide[n++] = false; }
             }
         }
     }
@@ -270,7 +278,7 @@ void bloodstremio_gl_image(const char *url, const void *pixels, uint32_t w, uint
     if (!t || t->tex) return;
     r->dirty = true;
     if (!pixels) {
-        t->failed = true;
+        t->failed_ns = mono_ns();
         return;
     }
     t->w = w;
@@ -704,7 +712,7 @@ static bool draw_group(BloodAndroidRenderer *r, uint32_t g, float t, float vw, f
         } else {
             // No placeholder behind a rendered line of text.
             if (it->radius > 0.0f) box(r, x, y, it->w, it->h, it->radius, 0.0f, 0x1E1E24FF, 0x1E1E24FF, 0);
-            ready &= !it->text.len || (tex && tex->failed);
+            ready &= !it->text.len || (tex && tex->failed_ns);
         }
     }
     draw_text(r, g, dx, dy);
@@ -729,7 +737,7 @@ static bool gl_draw(BloodAndroidRenderer *r) {
     uint64_t want = g_scene.backdrop.len ? url_hash(&g_scene, g_scene.backdrop) : 0;
     if (want != r->backdrop) {
         Texture *next = want ? texture_find(r, want) : NULL;
-        if (!want || (next && (next->tex || next->failed))) {
+        if (!want || (next && (next->tex || next->failed_ns))) {
             r->backdrop = want;
             r->fade_start = want ? start : 0;
         }

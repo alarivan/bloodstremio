@@ -56,12 +56,13 @@ Peers, trackers, DHT nodes, the torrent's own metadata and anything else on the 
   infohash. A sole sender of a bad piece or dictionary is banned at once; one who spoils a shared piece,
   once the good piece shows which block differed.
 - **Stalling:** a peer that owes a block the player waits on and sends nothing for 4 s loses it; one that
-  only trickles shares it; nobody can hold the metadata back, since each copy is fetched on its own.
+  only trickles shares it (the one peer of a suspect piece keeps it up to 20 s while nobody faster has
+  it). Each metadata copy is fetched on its own, and after a minute makes way for a peer not yet asked.
 - **Reaching inward (SSRF):** tracker, DHT and peer addresses that are loopback, private, link-local,
-  shared, multicast or reserved are refused, after name resolution, and so are trackers and peers on the
-  device's own IPv6 /56. An HTTP tracker's path must have a segment starting with `ann`, without `%`,
-  `\` or dot segments, so a link cannot send an arbitrary request. Only the CLI's `--local` lifts the
-  address rules. Not covered: a router that answers its own public IPv4 address from inside.
+  shared, multicast or reserved are refused, after name resolution, and so are trackers, DHT nodes and
+  peers on the device's own IPv6 /56. An HTTP tracker's path must have a segment starting with `ann`,
+  without `%`, `\` or dot segments, so a link cannot send an arbitrary request. Only the CLI's `--local`
+  lifts the address rules. Not covered: a router that answers its own public IPv4 address from inside.
 - **The local server:** loopback only, a 128-bit random path, `Host` must be the address (DNS rebinding).
 - **One host, one peer:** candidates and bans go by IPv4 address and IPv6 /64, so many ports or addresses
   of one host neither fill the peer slots nor aim connections at it. Trackers' addresses are tried before

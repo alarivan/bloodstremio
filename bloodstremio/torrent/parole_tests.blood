@@ -87,3 +87,44 @@ fn parole_hold() -> Option<u64> needs { Sys } {
 test "a liar chosen to resend a bad piece cannot hold it back" {
     provide { std.sys.Host } { provide { Sys } { assert (parole_hold() ?? 600) < 60 } }
 }
+
+/// Two honest peers sending a block every third and every fourth second, so that the second block
+/// of the suspect piece comes more than 4 s after it was asked for and their rates differ.
+/// Returns the second the piece arrived, 0 if it never did.
+fn parole_slow() -> u64 needs { Sys } {
+    let .Some(e) = sim_open() else { return 0 }
+    sim_peer(mut e, 1, true)
+    sim_peer(mut e, 2, true)
+    e.picker.suspect[0] = true
+    e.rate_at = 1000
+    let at: u64 = 0
+    let block: [u8; 16384] = [0; 16384]
+    for t in 1..30 {
+        let now = 1000 + t * 1000
+        for i in 0..2 { e.peers[i].last_in = now }
+        each_second(mut e, now)
+        for i in 0..2 {
+            request_blocks(mut e, i, now)
+            e.peers[i].out.clear()
+        }
+        for i in 0..2 {
+            if t % (3 + i) != 0 { continue }
+            let owed: Vec<(u64, u64)> = []
+            for r in e.peers[i].requests { if !r.cancelled { owed.push((r.piece, r.begin)) } }
+            if owed.len() == 0 { continue }
+            // Answered in the order asked, which the request list does not keep.
+            owed.sort()
+            let w = std.bytes.Bytes.new()
+            push_piece(mut w, owed[0].0, owed[0].1, block)
+            e.peers[i].in.push_bytes(w.view_of())
+            process_input(mut e, i, now)
+        }
+        if at == 0 && e.picker.have[0] { at = t }
+    }
+    e.close()
+    at
+}
+
+test "slow honest peers do not have a suspect piece wiped under them" {
+    provide { std.sys.Host } { provide { Sys } { let at = parole_slow(); assert at > 0 && at <= 12 } }
+}

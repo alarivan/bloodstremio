@@ -316,8 +316,9 @@ fn each_second(mut e: Engine, now: u64) needs { Sys } {
         let got = e.peers[i].window_bytes
         e.peers[i].window_bytes = 0
         e.peers[i].rate = (e.peers[i].rate + got) / 2
-        check_peer(mut e, i, now)
     }
+    // Only now: `check_peer` compares rates of the same age.
+    for i in 0..e.peers.len() { check_peer(mut e, i, now) }
     if !e.completed && e.ready && e.picker.complete() && e.picker.pieces == e.meta.pieces() {
         e.completed = true
         announce_completed(mut e, now)
@@ -419,7 +420,11 @@ fn dht_due(mut e: Engine, now: u64) needs { Sys } {
     let queries: Vec<(Addr, u16)> = []
     let scarce = active_peers(e) < 10
     e.dht.step(now, scarce, e.udp4 >= 0, e.udp6 >= 0, mut queries)
+    // As for trackers: the network may have come up since the address was taken.
+    if queries.any({ q => q.0.v6 }) { e.own6 = own_ipv6() }
     for q in queries {
+        // A node another node named can be anywhere, our own network included; unasked, it times out.
+        if !allowed(e, q.0) { continue }
         let packet = std.bytes.Bytes.new()
         push_get_peers(mut packet, q.1, e.dht.id, e.hash)
         udp_send(if q.0.v6 { e.udp6 } else { e.udp4 }, q.0, packet)

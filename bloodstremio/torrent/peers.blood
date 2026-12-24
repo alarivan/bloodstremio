@@ -579,6 +579,15 @@ fn verify_piece(mut e: Engine, piece: u64) needs { Sys } {
     keep_bad_blocks(mut e, piece, offset, from)
     // Parole: the piece is fetched from one peer, and not whoever asks first, which may be the
     // liar, but the fastest that has it.
+    if fastest_with(e, index) is .Some(b) {
+        let none: Vec<BlockRef> = []
+        // Asking for no blocks claims the piece.
+        let _ = take_blocks(mut e.picker, e.peers[b].uid, piece, 0, false, { _, _ => false }, mut none)
+    }
+}
+
+/// The fastest peer that would answer for the torrent's piece `index`.
+fn fastest_with(e: Engine, index: u64) -> Option<u64> {
     let best: Option<u64> = .None
     for k in 0..e.peers.len() {
         if e.peers[k].state != ACTIVE || e.peers[k].dead || e.peers[k].choked_us || e.peers[k].snubbed
@@ -586,11 +595,7 @@ fn verify_piece(mut e: Engine, piece: u64) needs { Sys } {
         if best is .Some(b) && e.peers[b].rate >= e.peers[k].rate { continue }
         best = .Some(k)
     }
-    if best is .Some(b) {
-        let none: Vec<BlockRef> = []
-        // Asking for no blocks claims the piece.
-        let _ = take_blocks(mut e.picker, e.peers[b].uid, piece, 0, false, { _, _ => false }, mut none)
-    }
+    best
 }
 
 fn interest(mut e: Engine, i: u64, yes: bool) {
@@ -796,10 +801,17 @@ fn check_peer(mut e: Engine, i: u64, now: u64) {
                 cancel_request(mut e, i, j, now)
                 e.peers[i].snubbed = true
             } else if urgent && !r.shared && age > limit {
-                // Still sending, but too slowly for the player: others may ask for it too.
-                e.picker.forget(e.peers[i].uid)
-                e.picker.release(BlockRef { piece, block: r.begin / BLOCK })
-                e.peers[i].requests[j].shared = true
+                // Still sending, but too slowly for the player: others may ask for it too. A suspect
+                // piece's one peer keeps it while nobody faster can take it, or slow peers would
+                // wipe it for each other for ever; not past the ordinary timeout, as a fast liar
+                // could sit on one block.
+                let held = partial_of(e.picker, piece) is .Some(k) && e.picker.partials[k].only == e.peers[i].uid
+                if !held || age > REQUEST_TIMEOUT
+                    || (fastest_with(e, r.piece) is .Some(b) && e.peers[b].rate > 2 * e.peers[i].rate) {
+                    if held { e.picker.forget(e.peers[i].uid) }
+                    e.picker.release(BlockRef { piece, block: r.begin / BLOCK })
+                    e.peers[i].requests[j].shared = true
+                }
             }
         }
         j += 1

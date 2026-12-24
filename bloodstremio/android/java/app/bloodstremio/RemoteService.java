@@ -70,8 +70,9 @@ public final class RemoteService extends Service {
     private final Map<InetAddress, Integer> connected = new ConcurrentHashMap<>();
     private RemoteCommands commands;
     private volatile SSLServerSocket server;
+    private volatile boolean destroyed;
     private String fingerprint;
-    private NsdManager.RegistrationListener registration;
+    private volatile NsdManager.RegistrationListener registration;
 
     /** Starts or stops the service to match whether any phone is paired or being paired. */
     static void sync(Context context) {
@@ -114,7 +115,8 @@ public final class RemoteService extends Service {
     }
 
     @Override public void onDestroy() {
-        if (registration != null) getSystemService(NsdManager.class).unregisterService(registration);
+        destroyed = true;
+        unannounce();
         SSLServerSocket s = server;
         server = null;
         close(s);
@@ -125,13 +127,20 @@ public final class RemoteService extends Service {
 
     private synchronized void listen() {
         try {
-            if (server == null) {
-                server = open();
-                SSLServerSocket accepting = server;
-                new Thread(() -> accept(accepting), "remote-accept").start();
-                announce(accepting.getLocalPort());
+            SSLServerSocket s = server;
+            if (s == null) {
+                SSLServerSocket made = open();
+                server = s = made;
+                new Thread(() -> accept(made), "remote-accept").start();
+                announce(made.getLocalPort());
             }
-            Phones.listening(this, address(), server.getLocalPort(), fingerprint);
+            // onDestroy may have run while the key and socket were made, and found nothing to close.
+            if (destroyed) {
+                unannounce();
+                close(s);
+                return;
+            }
+            Phones.listening(this, address(), s.getLocalPort(), fingerprint);
         } catch (GeneralSecurityException | IOException e) {
             Log.w(TAG, "not listening: " + e.getClass().getSimpleName());
         }
@@ -179,6 +188,15 @@ public final class RemoteService extends Service {
             @Override public void onUnregistrationFailed(NsdServiceInfo i, int error) {}
         };
         getSystemService(NsdManager.class).registerService(info, NsdManager.PROTOCOL_DNS_SD, registration);
+    }
+
+    private void unannounce() {
+        if (registration == null) return;
+        try {
+            getSystemService(NsdManager.class).unregisterService(registration);
+        } catch (IllegalArgumentException notRegistered) {
+            // The announcement failed, or is already withdrawn.
+        }
     }
 
     private void accept(SSLServerSocket accepting) {

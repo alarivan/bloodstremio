@@ -62,7 +62,7 @@ pub fn shell_quote(s: str) -> str {
     "'${s.replace("'", "'\\''")}'"
 }
 
-/// One value in a curl config file.
+/// One value in a curl config file, which is read a line at a time: a line break would start an option.
 pub fn curl_quote(s: str) -> str {
-    "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+    "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\""
 }

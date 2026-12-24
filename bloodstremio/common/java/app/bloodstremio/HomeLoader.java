@@ -16,6 +16,8 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -33,11 +35,15 @@ import java.util.concurrent.RejectedExecutionException;
 final class HomeLoader {
     private static final String TAG = "BloodstremioHome";
     private static final long STALE_NS = 30_000_000_000L;
+    /** Title caches kept of each kind; every `meta-` file is read at start. */
+    private static final int KEPT = 100;
 
     private final Session session;
     private final Activity screen;
     private final File cache;
     private final ExecutorService net = Executors.newFixedThreadPool(4);
+    /** For {@code load} alone: a dead addon's catalogs must not make a title wait. */
+    private final ExecutorService loads = Executors.newFixedThreadPool(4);
     private final ExecutorService refresher = Executors.newSingleThreadExecutor();
     private final ExecutorService finder = Executors.newSingleThreadExecutor();
     /** Account changes, never cut short: leaving the screen must not lose what the viewer chose. */
@@ -135,6 +141,7 @@ final class HomeLoader {
     void close() {
         closed = true;
         net.shutdownNow();
+        loads.shutdownNow();
         refresher.shutdownNow();
         finder.shutdownNow();
     }
@@ -142,9 +149,9 @@ final class HomeLoader {
     private boolean load(String key, int of) {
         long start = System.nanoTime();
         try {
-            Future<byte[]> addons = net.submit(() -> Http.post(Stremio.API + "addonCollectionGet", new JSONObject()
+            Future<byte[]> addons = loads.submit(() -> Http.post(Stremio.API + "addonCollectionGet", new JSONObject()
                     .put("authKey", key).put("type", "AddonCollectionGet").put("update", true)));
-            Future<byte[]> library = net.submit(() -> Stremio.library(key));
+            Future<byte[]> library = loads.submit(() -> Stremio.library(key));
             byte[] addonsReply = addons.get(), libraryReply = library.get();
             if (ended(addonsReply) || ended(libraryReply)) {
                 screen.runOnUiThread(() -> {
@@ -173,7 +180,7 @@ final class HomeLoader {
             for (int i = 0; i < catalogs.length(); i++) {
                 JSONObject c = catalogs.getJSONObject(i);
                 String url = c.getString("url"), rowKey = c.getString("key"), title = c.getString("title");
-                rows.add(net.submit(() -> {
+                rows.add(loads.submit(() -> {
                     try {
                         byte[] row = Brain.digest(Brain.CATALOG, Http.get(url), Stremio.about("id", rowKey, "name", title),
                                 bytes(Stremio.now()));
@@ -184,12 +191,12 @@ final class HomeLoader {
                     }
                 }));
             }
-            byte[] continued = Brain.digest(Brain.CONTINUE, libraryReply, Stremio.joined(p.getJSONArray("last_videos"), net),
+            byte[] continued = Brain.digest(Brain.CONTINUE, libraryReply, Stremio.joined(p.getJSONArray("last_videos"), loads),
                     bytes(Stremio.now()));
             if (continued != null) keep("continue", continued, of);
             byte[] shelf = Brain.digest(Brain.LIBRARY, libraryReply, null, null);
             if (shelf != null) keep("library", shelf, of);
-            byte[] upcoming = Brain.digest(Brain.UPCOMING, libraryReply, Stremio.joined(p.getJSONArray("calendar"), net),
+            byte[] upcoming = Brain.digest(Brain.UPCOMING, libraryReply, Stremio.joined(p.getJSONArray("calendar"), loads),
                     bytes(Stremio.now()));
             if (upcoming != null) keep("upcoming", upcoming, of);
             for (Future<?> f : rows) f.get();
@@ -473,12 +480,19 @@ final class HomeLoader {
         }
     }
 
-    /** Drops cached rows of catalogs the account no longer has. */
+    /** Drops cached rows of catalogs the account no longer has, and the oldest title caches. */
     private void forget(JSONArray keys) throws JSONException {
         Set<String> wanted = new HashSet<>();
         for (int i = 0; i < keys.length(); i++) wanted.add("row-" + Http.name(keys.getString(i)));
         File[] files = cache.listFiles();
-        if (files != null) for (File f : files) if (f.getName().startsWith("row-") && !wanted.contains(f.getName())) f.delete();
+        if (files == null) return;
+        for (File f : files) if (f.getName().startsWith("row-") && !wanted.contains(f.getName())) f.delete();
+        Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
+        int metas = 0, titles = 0;
+        for (File f : files) {
+            String n = f.getName();
+            if (n.startsWith("meta-") && ++metas > KEPT || n.startsWith("title-") && ++titles > KEPT) f.delete();
+        }
     }
 
     private static byte[] bytes(String s) {

@@ -18,7 +18,7 @@ const ADDONS: str = """
 
 const LIBRARY: str = """
 {"result":[
- {"_id":"tt1","type":"series","name":"Old but new episodes","poster":"p1","removed":false,"temp":false,
+ {"_id":"tt1","type":"series","name":"Old but new episodes","poster":"https://p1","removed":false,"temp":false,
   "_mtime":"2026-01-01T00:00:00.123456789Z","state":{"lastWatched":"2026-05-01T00:00:00Z","timeOffset":0,"duration":0}},
  {"_id":"mal:7","type":"series","name":"Newest watched","poster":"p2","removed":true,"temp":true,
   "_mtime":"2026-12-01T00:00:00Z","state":{"lastWatched":"2026-12-01T00:00:00Z","timeOffset":300,"duration":1200}},
@@ -76,8 +76,8 @@ test "continue watching orders by newest new episode, else last change" {
 
 test "catalog metas fill the card, with genres and rating from links when that is all there is" {
     let reply = r#"{"metas":[
-      {"id":"tt9","type":"movie","name":"A","poster":"x","year":2026,"imdbRating":"7.1","genres":["Action","Drama"],"description":"d"},
-      {"id":"tt8","type":"movie","name":"B","poster":"y","releaseInfo":"2020","links":[{"category":"Genres","name":"Comedy"},{"category":"imdb","name":"6.0"}]},
+      {"id":"tt9","type":"movie","name":"A","poster":"https://x","year":2026,"imdbRating":"7.1","genres":["Action","Drama"],"description":"d"},
+      {"id":"tt8","type":"movie","name":"B","poster":"http://y","releaseInfo":"2020","links":[{"category":"Genres","name":"Comedy"},{"category":"imdb","name":"6.0"}]},
       {"id":"tt7","type":"movie","name":"no poster"}
     ]}"#
     let row = catalog_row(bytes(reply), "k", "T", "2026-12-22T00:00:00.000Z")?
@@ -94,9 +94,65 @@ test "a title is asked from the account's meta addons in installed order, then C
     let imdb = meta_urls(p.meta, "movie", "tt3")
     assert imdb[0] == "https://v3-cinemeta.strem.io/meta/movie/tt3.json"
     assert meta_urls(p.meta, "series", "../x").len() == 0
-    let reply = r#"{"meta":{"id":"kitsu:1","name":"N","background":"b","runtime":"24 min"}}"#
+    let reply = r#"{"meta":{"id":"kitsu:1","name":"N","background":"https://b","runtime":"24 min"}}"#
     let .Some(card) = meta_card(bytes(reply), "mal:7")? else { assert false; return }
-    assert card.id == "mal:7" && card.background == "b"
+    assert card.id == "mal:7" && card.background == "https://b"
+}
+
+test "only web pictures are kept, from addons and from the library" {
+    let reply = r#"{"meta":{"id":"tt1","type":"series","name":"N","poster":"txt:20000:20000:16:0:x","background":"file:///a",
+      "videos":[{"id":"a","season":1,"episode":1,"thumbnail":"ftp://x/a.jpg"},{"id":"b","season":1,"episode":2,"thumbnail":"http://x/b.jpg"}]}}"#
+    let .Some(page) = title_page(bytes(reply), "tt1")? else { assert false; return }
+    assert page.card.poster == "" && page.card.background == ""
+    assert page.videos[0].thumbnail == "" && page.videos[1].thumbnail == "http://x/b.jpg"
+    let row = catalog_row(bytes(r#"{"metas":[{"id":"tt2","name":"A","poster":"file:///x"}]}"#), "k", "T", "")?
+    assert row.cards.len() == 0
+    let lib = r#"{"result":[{"_id":"tt3","type":"movie","poster":"txt:9:9:9:0:x","background":"https://ok"}]}"#
+    assert library_cards(bytes(lib))?[0].poster == ""
+}
+
+test "an id with a control character reaches no request address" {
+    let addons: Vec<Service> = [Service { base: "https://a.example", id: "a" }]
+    let odd = "x\noutput=.bashrc"
+    assert stream_addons(addons, "series", odd).len() == 0 && meta_urls(addons, "series", odd).len() == 0
+    assert meta_urls(addons, "series", "tt1\t").len() == 0
+}
+
+test "a reply that cannot be read costs only itself" {
+    let good = r#"{"metasDetailed":[{"id":"tt1","videos":[{"id":"tt1:2:1","season":2,"episode":1,"released":"2026-07-02T00:00:00.000Z"}]}]}"#
+    let row = continue_row(bytes(LIBRARY), bytes("[{\"metasDetailed\":5},$good]"), "2026-12-22T00:00:00.000Z")?
+    assert row.cards[1].badge == 1
+    // Not even JSON: the row still comes from the library.
+    let bare = continue_row(bytes(LIBRARY), bytes("[<html>]"), "2026-12-22T00:00:00.000Z")?
+    assert names(bare) == "Newest watched,Part way"
+    let upcoming = upcoming_row(bytes(LIBRARY), bytes("[{\"metasDetailed\":5},$good]"), "2026-07-01T00:00:00.000Z")?
+    assert names(upcoming) == "Old but new episodes"
+}
+
+test "a stream with a wrongly typed field is left out, not the addon's others" {
+    let reply = r#"{"streams":[{"name":1080,"url":"https://x/1"},{"name":"ok","url":"https://x/2"}]}"#
+    let batch = sources(bytes(reply), "a", "A", "v", 0, 1, false, false, 60)?
+    assert !batch.failed && batch.list.len() == 1 && batch.list[0].url == "https://x/2"
+}
+
+test "an episode still to air is not next" {
+    let page = Title { card: Card { id: "tt1" }, videos: [
+        Episode { id: "a", season: 1, number: 1, released: "2026-12-15T00:00:00.000Z" },
+        Episode { id: "b", season: 1, number: 2, released: "2026-12-22T00:00:00.000Z" },
+        Episode { id: "c", season: 1, number: 3, released: "2026-12-29T00:00:00.000Z" }
+    ] }
+    let now = "2026-12-24T00:00:00.000Z"
+    assert neighbour_video(page, "a", 1, now) == "b" && neighbour_video(page, "b", 1, now) == ""
+    let update = bytes(std.json.encode(Update { title: .Some(page.clone()) }))
+    assert answer(16, update.view_of(), bytes("b").view_of(), now)? == ""
+    assert answer(16, update.view_of(), bytes("b").view_of(), "2026-12-30T00:00:00.000Z")? == "c"
+}
+
+test "the account's item and the played one reach the carry" {
+    let latest = bytes("{\"_id\":\"tt1\",\"removed\":false,\"state\":{\"timeOffset\":1}}")
+    let played = bytes("{\"video\":\"tt1\",\"times\":0}\n{}\n{\"removed\":true,\"state\":{\"timeOffset\":9}}")
+    let sent = answer(27, latest.view_of(), played.view_of(), "2026-12-24T00:00:00Z")?
+    assert sent.contains("\"timeOffset\":9") && sent.contains("\"removed\":false")
 }
 
 fn row_of(key: str, ids: [str]) -> Row {
@@ -320,14 +376,14 @@ test "a title page lists episodes in season order, specials last" {
 }
 
 test "watched marks' order: season, number, specials last, unnumbered first, ties as listed" {
-    // No season counts as a special; a video without an id is left out; a repeated id stays.
+    // No season counts as a special; a video without an id is left out, as is a repeated one.
     let meta = r#"{"meta":{"id":"tt1","type":"series","name":"Show","videos":[
         {"id":"s2","season":0,"episode":2},{"id":"none","episode":1},{"id":"b","season":2,"episode":1},
         {"id":"a10","season":1,"episode":10},{"id":"a2","season":1,"number":2},{"id":"a0","season":1},
         {"season":1,"episode":1},{"id":"a2","season":1,"episode":2},{"id":"a1","season":1,"episode":1}]}}"#
     let .Some(page) = title_page(bytes(meta), "tt1")? else { assert false; return }
     let ids = video_ids(page.videos.view_of())
-    assert std.text.join(ids, ",") == "a0,a1,a2,a2,a10,b,none,s2"
+    assert std.text.join(ids, ",") == "a0,a1,a2,a10,b,none,s2"
 }
 
 test "episodes sharing a number keep the addon's order past the tenth" {
@@ -432,8 +488,37 @@ test "upcoming shows each saved series' next episode from today on, soonest firs
     ]}]"#
     let row = upcoming_row(bytes(LIBRARY), bytes(replies), "2026-12-22T12:00:00.000Z")?
     assert names(row) == "Old but new episodes,Caught up"
-    assert row.cards[0].episode == "tt1:2:3" && row.cards[0].label == "Tue 22 Dec · S2E3" && row.cards[0].poster == "p1"
+    assert row.cards[0].episode == "tt1:2:3" && row.cards[0].label == "Tue 22 Dec · S2E3" && row.cards[0].poster == "https://p1"
     assert row.cards[1].episode == "tt5:1:2" && row.cards[1].label == "Tue 29 Dec · S1E2"
+}
+
+test "a series two calendar addons know has one card, with the sooner date" {
+    let later = r#"{"metasDetailed":[{"id":"tt5","videos":[{"id":"late","season":1,"episode":2,"released":"2026-12-30T00:00:00.000Z"}]}]}"#
+    let sooner = r#"{"metasDetailed":[{"id":"tt5","videos":[{"id":"soon","season":1,"episode":2,"released":"2026-12-29T00:00:00.000Z"}]}]}"#
+    let row = upcoming_row(bytes(LIBRARY), bytes("[$later,$sooner,$later]"), "2026-12-22T12:00:00.000Z")?
+    assert row.cards.len() == 1 && row.cards[0].episode == "soon"
+}
+
+test "the focused source keeps its place when an earlier addon answers" {
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "movie", id: "tt1" }), mine: .Some(mine_of("")) })
+    s.update(Update { sources: .Some(offer(1, 2, ["a", "b"])) })
+    assert s.press(.Down) && s.title.source == 1
+    s.update(Update { sources: .Some(offer(0, 2, ["c", "d", "e"])) })
+    assert s.title.source == 4
+    let _ = s.take_effects()
+    assert s.press(.Ok) && s.take_effects()[0].url == "https://x/b"
+}
+
+test "Back does not go round between Settings and a title shown from them" {
+    let s = App {}
+    s.update(Update { plan: ["a"], rows: [row_of("a", ["1"])] })
+    s.update(Update { open: .Some(Open { kind: "movie", id: "tt1" }) })
+    s.update(Update { screen: "settings" })
+    s.update(Update { open: .Some(Open { kind: "movie", id: "tt2" }) })
+    assert s.press(.Back) && s.screen is .Settings
+    assert s.press(.Back) && s.screen is .Title
+    assert s.press(.Back) && s.screen is .Home
 }
 
 test "holding OK opens the quick menu, which writes only what is chosen" {

@@ -150,6 +150,7 @@ final class RemoteCommands {
             case "volume_up": volume(AudioManager.ADJUST_RAISE); return;
             case "volume_down": volume(AudioManager.ADJUST_LOWER); return;
             case "mute": volume(AudioManager.ADJUST_TOGGLE_MUTE); return;
+            case "unmute": volume(AudioManager.ADJUST_UNMUTE); return;
         }
         String cmd = action.equals("seek") ? "seekby" : action;
         boolean starts = cmd.equals("resume") || cmd.equals("next") || cmd.equals("previous");

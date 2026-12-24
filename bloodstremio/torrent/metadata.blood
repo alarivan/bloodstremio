@@ -28,20 +28,34 @@ fn end_fetch(mut e: Engine, i: u64, now: u64) {
     e.peers[i].metadata_snub = now + BACKOFF
 }
 
+/// Whether a fetch could be started from this peer.
+fn can_fetch(p: Peer) -> bool {
+    p.state == ACTIVE && !p.dead && p.ut_metadata != 0 && p.metadata_size != 0 && p.metadata_since == 0
+}
+
 fn metadata_due(mut e: Engine, now: u64) {
     if e.ready || e.failure != "" { return }
+    // Past the deadline even a fast enough fetch makes way for a peer never asked: a few slow liars
+    // must not hold every place.
+    let untried = e.peers.any({ p => can_fetch(p) && p.metadata_snub == 0 })
     let fetching: u64 = 0
+    let slowest: Option<u64> = .None
+    let slowest_rate: u64 = 0
     for i in 0..e.peers.len() {
         if e.peers[i].metadata_since == 0 || e.peers[i].dead { continue }
-        if now > e.peers[i].metadata_at + STALL || (now > e.peers[i].metadata_since + DEADLINE && e.peers[i].metadata_buf.len() < (now - e.peers[i].metadata_since) * 8) { end_fetch(mut e, i, now) }
-        else { fetching += 1 }
+        let age = now - e.peers[i].metadata_since
+        if now > e.peers[i].metadata_at + STALL || (age > DEADLINE && e.peers[i].metadata_buf.len() < age * 8) { end_fetch(mut e, i, now); continue }
+        fetching += 1
+        // Bytes a second, so fetches of different ages compare.
+        let rate = e.peers[i].metadata_buf.len() * 1000 / std.num.max(age, 1)
+        if age > DEADLINE && (slowest is .None || rate < slowest_rate) { slowest = .Some(i); slowest_rate = rate }
     }
+    if untried && slowest is .Some(i) { end_fetch(mut e, i, now); fetching -= 1 }
     while fetching < FETCHERS {
         // Those never given up come first, then whoever has waited longest.
         let next: Option<u64> = .None
         for i in 0..e.peers.len() {
-            if e.peers[i].state != ACTIVE || e.peers[i].dead || e.peers[i].ut_metadata == 0 || e.peers[i].metadata_size == 0
-                || e.peers[i].metadata_since != 0 || e.peers[i].metadata_snub > now { continue }
+            if !can_fetch(e.peers[i]) || e.peers[i].metadata_snub > now { continue }
             if next is .Some(n) && e.peers[n].metadata_snub <= e.peers[i].metadata_snub { continue }
             next = .Some(i)
         }

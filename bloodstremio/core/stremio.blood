@@ -119,6 +119,16 @@ fn strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
 
 fn field_name(raw: [u8]) -> str { std.text.from_utf8_slice(raw) ?? "" }
 
+/// A picture's address when it is a web one: the apps would open anything else themselves (`file:`,
+/// their own `txt:`).
+fn picture(move url: str) -> str { if url.starts_with("https://") || url.starts_with("http://") { url } else { "" } }
+
+/// An id with one would add lines to what carries its request address.
+fn has_control(id: str) -> bool {
+    for i in 0..id.len() { if id.byte(i) < 32 || id.byte(i) == 127 { return true } }
+    false
+}
+
 fn cut(text: str, max: u64) -> str {
     if text.len() <= max { return text.clone() }
     let out = text[0..text.floor_char_boundary(max)].clone()
@@ -263,8 +273,8 @@ fn parse_library(reply: [u8]) -> Vec<LibItem> fails { std.json.Bad } {
                 "type" => item.kind = scalar(f.value)?
                 "name" => item.name = scalar(f.value)?
                 "year" => item.year = scalar(f.value)?
-                "poster" => item.poster = scalar(f.value)?
-                "background" => item.background = scalar(f.value)?
+                "poster" => item.poster = picture(scalar(f.value)?)
+                "background" => item.background = picture(scalar(f.value)?)
                 "removed" => item.removed = flag(f.value)?
                 "temp" => item.temp = flag(f.value)?
                 "_mtime" => item.mtime = scalar(f.value)?
@@ -310,7 +320,7 @@ fn plan_from(addons: Vec<Addon>, library: Vec<LibItem>) -> Plan {
     let changed: Vec<str> = []
     for i in 0..library.len() {
         let item = library[i]
-        if !item.removed && !item.temp && item.kind != "movie" && item.kind != "other" { changed.push("${item.mtime}\t$i") }
+        if !item.removed && !item.temp && item.kind != "movie" && item.kind != "other" && !has_control(item.id) { changed.push("${item.mtime}\t$i") }
     }
     changed.sort()
     for addon in addons {
@@ -335,7 +345,7 @@ fn plan_from(addons: Vec<Addon>, library: Vec<LibItem>) -> Plan {
                 let ids = ""
                 let count: u64 = 0
                 for item in library {
-                    if !wants_episodes(item) || !accepts(addon.prefixes, item.id) { continue }
+                    if !wants_episodes(item) || !accepts(addon.prefixes, item.id) || has_control(item.id) { continue }
                     if count > 0 { ids.push(",") }
                     ids.push(item.id)
                     count += 1
@@ -392,41 +402,47 @@ fn new_episodes(replies: [u8], library: Vec<LibItem>, now: str) -> Map<str, NewE
     let out = Map.new<str, NewEpisodes>()
     let list = std.json.Cursor.new(replies)
     while list.next_elem()? is .Some(reply) {
-        let .Some(metas) = reply.opt_field("metasDetailed")? else { continue }
-        let each = metas
-        while each.next_elem()? is .Some(meta) {
-            let .Some(id) = meta.opt_str("id")? else { continue }
-            let .Some(since) = watched.lookup(id.clone()) else { continue }
-            let .Some(videos) = meta.opt_field("videos")? else { continue }
-            let found = NewEpisodes { count: 0, newest: "" }
-            let all = videos
-            while all.next_elem()? is .Some(video) {
-                let released = ""
-                // Specials (season 0) are not announced.
-                let special = false
-                let fields = video
-                while fields.next_field()? is .Some(f) {
-                    match field_name(f.key_raw) {
-                        "released" => released = scalar(f.value)?
-                        "season" => special = f.value.kind()? is .Number && number(f.value)? == 0
-                        _ => {}
-                    }
-                }
-                if special || released.is_empty() { continue }
-                if std.text.cmp(released, since) is .Greater && !(std.text.cmp(released, now) is .Greater) {
-                    found.count += 1
-                    if std.text.cmp(released, found.newest) is .Greater { found.newest = move released }
-                }
-            }
-            if found.count > 0 { out.insert(move id, move found) }
-        }
+        // One addon's odd reply must not cost the others theirs.
+        try { add_new(reply, watched, now, mut out)? } catch { std.json.Bad { .. } => continue }
     }
     out
 }
 
+fn add_new(reply: std.json.Cursor, watched: Map<str, str>, now: str, mut out: Map<str, NewEpisodes>) fails { std.json.Bad } {
+    let .Some(metas) = reply.opt_field("metasDetailed")? else { return }
+    let each = metas
+    while each.next_elem()? is .Some(meta) {
+        let .Some(id) = meta.opt_str("id")? else { continue }
+        let .Some(since) = watched.lookup(id.clone()) else { continue }
+        let .Some(videos) = meta.opt_field("videos")? else { continue }
+        let found = NewEpisodes { count: 0, newest: "" }
+        let all = videos
+        while all.next_elem()? is .Some(video) {
+            let released = ""
+            // Specials (season 0) are not announced.
+            let special = false
+            let fields = video
+            while fields.next_field()? is .Some(f) {
+                match field_name(f.key_raw) {
+                    "released" => released = scalar(f.value)?
+                    "season" => special = f.value.kind()? is .Number && number(f.value)? == 0
+                    _ => {}
+                }
+            }
+            if special || released.is_empty() { continue }
+            if std.text.cmp(released, since) is .Greater && !(std.text.cmp(released, now) is .Greater) {
+                found.count += 1
+                if std.text.cmp(released, found.newest) is .Greater { found.newest = move released }
+            }
+        }
+        if found.count > 0 { out.insert(move id, move found) }
+    }
+}
+
 pub fn continue_row(library_reply: [u8], last_videos: [u8], now: str) -> Row fails { std.json.Bad } {
     let library = parse_library(library_reply)?
-    let fresh = new_episodes(last_videos, library, now)?
+    // The library arrived whatever the addons answered: without them the row only loses its badges.
+    let fresh = new_episodes(last_videos, library, now) ?? Map.new<str, NewEpisodes>()
     // `date\tindex`, so text order is the board's order reversed.
     let order: Vec<str> = []
     for i in 0..library.len() {
@@ -477,33 +493,10 @@ pub fn upcoming_row(library_reply: [u8], replies: [u8], now: str) -> Row fails {
     let today = now[0..10].clone()
     let found: Vec<Card> = []
     let order: Vec<str> = []
+    let placed = Map.new<str, u64>()
     let list = std.json.Cursor.new(replies)
     while list.next_elem()? is .Some(reply) {
-        let .Some(metas) = reply.opt_field("metasDetailed")? else { continue }
-        let each = metas
-        while each.next_elem()? is .Some(meta) {
-            let .Some(id) = meta.opt_str("id")? else { continue }
-            let .Some(i) = saved.lookup(id.clone()) else { continue }
-            let .Some(videos) = meta.opt_field("videos")? else { continue }
-            let next = Episode { id: "" }
-            let all = videos
-            while all.next_elem()? is .Some(video) {
-                let e = parse_episode(video)?
-                // Specials (season 0) are not announced.
-                if e.season == 0 || e.id.is_empty() || !dated(e.released) { continue }
-                if std.text.cmp(e.released[0..10].clone(), today) is .Less { continue }
-                if next.id.is_empty() || std.text.cmp(e.released, next.released) is .Less { next = move e }
-            }
-            if next.id.is_empty() { continue }
-            let item = library[i]
-            let poster = if item.poster.is_empty() { meta.str_or("poster", "")? } else { item.poster.clone() }
-            order.push("${next.released}\t${found.len()}")
-            found.push(Card {
-                id: id.clone(), kind: item.kind.clone(), name: item.name.clone(), poster, background: item.background.clone()
-                episode: next.id.clone(), label: "${air_day(next.released)} · S${next.season}E${next.number}"
-                times_watched: item.times_watched
-            })
-        }
+        try { add_upcoming(reply, library, saved, today, mut placed, mut found, mut order)? } catch { std.json.Bad { .. } => continue }
     }
     order.sort()
     for entry in order {
@@ -512,6 +505,46 @@ pub fn upcoming_row(library_reply: [u8], replies: [u8], now: str) -> Row fails {
         row.cards.push(std.mem.replace(mut found[i], Card { id: "" }))
     }
     row
+}
+
+/// One calendar reply's next episodes: a card per series, keeping the sooner date when two addons
+/// know it.
+fn add_upcoming(reply: std.json.Cursor, library: Vec<LibItem>, saved: Map<str, u64>, today: str, mut placed: Map<str, u64>, mut found: Vec<Card>, mut order: Vec<str>) fails { std.json.Bad } {
+    let .Some(metas) = reply.opt_field("metasDetailed")? else { return }
+    let each = metas
+    while each.next_elem()? is .Some(meta) {
+        let .Some(id) = meta.opt_str("id")? else { continue }
+        let .Some(i) = saved.lookup(id.clone()) else { continue }
+        let .Some(videos) = meta.opt_field("videos")? else { continue }
+        let next = Episode { id: "" }
+        let all = videos
+        while all.next_elem()? is .Some(video) {
+            let e = parse_episode(video)?
+            // Specials (season 0) are not announced.
+            if e.season == 0 || e.id.is_empty() || !dated(e.released) { continue }
+            if std.text.cmp(e.released[0..10].clone(), today) is .Less { continue }
+            if next.id.is_empty() || std.text.cmp(e.released, next.released) is .Less { next = move e }
+        }
+        if next.id.is_empty() { continue }
+        let item = library[i]
+        let poster = if item.poster.is_empty() { picture(meta.str_or("poster", "")?) } else { item.poster.clone() }
+        let card = Card {
+            id: id.clone(), kind: item.kind.clone(), name: item.name.clone(), poster, background: item.background.clone()
+            episode: next.id.clone(), label: "${air_day(next.released)} · S${next.season}E${next.number}"
+            times_watched: item.times_watched
+        }
+        match placed.lookup(id.clone()) {
+            .Some(at) => if std.text.cmp(next.released, order[at]) is .Less {
+                order[at] = "${next.released}\t$at"
+                found[at] = move card
+            }
+            .None => {
+                placed.insert(move id, found.len())
+                order.push("${next.released}\t${found.len()}")
+                found.push(move card)
+            }
+        }
+    }
 }
 
 /// The index after the tab of a sort key.
@@ -592,9 +625,9 @@ fn parse_card(c: std.json.Cursor, now: str) -> Card fails { std.json.Bad } {
             "id" => card.id = scalar(f.value)?
             "type" => card.kind = scalar(f.value)?
             "name" => card.name = scalar(f.value)?
-            "poster" => card.poster = scalar(f.value)?
+            "poster" => card.poster = picture(scalar(f.value)?)
             "released" => released = scalar(f.value)?
-            "background" => card.background = scalar(f.value)?
+            "background" => card.background = picture(scalar(f.value)?)
             "description" => card.description = cut(scalar(f.value)?, DESCRIPTION_BYTES)
             "runtime" => card.runtime = scalar(f.value)?
             "releaseInfo" => card.year = scalar(f.value)?
@@ -647,7 +680,7 @@ fn add_url(mut out: Vec<str>, url: str) { if !out.contains(url) { out.push(url.c
 /// ids, when it is not one of them.
 pub fn meta_urls(addons: Vec<Service>, kind: str, id: str) -> Vec<str> {
     let out: Vec<str> = []
-    if id == "" || id.contains("/") || id.contains("?") || id.contains("#") || id.contains(" ") { return out }
+    if id == "" || id.contains("/") || id.contains("?") || id.contains("#") || id.contains(" ") || has_control(id) { return out }
     for a in addons {
         if !accepts(a.prefixes, id) { continue }
         for k in [kind.clone(), "series", "anime", "movie"] {
@@ -676,7 +709,7 @@ fn parse_episode(c: std.json.Cursor) -> Episode fails { std.json.Bad } {
             "name" => e.name = scalar(f.value)?
             "title" => title = scalar(f.value)?
             "released" => e.released = scalar(f.value)?
-            "thumbnail" => e.thumbnail = scalar(f.value)?
+            "thumbnail" => e.thumbnail = picture(scalar(f.value)?)
             _ => {}
         }
     }
@@ -694,11 +727,13 @@ pub fn title_page(reply: [u8], id: str) -> Option<Title> fails { std.json.Bad } 
     if card.name.is_empty() { return .None }
     card.id = id.clone()
     let found: Vec<Episode> = []
+    let listed = Set.new<str>()
     if meta.opt_field("videos")? is .Some(list) && card.kind != "movie" {
         let each = list
         while each.next_elem()? is .Some(v) {
             let e = parse_episode(v)?
-            if !e.id.is_empty() { found.push(move e) }
+            // Stremio numbers marks with repeated ids removed: keeping one would shift those after it.
+            if !e.id.is_empty() && listed.insert(e.id.clone()) { found.push(move e) }
         }
     }
     let order: Vec<str> = []
@@ -755,12 +790,15 @@ pub fn mine(library_reply: [u8], title: Title, addon: str, binge: str) -> Mine f
     out
 }
 
-/// The episode `step` away from `current`; season 0 holds specials and is never next or previous.
-pub fn neighbour_video(page: Title, current: str, step: i64) -> str {
+/// The episode `step` away from `current`; season 0 holds specials and is never next or previous,
+/// nor is one still to air (no addon has anything to play for it).
+pub fn neighbour_video(page: Title, current: str, step: i64, now: str) -> str {
     for i in 0..page.videos.len() {
         if page.videos[i].id != current { continue }
         let at = i.to_i64() + step
         if at < 0 || at.to_u64() >= page.videos.len() || page.videos[at.to_u64()].season == 0 { return "" }
+        let released = page.videos[at.to_u64()].released.clone()
+        if day_of(released) is .Some && std.text.cmp(released, now) is .Greater { return "" }
         return page.videos[at.to_u64()].id.clone()
     }
     ""
@@ -771,7 +809,7 @@ pub fn neighbour_video(page: Title, current: str, step: i64) -> str {
 /// Where to ask for a video's streams: the account's stream addons that take it, in its order.
 pub fn stream_addons(addons: Vec<Service>, kind: str, video: str) -> Vec<Service> {
     let out: Vec<Service> = []
-    if video == "" || video.contains("/") || video.contains("?") || video.contains("#") || video.contains(" ") { return out }
+    if video == "" || video.contains("/") || video.contains("?") || video.contains("#") || video.contains(" ") || has_control(video) { return out }
     for a in addons {
         // Stremio's "where to watch" addon is for clients it has authorised, and this is not one.
         if a.base.contains("://watchhub.strem.io") { continue }
@@ -880,54 +918,59 @@ pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u6
     let .Some(list) = std.json.Cursor.new(reply).opt_field("streams")? else { out.failed = true; return out }
     let streams = list
     while out.list.len() < most && streams.next_elem()? is .Some(s) {
-        let url = s.opt_str("url")? ?? ""
-        let torrent = false
-        if !url.starts_with("http") {
-            url = ""
-            if s.opt_field("infoHash")? is .Some(_) {
-                if torrents { url = torrent_link(s, video)? ?? "" } else { out.torrents += 1 }
-            }
-            torrent = !url.is_empty()
-        }
-        if url.is_empty() {
-            // Web pages only: anything else an addon names could start something on the device.
-            let link = s.opt_str("externalUrl")? ?? ""
-            if links && link.starts_with("https://") && link.len() <= 2000 {
-                let service = cut((s.opt_str("name")? ?? addon_name.clone()).replace("\n", " "), 60)
-                out.list.push(Source {
-                    addon: addon_id.clone()
-                    provider: addon_name.clone()
-                    name: "Watch on $service"
-                    detail: cut(s.opt_str("description")? ?? (s.opt_str("title")? ?? ""), DESCRIPTION_BYTES)
-                    url: move link
-                    binge: "external:$service"
-                    external: true
-                })
-            }
-            continue
-        }
-        let binge = ""
-        if s.opt_field("behaviorHints")? is .Some(hints) {
-            binge = hints.str_or("bingeGroup", "") ?? ""
-            if binge.is_empty() { binge = release_tag(hints.str_or("filename", "") ?? "") }
-        }
-        let detail = s.opt_str("description")? ?? (s.opt_str("title")? ?? "")
-        // So a phone's pick is the one the TV plays.
-        if binge.is_empty() { binge = fallback_binge(s.opt_str("name")? ?? addon_name.clone(), detail) }
-        let name = s.opt_str("name")? ?? addon_name.clone()
-        if torrent {
-            // One line of name leaves the row two for the detail.
-            name = name.replace("\n", " ")
-            detail = counts_first(detail)
-        }
-        out.list.push(Source {
-            addon: addon_id.clone()
-            provider: addon_name.clone()
-            name: move name
-            detail: cut(detail, DESCRIPTION_BYTES)
-            url: move url
-            binge: move binge
-        })
+        // As in Stremio, a stream with a wrongly typed field is left out, not the whole reply.
+        try { add_source(mut out, s, addon_id, addon_name, video, links, torrents)? } catch { std.json.Bad { .. } => continue }
     }
     out
+}
+
+fn add_source(mut out: SourceBatch, s: std.json.Cursor, addon_id: str, addon_name: str, video: str, links: bool, torrents: bool) fails { std.json.Bad } {
+    let url = s.opt_str("url")? ?? ""
+    let torrent = false
+    if !url.starts_with("http") {
+        url = ""
+        if s.opt_field("infoHash")? is .Some(_) {
+            if torrents { url = torrent_link(s, video)? ?? "" } else { out.torrents += 1 }
+        }
+        torrent = !url.is_empty()
+    }
+    if url.is_empty() {
+        // Web pages only: anything else an addon names could start something on the device.
+        let link = s.opt_str("externalUrl")? ?? ""
+        if links && link.starts_with("https://") && link.len() <= 2000 {
+            let service = cut((s.opt_str("name")? ?? addon_name.clone()).replace("\n", " "), 60)
+            out.list.push(Source {
+                addon: addon_id.clone()
+                provider: addon_name.clone()
+                name: "Watch on $service"
+                detail: cut(s.opt_str("description")? ?? (s.opt_str("title")? ?? ""), DESCRIPTION_BYTES)
+                url: move link
+                binge: "external:$service"
+                external: true
+            })
+        }
+        return
+    }
+    let binge = ""
+    if s.opt_field("behaviorHints")? is .Some(hints) {
+        binge = hints.str_or("bingeGroup", "") ?? ""
+        if binge.is_empty() { binge = release_tag(hints.str_or("filename", "") ?? "") }
+    }
+    let detail = s.opt_str("description")? ?? (s.opt_str("title")? ?? "")
+    // So a phone's pick is the one the TV plays.
+    if binge.is_empty() { binge = fallback_binge(s.opt_str("name")? ?? addon_name.clone(), detail) }
+    let name = s.opt_str("name")? ?? addon_name.clone()
+    if torrent {
+        // One line of name leaves the row two for the detail.
+        name = name.replace("\n", " ")
+        detail = counts_first(detail)
+    }
+    out.list.push(Source {
+        addon: addon_id.clone()
+        provider: addon_name.clone()
+        name: move name
+        detail: cut(detail, DESCRIPTION_BYTES)
+        url: move url
+        binge: move binge
+    })
 }

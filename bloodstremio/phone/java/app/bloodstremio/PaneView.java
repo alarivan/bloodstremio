@@ -70,6 +70,8 @@ final class PaneView extends View {
                 taps.tap("hold", id, e.getX() / dp, e.getY() / dp);
             }
         });
+        // Otherwise a quick second tap counts as a double tap and is lost.
+        touch.setOnDoubleTapListener(null);
     }
 
     void set(JSONObject block) {

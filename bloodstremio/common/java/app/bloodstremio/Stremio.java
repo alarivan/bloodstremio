@@ -166,10 +166,15 @@ final class Stremio {
         for (Future<byte[]> f : replies) {
             try {
                 byte[] reply = f.get();
+                // An empty body, an error page or text after the object would make the whole array unreadable.
+                byte[] object = bytes(new JSONObject(text(reply)).toString());
                 if (all.size() > 1) all.write(',');
-                all.write(reply);
+                all.write(object);
             } catch (ExecutionException e) {
                 Log.w(TAG, "episodes not fetched: " + e.getCause().getClass().getSimpleName());
+            } catch (JSONException | StackOverflowError | OutOfMemoryError e) {
+                // The parser is recursive: an addon can nest deep enough to end the app.
+                Log.w(TAG, "episodes not understood");
             }
         }
         all.write(']');

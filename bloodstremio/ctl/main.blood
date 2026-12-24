@@ -153,6 +153,7 @@ fn link() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.s
         let doc = std.json.Cursor.new(answer)
         if doc.opt_field("result")? is .Some(r) {
             if r.opt_str("authKey")? is .Some(key) {
+                set_backup_aside()?
                 write_file("auth", key)?
                 say("Linked.")?
                 return
@@ -342,6 +343,13 @@ fn back_up() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } f
     write_file("library-backup.json", utf8(reply.view_of())?)?
 }
 
+/// A backup belongs to the account it was taken from: the next one linked gets its own.
+fn set_backup_aside() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
+    if read_file("library-backup.json")? == "" { return }
+    let dir = home_dir()?
+    let _ = run("mv", ["$dir/library-backup.json", "$dir/library-backup-${now()}.json"])?
+}
+
 fn put(item: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed, std.json.Bad } {
     back_up()?
     let reply = fetch("$API/datastorePut", account.put_body(auth_key()?, item))?
@@ -350,6 +358,8 @@ fn put(item: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Cloc
 }
 
 fn change(verb: str, id: str, episode: Option<Episode>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
+    // The title first: it takes several requests, and the item must be fresh when written back.
+    let marked: Option<bloodstremio.core.Title> = if verb == "watched" || verb == "unwatched" { .Some(title(id)?) } else { .None }
     let item = item_of(id)?
     let bytes = std.bytes.of_str(item)
     let at = now()
@@ -370,18 +380,22 @@ fn change(verb: str, id: str, episode: Option<Episode>) needs { std.sys.Env, std
         }
         "forget" => {
             if item == "" { fail Failed { message: "that is not in Continue Watching" } }
-            put(account.dismiss(bytes.view_of(), at)?)?
+            // New episodes keep a series there until they are seen about.
+            let dropped = account.dismiss(bytes.view_of(), at)?
+            put(account.seen(std.bytes.of_str(dropped).view_of(), at)?)?
             say("Dropped from Continue Watching.")?
         }
         _ => {
             let watched = verb == "watched"
-            let t = title(id)?
+            let .Some(t) = marked else { return }
             let order = bloodstremio.core.video_ids(t.videos.view_of())
             let video = video_of(t, id, episode)?
             // An id the title does not list would mark nothing.
             if order.len() > 0 && !order.contains(video) { fail Failed { message: "no such episode: see `bloodstremio episodes $id`" } }
             let base = if item == "" { account.new_item(id, t.card.kind, t.card.name, t.card.poster, false, at) } else { item.clone() }
-            put(account.mark(std.bytes.of_str(base).view_of(), video, order.view_of(), watched, at)?)?
+            let released = ""
+            for v in t.videos { if v.id == video { released = v.released.clone() } }
+            put(account.mark(std.bytes.of_str(base).view_of(), video, order.view_of(), watched, released, at)?)?
             say(if watched { "Marked watched." } else { "Marked not watched." })?
         }
     }

@@ -376,6 +376,13 @@ pub fn TitleView.update(mut t: TitleView, u: Update, mut effects: Vec<Effect>) {
 }
 
 fn add_batch(mut t: TitleView, b: SourceBatch) {
+    // The focus stays on its source when an earlier addon's sources go in above it.
+    let list = t.sources()
+    if t.moved && t.source < list.len() && b.rank < t.batches[list[t.source].batch].rank {
+        let replaced: u64 = 0
+        for old in t.batches { if old.rank == b.rank { replaced = old.list.len() } }
+        t.source = t.source + b.list.len() - replaced
+    }
     let out: Vec<SourceBatch> = []
     let added = false
     for old in t.batches {

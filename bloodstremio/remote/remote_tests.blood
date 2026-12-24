@@ -17,7 +17,7 @@ fn with(rest: str) -> str { "{\"cmd\":$rest,\"token\":\"$TOKEN\"}" }
 
 test "well-formed requests pass" {
     for line in [with("\"status\""), with("\"play\",\"title\":\"tt0903747\",\"kind\":\"series\",\"video\":\"tt0903747:1:2\",\"binge\":\"1080p|WEB-DL\",\"seconds\":90"),
-        with("\"control\",\"action\":\"seek\",\"seconds\":-30"), with("\"control\",\"action\":\"volume_up\""), with("\"control\",\"action\":\"mute\""), with("\"subtitles\",\"language\":\"en\""),
+        with("\"control\",\"action\":\"seek\",\"seconds\":-30"), with("\"control\",\"action\":\"volume_up\""), with("\"control\",\"action\":\"mute\""), with("\"control\",\"action\":\"unmute\""), with("\"subtitles\",\"language\":\"en\""),
         with("\"show\",\"title\":\"kitsu:7442\",\"kind\":\"anime\""), with("\"screen\",\"action\":\"search\",\"name\":\"the bear\""),
         with("\"set\",\"action\":\"hide\",\"name\":\"meta:movie:top\""), with("\"set\",\"action\":\"torrents\",\"name\":\"on\""),
         "{\"cmd\":\"pair\",\"secret\":\"abcdefghijklmnop\",\"name\":\"Galaxy S26 Ultra\"}"] {

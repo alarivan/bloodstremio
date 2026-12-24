@@ -18,7 +18,7 @@ test "plain commands are understood without a model" {
         ("subtitles off", "subtitles off"), ("subtitles japanese", "subtitles ja"), ("audio english", "audio en"), ("go home", "home"),
         ("search for the bear", "search the bear"), ("play The Pitt season 2 episode 5", "play the pitt s2e5"), ("play bad monkey s1e3", "play bad monkey s1e3"),
         ("put on dune part two", "play dune part two"), ("show me Severance", "open severance"), ("open The Wire", "open the wire"),
-        ("put on that hospital show", "play that hospital show"), ("make it louder", "volume_up"), ("turn it down", "volume_down"), ("Mute", "mute"), ("make it funnier", "unread"), ("", "unread")] {
+        ("put on that hospital show", "play that hospital show"), ("make it louder", "volume_up"), ("turn it down", "volume_down"), ("Mute", "mute"), ("Unmute", "unmute"), ("make it funnier", "unread"), ("", "unread")] {
         assert heard(words) == want
     }
 }
@@ -178,6 +178,7 @@ test "pairing: a scanned code is confirmed, the token kept, and a TV that forget
     assert a.on_tv() && a.saved.name == "BRAVIA"
     let f = a.frame()
     assert f.effects[0].op == "save" && f.effects[0].text.contains("tttt")
+    a.event(Event { t: "tick" })
     a.event(Event { t: "reply", line: "{\"id\":0,\"ok\":false,\"error\":\"not paired\"}" })
     assert !a.on_tv() && a.saved.token.is_empty()
 }
@@ -212,6 +213,25 @@ test "the TV's controls show while it plays, and the player can hand over to it"
     b.saved.on_tv = false
     b.event(Event { t: "handoff", line: "{\"meta\":\"tt1\",\"kind\":\"series\",\"video\":\"tt1:1:1\",\"addon\":\"a\",\"binge\":\"x\",\"position\":90500}" })
     assert b.on_tv() && sent(b).contains("\"seconds\":90") && sent(b).contains("\"binge\":\"x\"")
+}
+
+test "a refusal with no id answers the oldest request: an older TV is named and keeps its controls" {
+    let a = with_home(true)
+    a.event(Event { t: "tick" })
+    a.event(Event { t: "reply", line: "{\"id\":1,\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"tt1\",\"title\":\"The Pitt\"}}}" })
+    a.event(Event { t: "volume", line: "volume_up" })
+    a.event(Event { t: "reply", line: "{\"id\":0,\"ok\":false,\"error\":\"unknown control\",\"close\":true}" })
+    assert a.note.contains("older than this") && a.playing is .Some && a.pending.len() == 0
+    a.event(Event { t: "tick" })
+    a.event(Event { t: "reply", line: "{\"id\":0,\"ok\":false,\"error\":\"bad title\",\"close\":true}" })
+    assert a.note == "bad title" && a.pending.len() == 0 && a.playing is .Some
+}
+
+test "a TV in standby shows no controls and leaves the phone its volume keys" {
+    let a = with_home(true)
+    a.event(Event { t: "tick" })
+    a.event(Event { t: "reply", line: "{\"id\":1,\"ok\":true,\"data\":{\"awake\":false,\"playing\":{\"id\":\"tt1\",\"title\":\"The Pitt\",\"paused\":true}}}" })
+    assert a.playing is .None && !a.frame().volume
 }
 
 test "pairing with another TV never sends it the first one's token" {

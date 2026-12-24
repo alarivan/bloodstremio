@@ -173,7 +173,9 @@ public final class HomeActivity extends NativeActivity implements Host {
     @SuppressWarnings("unused")
     private void nativeEffect(byte[] json) {
         try {
-            session.loader.effect(new JSONObject(Stremio.text(json)));
+            JSONObject asked = new JSONObject(Stremio.text(json));
+            // After the key event that asked: an update sent from inside it waits for another to push it.
+            main.post(() -> session.loader.effect(asked));
         } catch (JSONException e) {
             Log.w("BloodstremioHome", "effect not understood");
         }

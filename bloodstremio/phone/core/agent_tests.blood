@@ -127,8 +127,31 @@ test "a library change waits for the viewer" {
         assert asked(a).is_empty()
         press(mut a, if yes { "confirm" } else { "cancel" }, 0)
         assert asked(a).contains("\"op\":\"write\"") == yes
-        assert request(a).0.contains(if yes { "Done." } else { "The viewer said no." })
+        assert request(a).0.contains(if yes { "not confirmed yet" } else { "The viewer said no." })
     }
+}
+
+test "a library question names what will change: the whole title, or the one episode" {
+    let a = smart_phone(false)
+    say(mut a, "forget that episode")
+    reply_with(mut a, calls(call("c1", "library_change", "{\"id\":\"tt1\",\"type\":\"series\",\"change\":\"remove\",\"video\":\"tt1:2:1\"}")))
+    assert a.agent.question == "Remove “The Pitt” from your library?"
+    say(mut a, "I saw that one")
+    reply_with(mut a, calls(call("c2", "library_change", "{\"id\":\"tt1\",\"type\":\"series\",\"change\":\"watched\",\"video\":\"ep12\"}")))
+    assert a.agent.wait == "model" && request(a).0.contains("cannot be marked alone")
+}
+
+test "the model may turn torrents off, not on" {
+    let a = smart_phone(true)
+    say(mut a, "torrents")
+    for value in ["on", "vpn"] {
+        reply_with(mut a, calls(call("c1", "set", "{\"name\":\"torrents\",\"value\":\"$value\"}")))
+        assert a.tv.settings.torrents == "off" && request(a).0.contains("in Settings")
+    }
+    reply_with(mut a, calls(call("c2", "set", "{\"name\":\"torrents\",\"value\":\"on\",\"where\":\"tv\"}")))
+    assert sent(a).is_empty()
+    reply_with(mut a, calls(call("c3", "set", "{\"name\":\"torrents\",\"value\":\"off\",\"where\":\"tv\"}")))
+    assert sent(a).contains("\"action\":\"torrents\"")
 }
 
 test "a new request drops the unfinished one, and late answers to it" {

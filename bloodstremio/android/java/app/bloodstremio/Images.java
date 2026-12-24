@@ -89,7 +89,7 @@ final class Images {
                 if (f.exists()) {
                     bitmap = readPixels(f);
                 } else {
-                    bitmap = decode(Http.get(from), width, height);
+                    bitmap = decode(Http.get(from, 8 << 20), width, height);
                     if (bitmap != null) writePixels(f, bitmap);
                 }
             }
@@ -127,6 +127,8 @@ final class Images {
         if (p.length != 6) return null;
         float dp = screen.getResources().getDisplayMetrics().density;
         int w = Math.round(Integer.parseInt(p[1]) * dp), h = Math.round(Integer.parseInt(p[2]) * dp);
+        // An addon's poster may pose as such a line; the screen's own are far smaller.
+        if (w > 4096 || h > 256) return null;
         long rgba = Long.parseLong(p[4]);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         paint.setTextSize(Integer.parseInt(p[3]) * dp);

@@ -66,6 +66,31 @@ pub fn progress(item: [u8], play: Play, now: str) -> str fails { std.json.Bad } 
     rewrite(item, changes, flags, now)?
 }
 
+/// `latest`, the item as the account has it now, with one playback's progress from `played` carried
+/// onto it, so what changed elsewhere meanwhile (saved, removed, other marks) stays. `times` is
+/// `timesWatched` as the account last had it from this playback: more in `played` is a mark earned
+/// since.
+pub fn carry(latest: [u8], played: [u8], times: u64, video_id: str, videos: [str], now: str) -> str fails { std.json.Bad } {
+    let ours = state_of(played)?
+    let s = state_of(latest)?
+    let changes: Vec<Change> = []
+    for key in ["video_id", "timeOffset", "duration", "timeWatched", "overallTimeWatched", "flaggedWatched", "lastWatched"] {
+        if ours.opt_field(key)? is .Some(value) { changes.push(Change { key: key.clone(), raw: std.text.from_utf8_slice(value.raw()?) ?? "null" }) }
+    }
+    let earned = ours.u64_or("timesWatched", 0)?
+    if earned > times {
+        changes.push(number("timesWatched", std.u64.saturating_add(s.u64_or("timesWatched", 0)?, earned - times)))
+        if mark_bit(s, videos, video_id, true)? is .Some(field) { changes.push(field) }
+    }
+    // A title taken out before it was played again is in Continue Watching only while `temp`.
+    let doc = std.json.Cursor.new(latest)
+    let mine = std.json.Cursor.new(played)
+    let replayed = doc.bool_or("removed", false)? && mine.bool_or("removed", false)? && mine.bool_or("temp", false)?
+    let flags: Vec<Change> = []
+    if replayed { flags.push(flag("temp", true)) }
+    rewrite(latest, changes, flags.view_of(), now)?
+}
+
 /// Playback closed. `next_video` is the following episode's id, empty when there is none.
 pub fn stopped(item: [u8], next_video: str, now: str) -> str fails { std.json.Bad } {
     let s = state_of(item)?
@@ -110,8 +135,8 @@ pub fn dismiss(item: [u8], now: str) -> str fails { std.json.Bad } {
     rewrite(item, [number("timeOffset", 0)], [], now)?
 }
 
-/// Mark a movie (`videos` empty) or one episode watched or not.
-pub fn mark(item: [u8], video_id: str, videos: [str], watched: bool, now: str) -> str fails { std.json.Bad } {
+/// Mark a movie (`videos` empty) or one episode, `released` then, watched or not.
+pub fn mark(item: [u8], video_id: str, videos: [str], watched: bool, released: str, now: str) -> str fails { std.json.Bad } {
     let s = state_of(item)?
     let changes: Vec<Change> = []
     // Unmarked, what is playing counts afresh: else `progress` would never mark it again.
@@ -127,6 +152,11 @@ pub fn mark(item: [u8], video_id: str, videos: [str], watched: bool, now: str) -
         }
     } else if mark_bit(s, videos, video_id, watched)? is .Some(field) {
         changes.push(field)
+    }
+    // As in Stremio, a seen episode moves `lastWatched` up to its release, which clears "new episode".
+    // Only a real date may go there.
+    if watched && videos.len() > 0 && (try std.time.parse_rfc3339(released)).is_ok() && std.text.cmp(released, s.str_or("lastWatched", "")?) is .Greater {
+        changes.push(text("lastWatched", released))
     }
     rewrite(item, changes, [], now)?
 }

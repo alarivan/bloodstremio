@@ -5,6 +5,13 @@ fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "" }
 
 fn update_json(u: Update) -> str { std.json.encode(u) }
 
+/// The playback `account.carry` takes onto the account's item.
+@derive(std.Json)
+struct Played {
+    video: str
+    times: u64
+}
+
 /// What the platform asks for, as JSON: the title a reply is about.
 @derive(std.Json)
 struct About {
@@ -110,7 +117,7 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             update_json(Update { found: .Some(Found { query: at.video, rows: [move row] }) })
         }
         // Mark the whole title watched (`p` "watched") or not, as Stremio's library does.
-        21 => account.mark(a, "", [], utf8(p) == "watched", now)?
+        21 => account.mark(a, "", [], utf8(p) == "watched", "", now)?
         // Mark one episode: `p` is "watched" or "unwatched", the video id and the title update of
         // op 6, each on its own line.
         26 => {
@@ -123,14 +130,27 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             let u = std.json.decode<Update>(std.text.join(rest, "\n"))?
             let videos = if u.title is .Some(page) { video_ids(page.videos.view_of()) } else { [] }
             if videos.is_empty() { return "" }
-            account.mark(a, video, videos.view_of(), what == "watched", now)?
+            let released = ""
+            if u.title is .Some(page) { for e in page.videos { if e.id == video { released = e.released.clone() } } }
+            account.mark(a, video, videos.view_of(), what == "watched", released, now)?
+        }
+        // `a` is the item as the account has it now; `p` a `Played`, the title update of op 6 and the
+        // item as played, each on its own line.
+        27 => {
+            let text = utf8(p)
+            let first = text.find("\n") catch { std.NotFound { .. } => return "" }
+            let second = text.find_from("\n", first + 1) catch { std.NotFound { .. } => return "" }
+            let played = std.json.decode<Played>(text[0..first].clone())?
+            let u = std.json.decode<Update>(text[first + 1..second].clone())?
+            let videos = if u.title is .Some(page) { video_ids(page.videos.view_of()) } else { [] }
+            account.carry(a, p[second + 1..p.len()], played.times, played.video, videos.view_of(), now)?
         }
         // `p` is a JSON array of the calendar replies.
         22 => update_json(Update { rows: [upcoming_row(a, p, now)?] })
         // The episode after (16) or before (18) `p` (a video id) in the title update `a`.
         16 | 18 => {
             let u = std.json.decode<Update>(utf8(a))?
-            if u.title is .Some(page) { neighbour_video(page, utf8(p), if op == 16 { 1 } else { -1 }) } else { "" }
+            if u.title is .Some(page) { neighbour_video(page, utf8(p), if op == 16 { 1 } else { -1 }, now) } else { "" }
         }
         // Player colours, RGBA in decimal.
         19 => if accent_named(utf8(a)) is .Some(color) {

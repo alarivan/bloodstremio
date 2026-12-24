@@ -471,6 +471,7 @@ pub fn run(mut a: App, move c: Command) {
         "volume_up" => control(mut a, "volume_up", 0)
         "volume_down" => control(mut a, "volume_down", 0)
         "mute" => control(mut a, "mute", 0)
+        "unmute" => control(mut a, "unmute", 0)
         "forward" => control(mut a, "seek", c.seconds)
         "back" => control(mut a, "seek", -c.seconds)
         "subtitles" => track(mut a, "subtitles", c.language)
@@ -538,32 +539,26 @@ fn handoff(mut a: App, line: str) {
 
 fn reply(mut a: App, line: str) {
     let r = std.json.decode<bloodstremio.remote.Reply>(line) catch { std.json.Bad { .. } => return }
-    let awaited = a.agent.wait == "tv" && a.agent.request == r.id
-    let .Some(cmd) = a.pending.remove(r.id) else {
-        // A refusal the TV could not tie to a request has id 0; a late answer to one given up on
-        // is nothing, and neither is what a TV not yet paired says of the one that is.
-        if r.id != 0 || r.ok || waiting(a, "pair") { return }
-        if r.error == "unknown command" || r.error == "unknown control" {
-            a.note = "The TV's app is older than this: update it."
-            let note = a.note.clone()
-            agent_tv_reply(mut a, false, note, "")
-        }
-        if r.error == "not paired" { forget_tv(mut a, "This TV no longer knows this phone. Scan its code again.") }
-        return
-    }
+    // The TV answers in turn, so a refusal it could not tie to a request (id 0) is the oldest one's.
+    let id = if r.id == 0 && !r.ok { oldest(a) } else { r.id }
+    let awaited = a.agent.wait == "tv" && a.agent.request == id
+    // A late answer to a request given up on is nothing.
+    let .Some(cmd) = a.pending.remove(id) else { return }
+    let older = r.error == "unknown command" || r.error == "unknown control"
+    let error: str = if older { "The TV's app is older than this: update it." } else { r.error.clone() }
     if awaited {
         if cmd == "status" && r.ok {
             let status = std.json.decode<bloodstremio.remote.Status>(data_of(line)) catch { std.json.Bad { .. } => bloodstremio.remote.Status {} }
-            a.playing = std.mem.take(mut status.playing)
+            show_playing(mut a, move status)
         }
-        agent_tv_reply(mut a, r.ok, r.error, data_of(line))
+        agent_tv_reply(mut a, r.ok, error, data_of(line))
     }
     if !r.ok {
         // A refused pairing says nothing about the TV already paired.
-        if cmd == "pair" { a.note = r.error.clone(); unpaired(mut a); return }
+        if cmd == "pair" { a.note = move error; unpaired(mut a); return }
         if r.error == "not paired" { forget_tv(mut a, "This TV no longer knows this phone. Scan its code again."); return }
         a.online = true
-        a.note = r.error.clone()
+        a.note = move error
         return
     }
     a.online = true
@@ -578,10 +573,21 @@ fn reply(mut a: App, line: str) {
     }
     if cmd == "status" {
         let status = std.json.decode<bloodstremio.remote.Status>(data_of(line)) catch { std.json.Bad { .. } => return }
-        a.playing = std.mem.take(mut status.playing)
+        show_playing(mut a, move status)
         return
     }
     if !waiting(a, "status") { send(mut a, bloodstremio.remote.Request { cmd: "status" }) }
+}
+
+/// A TV in standby plays nothing: no controls, and the phone keeps its volume keys.
+fn show_playing(mut a: App, move status: bloodstremio.remote.Status) {
+    a.playing = if status.awake { std.mem.take(mut status.playing) } else { .None }
+}
+
+fn oldest(a: App) -> u64 {
+    let id: u64 = 0
+    for k in a.pending.keys_view() { if id == 0 || k < id { id = k } }
+    id
 }
 
 /// The `data` object of a reply, or an empty one.

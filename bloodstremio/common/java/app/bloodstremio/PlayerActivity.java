@@ -101,7 +101,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private String error;
     boolean started;
     private Progress progress;
-    private int sinceReport, sincePush;
+    private int sinceReport, sincePush, sinceWrite;
     private boolean switching;
     private PlayerPrefs prefs;
     private PlayerSkips skips;
@@ -127,9 +127,12 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     /** Once a second: the bar, the next-episode offer, and now and then the account. */
     private final Runnable heartbeat = new Runnable() {
         @Override public void run() {
-            if (++sinceReport >= 5) writeState();
+            if (++sinceWrite >= 5) {
+                sinceWrite = 0;
+                writeState();
+            }
             if (player.isPlaying()) {
-                if (sinceReport >= 30) {
+                if (++sinceReport >= 30) {
                     sinceReport = 0;
                     report(false);
                 }
@@ -241,7 +244,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         // Restored after Android ended the process: what was playing then, not what it was started with.
         Bundle was = saved == null ? null : saved.getBundle("playing");
         load(was == null ? getIntent() : new Intent().putExtras(was));
-        main.post(heartbeat);
     }
 
     /** A phone: the whole screen, and fingers for the remote's buttons. */
@@ -338,7 +340,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
     }
 
+    /** A torrent that could not start: tried again, progress and all, when the screen comes back. */
+    private Intent refused;
+
     private void load(Intent intent) {
+        refused = null;
         closeProgress();
         closeTorrent();
         url = text(intent, "url");
@@ -368,7 +374,12 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         for (String name : new String[] {"sub_size", "sub_style", "sub_lang", "audio_lang"}) {
             if (intent.hasExtra(name) && !setting(name, text(intent, name))) Log.w(TAG, "bad " + name);
         }
-        if (!open(intent.getLongExtra("position", 0))) return;
+        if (!open(intent.getLongExtra("position", 0))) {
+            // Nothing of the video before this one may play on.
+            player.clearMediaItems();
+            refused = intent;
+            return;
+        }
         chooseTracks();
         player.prepare();
         player.play();
@@ -395,9 +406,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         String refused = Torrent.refusal(this);
         if (refused == null) torrent = Torrent.open(this, url);
         if (torrent == null) {
-            // Nothing of the video before this one may play on.
             player.stop();
-            player.clearMediaItems();
             error = refused != null ? refused : "bad torrent link";
             overlay.message(title + "\n" + (refused != null ? refused : "This torrent link can't be read.")
                     + "\nPress Back to pick another source.");
@@ -929,9 +938,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     @Override protected void onStart() {
         super.onStart();
         started = true;
-        // Stopping closed the torrent: the same one again, from where it was.
-        if (torrent == null && url.startsWith("torrent:")) {
+        main.post(heartbeat);
+        if (refused != null) {
+            load(refused);
+        } else if (torrent == null && url.startsWith("torrent:")) {
+            // Stopping closed the torrent: the same one again, from where it was.
             error = null;
+            overlay.message(null);
             if (open(player.getCurrentPosition())) {
                 chooseTracks();
                 player.prepare();
@@ -949,12 +962,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         now.putString("type", type);
         now.putString("addon", addon);
         now.putString("binge", binge);
-        now.putLong("position", player.getCurrentPosition());
+        now.putLong("position", refused != null ? refused.getLongExtra("position", 0) : player.getCurrentPosition());
         out.putBundle("playing", now);
     }
 
     @Override protected void onStop() {
         started = false;
+        main.removeCallbacks(heartbeat);
         // An episode still being looked up must not start unseen.
         switching = false;
         player.pause();

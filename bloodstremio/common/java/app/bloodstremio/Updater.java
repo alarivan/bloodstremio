@@ -59,7 +59,7 @@ final class Updater {
                     return;
                 }
                 say("Downloading…");
-                byte[] data = Http.get(apk);
+                byte[] data = Http.get(apk, Http.LARGE);
                 PackageInstaller installer = screen.getPackageManager().getPackageInstaller();
                 PackageInstaller.SessionParams params =
                         new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);

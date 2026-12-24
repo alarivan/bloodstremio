@@ -163,6 +163,61 @@ test "silent peers and a size liar do not keep the metadata from arriving" {
     }
 }
 
+test "slow liars do not keep the metadata from a peer not yet asked" {
+    provide { Sys } {
+        let .Some(e) = idle() else { assert false; return }
+        let info = info_dict(b"slowliars", 1)
+        e.dir = "/tmp"
+        e.max_bytes = 100_000_000
+        e.hash = std.crypto.sha1(info.view_of())
+        // Four claim the largest size and take every fetch; the honest one waits behind them.
+        for host in 1..6 {
+            let i = connect(mut e, host.to_u8())
+            e.peers[i].ut_metadata = 3
+            e.peers[i].metadata_size = if i < 4 { MAX_METADATA } else { info.len() }
+        }
+        let junk: [u8; 16384] = [0; 16384]
+        for t in 1..65 {
+            let now = t * 1000
+            metadata_due(mut e, now)
+            // 16 kB/s each: above the rate that keeps a fetch alive.
+            for i in 0..4 {
+                let wire = std.bytes.Bytes.new()
+                push_meta_msg(mut wire, OUR_UT_METADATA, META_DATA, e.peers[i].metadata_buf.len() / 16384, MAX_METADATA, junk)
+                e.peers[i].in.push_bytes(wire.view_of())
+                process_input(mut e, i, now)
+            }
+            answer_metadata(mut e, 4, info.view_of())
+        }
+        assert e.ready
+        e.close()
+    }
+}
+
+test "a DHT node is not asked at an address we refuse" {
+    provide { Sys } {
+        let .Some(e) = idle() else { assert false; return }
+        let node = udp_socket(false, .Some(Addr.v4(127, 0, 0, 1, 0)))
+        let sa: [u8; 28] = [0; 28]
+        let len: u32 = 28
+        assert Sys.getsockname(node, mut sa, mut len) == 0
+        let at = Addr.v4(127, 0, 0, 1, be16(sa, 2))
+        let buf: [u8; 512] = [0; 512]
+        // Into the lookup as a reply's node would be: not through `resolve`, which checks.
+        e.dht.seed(at)
+        dht_due(mut e, 1000)
+        assert udp_recv(node, mut buf) is .None
+        // The same node, once allowed, is asked: the silence above was the refusal.
+        e.allow_local = true
+        e.dht = Dht.new(e.hash, e.hash)
+        e.dht.seed(at)
+        dht_due(mut e, 1000)
+        assert udp_recv(node, mut buf).is_some()
+        let _ = Sys.close(node)
+        e.close()
+    }
+}
+
 /// A client connected to the engine's local server.
 fn dial(e: Engine) -> i32 needs { Sys } {
     let fd = tcp_connect(Addr.v4(127, 0, 0, 1, e.port), .None)
