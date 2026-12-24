@@ -17,6 +17,10 @@ pub struct Card {
     pub genres: Vec<str> = []
     /// Thousandths watched.
     pub progress: u64 = 0
+    /// Library entries: the video it is at, and how far in and how long that is (milliseconds).
+    pub video: str = ""
+    pub position: u64 = 0
+    pub duration: u64 = 0
     /// Episodes released since it was last watched.
     pub badge: u64 = 0
     /// An upcoming card's episode, and what it says about it ("Tue 29 Dec · S3E4").

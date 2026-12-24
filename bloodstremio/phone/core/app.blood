@@ -16,10 +16,12 @@ pub struct Saved {
     pub on_tv: bool = false
 }
 
-/// `start` (width, saved, text: the phone's name), `update` (line: the loader's update), `tick`
-/// (once a second while on screen), `tap` and `hold` (block, x, y), `submit` (text), `link` (url),
-/// `reply` (line: from the TV), `lost`, `found` (host, port), `model` (status), `said` (text),
-/// `said_failed`, `handoff` (line: what the player was playing), `back`.
+/// `start` (width, saved, text: the phone's name, line: the agent's setup, status: `key` when one is
+/// kept, now), `update` (line: the loader's update), `tick` (once a second while on screen), `tap`
+/// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost`,
+/// `found` (host, port), `model` (status), `said` (text), `said_failed`, `agent` (port: the request,
+/// status: the HTTP status, text: the body), `agent_key` (status: `key` when one is kept), `typed`
+/// (block: `url` or `model`, text), `handoff` (line: what the player was playing), `back`.
 @derive(std.Json)
 pub struct Event {
     pub t: str
@@ -34,12 +36,16 @@ pub struct Event {
     pub host: str = ""
     pub port: u64 = 0
     pub status: str = ""
+    /// The local date and time.
+    pub now: str = ""
 }
 
 /// What the host is to do: `loader` (`text` is a TV effect for the shared loader), `browse`
 /// (open `text`), `target` (connect to host, port, accepting only that certificate), `send` (a
 /// line to the TV), `find` (look the TV up), `save` (keep `text`), `scan`, `ask_model` (`text`),
-/// `load_model`.
+/// `load_model`, `agent_http` (POST `text` to `host` with the key, answer as `agent` with `port`),
+/// `agent_key` (ask for the key), `forget_key`, `ask_text` (`line`: which, `text`: now),
+/// `save_agent` (keep `text`).
 @derive(std.Json)
 pub struct Effect {
     pub op: str
@@ -106,6 +112,7 @@ pub struct App {
     asked: str = ""
     pub marks: Vec<str> = []
     pub trying: bool = false
+    pub agent: Agent = Agent {}
     pub effects: Vec<Effect> = []
     /// Posters drawn this frame, by the index a tap gives.
     shown: Vec<bloodstremio.core.Card> = []
@@ -193,11 +200,12 @@ pub fn go_tab(mut a: App, tab: Tab) {
 }
 
 pub fn App.wants_back(a: App) -> bool {
-    a.holding || a.sorting || a.page != .None || a.in_title() || a.tab != .Home
+    a.agent.open || a.holding || a.sorting || a.page != .None || a.in_title() || a.tab != .Home
 }
 
 pub fn back(mut a: App) {
     a.note = ""
+    if a.agent.open { close_agent(mut a); return }
     if a.holding { a.holding = false; return }
     if a.sorting { a.sorting = false; return }
     if a.page != .None {
@@ -232,12 +240,26 @@ pub fn App.event(mut a: App, e: Event) {
                     target(mut a, a.saved.host, a.saved.port, a.saved.fingerprint)
                 }
             }
+            if !e.line.is_empty() { a.agent.setup = std.json.decode<Setup>(e.line) catch { std.json.Bad { .. } => Setup {} } }
+            a.agent.key = e.status == "key"
+            a.agent.now = e.now.clone()
         }
         "update" => loaded(mut a, e.line)
-        "tick" => tick(mut a)
+        "tick" => { tick(mut a); agent_tick(mut a) }
         "tap" => tap(mut a, e.block, e.x, e.y)
         "hold" => hold(mut a, e.block, e.x, e.y)
-        "submit" => submit(mut a, e.text)
+        "submit" => {
+            a.agent.now = e.now.clone()
+            submit(mut a, e.text)
+        }
+        "agent" => agent_reply(mut a, e.port, e.status, e.text)
+        "agent_key" => {
+            a.agent.key = e.status == "key"
+            if !a.agent.key { close_agent(mut a) }
+            if a.agent.key && a.agent.turning_on && !a.agent.setup.model.is_empty() { a.agent.setup.on = true; save_setup(mut a) }
+            a.agent.turning_on = false
+        }
+        "typed" => typed(mut a, e.block, e.text)
         "link" => if waiting(a, "pair") {
         } else if bloodstremio.remote.parse_pairing(e.url) is .Some(p) {
             a.offer = .Some(move p)
@@ -252,6 +274,7 @@ pub fn App.event(mut a: App, e: Event) {
             a.pending = Map.new<u64, str>()
             if pairing { a.note = "Couldn't reach the TV. Is your phone on the same Wi-Fi?"; unpaired(mut a) }
             if a.on_tv() { effect(mut a, "find") }
+            agent_tv_reply(mut a, false, "Lost the connection to the TV; it may or may not have done it.", "")
         }
         "found" => if a.paired() && bloodstremio.remote.is_home_address(e.host) && e.port > 0 && e.port < 65536 {
             a.saved.host = e.host.clone()
@@ -272,12 +295,20 @@ pub fn App.event(mut a: App, e: Event) {
 /// Passes on what the title, search and settings logic asked for: playback to the TV when that is
 /// the target, the rest to the loader.
 fn deliver(mut a: App) {
+    let played = ""
+    let label = ""
+    let request: u64 = 0
     let out = a.tv.take_effects()
     for e in out {
         // The TV's home shows details of the focused poster; the phone has no such place.
         if e.op == "meta" { continue }
+        if e.op == "play" {
+            played = e.id.clone()
+            label = e.label.clone()
+        }
         if e.op == "play" && a.on_tv() {
             a.note = "Playing ${e.label} on ${a.saved.name}"
+            request = a.next_id
             send(mut a, bloodstremio.remote.Request {
                 cmd: "play", title: e.id.clone(), kind: e.kind.clone(), video: e.video.clone()
                 addon: e.addon.clone(), binge: e.binge.clone(), seconds: (e.position / 1000).to_i64()
@@ -286,6 +317,10 @@ fn deliver(mut a: App) {
         }
         a.effects.push(Effect { op: "loader", text: std.json.encode(e) })
     }
+    agent_poll(mut a)
+    if !played.is_empty() { agent_played(mut a, played, label, request) }
+    // What the agent did may ask for more.
+    if a.tv.effects.len() > 0 { deliver(mut a) }
 }
 
 fn loaded(mut a: App, line: str) {
@@ -295,7 +330,9 @@ fn loaded(mut a: App, line: str) {
         a.tab = .Home
         a.wanted = .None
         a.holding = false
+        close_agent(mut a)
     }
+    agent_update(mut a, u)
     a.tv.update(move u)
     // A sentence may be waiting for this: an episode list, or a search's results.
     let .Some(c) = a.wanted else { return }
@@ -381,6 +418,16 @@ fn knows(a: App, title: str) -> bool {
 pub fn App.ask(mut a: App, text: str) {
     let said = text.trim().clone()
     if said.is_empty() || said.len() > 200 { return }
+    // With the agent on, only commands that name nothing ("pause", "back 30") stay instant.
+    if a.smart() {
+        if understand(said) is .Some(c) && c.title.is_empty() && c.season == 0 && c.episode == 0 && c.do != "open" && !a.agent.busy() {
+            run(mut a, move c)
+        } else {
+            a.note = ""
+            agent_ask(mut a, said)
+        }
+        return
+    }
     let model = a.model == "ready" && a.asked.is_empty()
     if understand(said) is .Some(c) {
         let vague = (c.do == "play" || c.do == "open") && !c.title.is_empty() && !knows(a, c.title)
@@ -503,10 +550,19 @@ fn handoff(mut a: App, line: str) {
 
 fn reply(mut a: App, line: str) {
     let r = std.json.decode<bloodstremio.remote.Reply>(line) catch { std.json.Bad { .. } => return }
+    let awaited = a.agent.wait == "tv" && a.agent.request == r.id
     let .Some(cmd) = a.pending.remove(r.id) else {
         // A refusal the TV could not tie to a request.
+        if !r.ok && r.error == "unknown command" { agent_tv_reply(mut a, false, "The TV's app is older than this: update it.", "") }
         if !r.ok && r.error == "not paired" { forget_tv(mut a, "This TV no longer knows this phone. Scan its code again.") }
         return
+    }
+    if awaited {
+        if cmd == "status" && r.ok {
+            let status = std.json.decode<bloodstremio.remote.Status>(data_of(line)) catch { std.json.Bad { .. } => bloodstremio.remote.Status {} }
+            a.playing = std.mem.take(mut status.playing)
+        }
+        agent_tv_reply(mut a, r.ok, r.error, data_of(line))
     }
     if !r.ok {
         // A refused pairing says nothing about the TV already paired.
@@ -543,6 +599,35 @@ fn data_of(line: str) -> str {
         std.json.Bad { .. } => "{}"
     }
     raw
+}
+
+fn save_setup(mut a: App) { a.effects.push(Effect { op: "save_agent", text: std.json.encode(a.agent.setup) }) }
+
+/// The service address or model name, typed in a dialog.
+fn typed(mut a: App, which: str, text: str) {
+    let value = text.trim().clone()
+    match which {
+        "url" => {
+            if value.is_empty() { value = GEMINI }
+            if !is_service(value) { a.note = "Use an https:// address, or http:// for a computer at home."; return }
+            if value == a.agent.setup.url { return }
+            // A key belongs to the service it was made for.
+            a.agent.setup.url = move value
+            a.agent.setup.model = if a.agent.setup.url == GEMINI { GEMINI_MODEL } else { "" }
+            a.agent.key = false
+            a.agent.turning_on = false
+            a.agent.setup.on = false
+            close_agent(mut a)
+            effect(mut a, "forget_key")
+        }
+        "model" => {
+            if value.len() > 100 { return }
+            a.agent.setup.model = if value.is_empty() && a.agent.setup.url == GEMINI { GEMINI_MODEL } else { move value }
+            close_agent(mut a)
+        }
+        _ => return
+    }
+    save_setup(mut a)
 }
 
 fn start_trials(mut a: App) {

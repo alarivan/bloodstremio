@@ -12,7 +12,9 @@ pub const SERVICE: str = "_bloodstremio._tcp"
 const MAX_SECONDS: i64 = 86400
 
 /// `title` is a title's id, `video` an episode's; `addon` and `binge` name the source picked on the
-/// phone, and `seconds` is where to start or how far to seek. What each command takes is in `check`.
+/// phone, and `seconds` is where to start or how far to seek. `screen` and `set` name what in
+/// `action`, with the search query or the setting's value in `name`. What each command takes is in
+/// `check`.
 @derive(std.Json)
 pub struct Request {
     pub id: u64 = 0
@@ -118,6 +120,25 @@ pub fn check(r: Request) fails { Invalid } {
         }
         "subtitles" => if !is_word(r.language, 8) { fail invalid("bad value") }
         "audio" => if !is_word(r.language, 8) { fail invalid("bad value") }
+        "show" => if !is_id(r.title) || !is_word(r.kind, 16) || !(r.video.is_empty() || is_id(r.video)) { fail invalid("bad title") }
+        "screen" => match r.action {
+            "home" => {}
+            "library" => {}
+            "settings" => {}
+            "search" => if !is_text(r.name, 60) { fail invalid("bad search") }
+            _ => fail invalid("unknown screen")
+        }
+        // Playback and looks only: never the account, pairing or updates.
+        "set" => match r.action {
+            "autoplay" => if !is_word(r.name, 8) { fail invalid("bad value") }
+            "skip" => if !is_word(r.name, 8) { fail invalid("bad value") }
+            "audio" => if !is_word(r.name, 8) { fail invalid("bad value") }
+            "subtitles" => if !is_word(r.name, 8) { fail invalid("bad value") }
+            "accent" => if !is_word(r.name, 8) { fail invalid("bad value") }
+            "hide" => if !is_text(r.name, 200) { fail invalid("bad value") }
+            "show" => if !is_text(r.name, 200) { fail invalid("bad value") }
+            _ => fail invalid("unknown setting")
+        }
         _ => fail invalid("unknown command")
     }
 }

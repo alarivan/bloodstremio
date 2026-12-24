@@ -453,6 +453,25 @@ fn settings_tab(mut a: App, mut f: Frame) {
     y += 52.0
     row(mut a, mut b, y, "TV", if a.paired() { "Forget ${a.saved.name}" } else { "Scan its code" }, if a.paired() { "forget" } else { "scan" }, 0)
     y += 52.0
+    row(mut a, mut b, y, "Smarter mode", if a.smart() { "On" } else { "Off" }, "smart", 0)
+    y += 52.0
+    let url = a.agent.setup.url.clone()
+    if a.smart() || url != GEMINI || a.agent.key {
+        row(mut a, mut b, y, "Model service", if url == GEMINI { "Google Gemini" } else { url.clone() }, "service", 0)
+        y += 52.0
+        row(mut a, mut b, y, "Model", if a.agent.setup.model.is_empty() { "Not set" } else { a.agent.setup.model.clone() }, "modelname", 0)
+        y += 52.0
+        row(mut a, mut b, y, "API key", if a.agent.key { "Saved" } else { "Not set" }, "apikey", 0)
+        y += 52.0
+    } else {
+        row(mut a, mut b, y, "Model service", "Google Gemini", "service", 0)
+        y += 52.0
+    }
+    let about = "Lets a model act for you. What you type, your titles and watch history are sent to the model service."
+    if url == GEMINI { about.push(" On Gemini's free tier Google may use them to improve its products.") }
+    let high = text_height(about, a.width - EDGE * 2.0, 12.0)
+    lines(mut b, EDGE, y - 4.0, a.width - EDGE * 2.0, 12.0, FAINT, 4, about)
+    y += high + 6.0
     row(mut a, mut b, y, "Gemini Nano", model_name(a.model), if a.model == "download" { "load" } else if a.model == "ready" { "trial" } else { "" }, 0)
     y += 52.0
     if a.model == "ready" { line(mut b, EDGE, y - 8.0, a.width - EDGE * 2.0, 12.0, 0, FAINT, 0, "Tap it to test what it understands.") ; y += 16.0 }
@@ -519,9 +538,43 @@ fn trial_page(mut a: App, mut f: Frame) {
     f.blocks.push(move b)
 }
 
+/// How tall `t` draws at `size` in `w`, near enough: a little generous.
+fn text_height(t: str, w: f32, size: f32) -> f32 {
+    let across = std.num.max((w / (size * 0.5)).to_f64().to_u64(), 8u64)
+    let count: u64 = 0
+    for part in t.split("\n") { count += part.len() / across + 1 }
+    float(std.num.min(count, 8u64)) * size * 1.4
+}
+
+/// The agent's answer, what it is doing, or the change it asks about.
+fn agent_panel(mut a: App, mut b: Block) {
+    let inner = a.width - EDGE * 2.0
+    let g = a.agent
+    box(mut b, 0.0, 0.0, a.width, 1.0, 0.0, CHIP)
+    lines(mut b, EDGE, 12.0, inner - 36.0, 12.0, FAINT, 2, g.said)
+    label(mut b, a.width - EDGE - 28.0, 4.0, 32.0, 32.0, 18.0, 0, DIM, 1, "✕", "")
+    hit(mut a, b, a.width - EDGE - 36.0, 0.0, 52.0, 44.0, "close_agent", 0)
+    let y: f32 = 12.0 + std.num.max(text_height(g.said, inner - 36.0, 12.0), 22.0)
+    let text = if g.wait == "confirm" { g.question.clone() } else if g.busy() { g.doing() } else { g.reply.clone() }
+    let high = text_height(text, inner, 15.0)
+    lines(mut b, EDGE, y + 2.0, inner, 15.0, if g.busy() && g.wait != "confirm" { DIM } else { TEXT }, 8, text)
+    y += high + 10.0
+    if g.wait == "confirm" {
+        let w = (inner - 10.0) / 2.0
+        button(mut a, mut b, EDGE, y, w, "Confirm", "", accent(a), "confirm", 0)
+        button(mut a, mut b, EDGE + w + 10.0, y, w, "Cancel", "", CHIP, "cancel", 0)
+        y += 56.0
+    }
+    b.height = y
+}
+
 /// The held poster's actions, or the sort list, rising from the bottom.
 fn sheet(mut a: App, mut b: Block) {
     let y: f32 = 8.0
+    if a.agent.open && !a.holding && !a.sorting {
+        agent_panel(mut a, mut b)
+        return
+    }
     if a.holding {
         box(mut b, 0.0, 0.0, a.width, 1.0, 0.0, CHIP)
         line(mut b, EDGE, y + 8.0, a.width - EDGE * 2.0, 15.0, 1, TEXT, 0, a.tv.held.name)
@@ -627,7 +680,7 @@ pub fn App.frame(mut a: App) -> Frame {
         dock(mut a, mut f.dock)
         bar(mut a, mut f.bar)
         f.input = a.page is .None && !a.holding && !a.sorting && (a.in_title() || a.tab != .Settings)
-        f.hint = if a.tab is .Search && !a.in_title() { "Search movies and series" } else { "Say what to watch…" }
+        f.hint = if a.tab is .Search && !a.in_title() { "Search movies and series" } else if a.smart() { "Ask for anything…" } else { "Say what to watch…" }
     }
     f.back = a.wants_back()
     f.cast = a.saved.name.clone()
@@ -769,6 +822,25 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
             if n.to_u64() < rows.len() { bloodstremio.core.toggle_row(mut a.tv, rows[n.to_u64()].key.clone()) }
         }
         "trial" => start_trials(mut a)
+        "smart" => if a.smart() {
+            a.agent.setup.on = false
+            close_agent(mut a)
+            save_setup(mut a)
+        } else if a.agent.setup.model.is_empty() {
+            effect_text(mut a, "model", "")
+        } else if a.agent.key {
+            a.agent.setup.on = true
+            save_setup(mut a)
+        } else {
+            a.agent.turning_on = true
+            effect(mut a, "agent_key")
+        }
+        "apikey" => effect(mut a, "agent_key")
+        "service" => effect_text(mut a, "url", a.agent.setup.url)
+        "modelname" => effect_text(mut a, "model", a.agent.setup.model)
+        "confirm" => agent_confirm(mut a, true)
+        "cancel" => agent_confirm(mut a, false)
+        "close_agent" => close_agent(mut a)
         "load" => effect(mut a, "load_model")
         "back30" => control(mut a, "seek", -30)
         "forward30" => control(mut a, "seek", 30)
@@ -779,6 +851,10 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
         "skip" => control(mut a, "skip", 0)
         _ => {}
     }
+}
+
+fn effect_text(mut a: App, which: str, now: str) {
+    a.effects.push(Effect { op: "ask_text", line: which.clone(), text: now.clone() })
 }
 
 /// A tapped answer to "which one?".

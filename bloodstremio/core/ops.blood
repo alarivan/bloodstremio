@@ -110,6 +110,23 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
         }
         // Mark the whole title watched (`p` "watched") or not, as Stremio's library does.
         21 => account.mark(a, "", [], utf8(p) == "watched", now)?
+        // Mark one episode: `p` is "watched" or "unwatched", the video id and the title update of
+        // op 6, each on its own line.
+        26 => {
+            let parts = utf8(p).split("\n")
+            if parts.len() < 3 { return "" }
+            let what = parts[0].clone()
+            let video = parts[1].clone()
+            let rest: Vec<str> = []
+            for i in 2..parts.len() { rest.push(parts[i].clone()) }
+            let u = std.json.decode<Update>(std.text.join(rest, "\n"))?
+            let videos: Vec<account.Video> = []
+            if u.title is .Some(page) {
+                for e in page.videos { videos.push(account.Video { id: e.id.clone(), season: e.season, episode: e.number }) }
+            }
+            if videos.is_empty() { return "" }
+            account.mark(a, video, account.video_order(videos.view_of()), what == "watched", now)?
+        }
         // `p` is a JSON array of the calendar replies.
         22 => update_json(Update { rows: [upcoming_row(a, p, now)?] })
         // The episode after (16) or before (18) `p` (a video id) in the title update `a`.

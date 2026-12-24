@@ -1,6 +1,7 @@
 package app.bloodstremio;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -24,6 +25,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -37,10 +39,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -49,7 +54,7 @@ import java.util.Set;
  * the tabs, and a text field (the phone's keyboard, so its voice typing too). What it shows and does
  * is decided in Blood; the account, sources and player are the TV app's own classes.
  */
-public final class MainActivity extends Activity implements Host, TvLink.Listener, Model.Listener {
+public final class MainActivity extends Activity implements Host, TvLink.Listener, Model.Listener, AgentClient.Listener {
     private static final String TAG = "BloodstremioPhone";
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -57,6 +62,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private Session session;
     private TvLink link;
     private Model model;
+    private AgentClient agent;
     private Pictures pictures;
     private ScrollView scroll;
     private LinearLayout page;
@@ -81,6 +87,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         app = Core.open();
         link = new TvLink(this, this);
         model = new Model(this, main::post);
+        agent = new AgentClient(this, this, main::post);
         pictures = new Pictures();
 
         LinearLayout root = new LinearLayout(this);
@@ -123,7 +130,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         float width = getResources().getDisplayMetrics().widthPixels / dp;
         try {
             event(new JSONObject().put("t", "start").put("width", width).put("text", name())
-                    .put("saved", preferences().getString("tv", "")));
+                    .put("saved", preferences().getString("tv", "")).put("line", agent.setup())
+                    .put("status", agent.hasKey() ? "key" : "").put("now", now()));
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
@@ -241,7 +249,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             if (text.isEmpty()) return;
             field.setText("");
             putKeyboardAway();
-            event("submit", "text", text);
+            event("submit", "text", text, "now", now());
         };
         send.setOnClickListener(v -> submit.run());
         field.setOnEditorActionListener((v, action, key) -> {
@@ -249,6 +257,11 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             return true;
         });
         return row;
+    }
+
+    /** The local date, time and weekday, for "yesterday" and "tonight". */
+    private static String now() {
+        return ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE yyyy-MM-dd HH:mm xxx", Locale.ROOT));
     }
 
     /** The phone's model name, in the characters the TV accepts. */
@@ -304,6 +317,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     }
 
     @Override protected void onDestroy() {
+        agent.close();
         session.close();
         super.onDestroy();
     }
@@ -372,6 +386,11 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             case "scan": scan(); break;
             case "ask_model": model.ask(e.getString("text")); break;
             case "load_model": model.download(); break;
+            case "agent_http": agent.post(e.getString("host"), e.getString("text"), e.getLong("port")); break;
+            case "save_agent": agent.setSetup(e.getString("text")); break;
+            case "agent_key": askKey(); break;
+            case "forget_key": agent.setKey(""); break;
+            case "ask_text": askText(e.getString("line"), e.getString("text")); break;
             default: Log.w(TAG, "unknown effect");
         }
     }
@@ -394,6 +413,54 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
                 .addOnFailureListener(e -> Log.w(TAG, "scanner: " + e.getClass().getSimpleName()));
     }
 
+    /** The model service's key: typed or pasted here, kept by {@link AgentClient}, never shown. */
+    private void askKey() {
+        EditText key = dialogField("Paste the API key", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        AlertDialog.Builder dialog = dialog("API key", key)
+                .setPositiveButton("Save", (d, which) -> {
+                    String text = key.getText().toString().trim();
+                    if (!text.isEmpty()) agent.setKey(text);
+                    event("agent_key", "status", agent.hasKey() ? "key" : "");
+                })
+                .setNegativeButton("Cancel", (d, which) -> event("agent_key", "status", agent.hasKey() ? "key" : ""))
+                .setOnCancelListener(d -> event("agent_key", "status", agent.hasKey() ? "key" : ""));
+        if (agent.hasKey()) dialog.setNeutralButton("Remove", (d, which) -> {
+            agent.setKey("");
+            event("agent_key", "status", "");
+        });
+        dialog.show();
+    }
+
+    private void askText(String which, String now) {
+        boolean url = which.equals("url");
+        EditText text = dialogField(url ? "Empty for Google Gemini" : "Model name",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        text.setText(now);
+        // Typing replaces what is there.
+        text.setSelectAllOnFocus(true);
+        text.requestFocus();
+        dialog(url ? "Model service address" : "Model", text)
+                .setPositiveButton("Save", (d, w) -> event("typed", "block", which, "text", text.getText().toString()))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private EditText dialogField(String hint, int type) {
+        EditText text = new EditText(this);
+        text.setHint(hint);
+        text.setSingleLine();
+        text.setInputType(type);
+        return text;
+    }
+
+    private AlertDialog.Builder dialog(String title, EditText text) {
+        int side = Math.round(20 * getResources().getDisplayMetrics().density);
+        FrameLayout inset = new FrameLayout(this);
+        inset.setPadding(side, 0, side, 0);
+        inset.addView(text);
+        return new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(title).setView(inset);
+    }
+
     @SuppressWarnings("deprecation") // The manifest keeps this rather than the predictive callback.
     @Override public void onBackPressed() {
         if (back) event("back");
@@ -411,6 +478,14 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     @Override public void found(String host, int port) {
         try {
             event(new JSONObject().put("t", "found").put("host", host).put("port", port));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Override public void answered(long round, int status, String body) {
+        try {
+            event(new JSONObject().put("t", "agent").put("port", round).put("status", String.valueOf(status)).put("text", body));
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }

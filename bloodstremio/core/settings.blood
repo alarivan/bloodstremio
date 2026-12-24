@@ -140,6 +140,31 @@ fn remember(mut s: App, name: str, value: str) {
     s.effects.push(Effect { op: "set", id: name.clone(), label: value.clone() })
 }
 
+/// Sets `autoplay`, `skip`, `audio`, `subtitles` or `accent` by name; `false` when there is no such
+/// setting or value.
+pub fn set_value(mut s: App, name: str, value: str) -> bool {
+    match name {
+        "autoplay" => { if value != "on" && value != "off" { return false } ; s.settings.autoplay = value.clone() }
+        "skip" => { if value != "button" && value != "auto" && value != "off" { return false } ; s.settings.skip = value.clone() }
+        "audio" => { if !offers(SPOKEN, value) { return false } ; s.settings.audio = value.clone() }
+        "subtitles" => { if !offers(WRITTEN, value) { return false } ; s.settings.subtitles = value.clone() }
+        "accent" => {
+            let .Some(color) = accent_named(value) else { return false }
+            s.accent = color
+            s.effects.push(Effect { op: "accent", id: value.clone() })
+            return true
+        }
+        _ => return false
+    }
+    remember(mut s, name, value.clone())
+    true
+}
+
+fn offers(values: [str], value: str) -> bool {
+    for v in values { if v == value { return true } }
+    false
+}
+
 pub fn toggle_row(mut s: App, key: str) {
     let hidden: Vec<str> = []
     let was = s.hides(key)

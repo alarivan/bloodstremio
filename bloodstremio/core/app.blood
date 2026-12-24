@@ -453,6 +453,7 @@ pub fn copy_card(c: Card) -> Card {
         id: c.id.clone(), kind: c.kind.clone(), name: c.name.clone(), poster: c.poster.clone()
         background: c.background.clone(), description: c.description.clone(), runtime: c.runtime.clone()
         year: c.year.clone(), rating: c.rating.clone(), genres: move genres, progress: c.progress, badge: c.badge
+        video: c.video.clone(), position: c.position, duration: c.duration
         episode: c.episode.clone(), label: c.label.clone(), cinema: c.cinema
         last_watched: c.last_watched.clone(), times_watched: c.times_watched, created: c.created.clone()
     }

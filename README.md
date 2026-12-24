@@ -13,6 +13,8 @@
 - **On the phone:** the same, with a touch player.
 - **Phone to TV:** pick on the phone and watch on the TV, or hand over mid-episode.
 - **Say what to watch:** type or dictate on the phone: "play The Pitt", or "back 30" while the TV plays.
+  Turn on [smarter mode](#smarter-mode) and a model does whole requests: "start the show I was
+  watching last", "that one in 4K, on the TV".
 - **Player:** subtitles and audio, skip intro and recap, next episode.
 
 You need a Stremio account with your addons already installed. It plays links, not torrents. Torrent-only addons need a debrid service configured in them.
@@ -54,6 +56,22 @@ Both must be on the same home network. Keep the TV on with Bloodstremio open: mo
 phone open it. While the switch says TV, what you pick on the phone plays on the TV, with play, pause,
 seek and next on the phone. The phone's player also has **Watch on (your TV)**.
 
+## Smarter mode
+
+Optional, and off until you turn it on. A language model reads what you type or dictate and works the
+app for you: your history and library, search, sources, playing on the phone or TV, playback controls,
+settings. Changes to your library wait for your **Confirm**.
+
+1. Get a key from [Google AI Studio](https://aistudio.google.com/apikey). Gemini has a free tier.
+2. On the phone: **Settings → Smarter mode**, and paste the key.
+
+Any service that speaks OpenAI's chat API with tools works instead: set **Model service** and **Model**,
+for example OpenRouter, or a model server on a computer at home (`http://192.168.…:11434/v1`).
+
+While it is on, what you type, the titles involved and your watch history are sent to that service. On
+Gemini's free tier Google may use them to improve its products. Your Stremio key and your addons' and
+streams' addresses are never sent. Plain commands ("pause", "back 30") still run on the phone.
+
 ## Updates
 
 - **TV:** Settings → Update. A dot on the gear means there is a newer version.
@@ -66,10 +84,12 @@ The first time, Android asks you to let Bloodstremio install apps.
 - It talks to Stremio, the addons in your account and the video and image hosts they point to, GitHub
   (updates) and, to find intros and credits, TheIntroDB, IntroDB, AniSkip and Kitsu (they get the
   title's id and episode number). The phone uses Google Play services to scan codes and for Gemini Nano.
-- Sentences you type are understood on the phone itself, by simple rules or Gemini Nano. Titles it has
+- Unless you turn on [smarter mode](#smarter-mode), sentences you type are understood on the phone itself,
+  by simple rules or Gemini Nano. Titles it has
   to search for go to your addons. Dictation is your keyboard's own.
 - The TV listens on your network only while a phone is paired or being paired. The connection is encrypted and tied to
-  the code you scanned. A paired phone can start and control playback, nothing else. **Settings →
+  the code you scanned. A paired phone can play, control playback, show titles and screens and change
+  playback and look settings; it cannot touch the account, pairing or updates. **Settings →
   Phone remote → Remove paired phones** forgets them.
 
 ---

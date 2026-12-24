@@ -1,0 +1,247 @@
+namespace bloodstremio.phone.core
+
+const ON: str = "{\"on\":true}"
+
+/// Decoding reads the whole request, so a malformed one fails.
+@derive(std.Json)
+struct Probe {
+    model: str = ""
+}
+
+const LIB: str = "{\"plan\":[\"continue\"],\"rows\":[{\"key\":\"continue\",\"title\":\"Continue Watching\",\"cards\":[{\"id\":\"tt1\",\"name\":\"The Pitt\",\"kind\":\"series\"}]}],\"library\":[{\"id\":\"tt1\",\"name\":\"The Pitt\",\"kind\":\"series\",\"video\":\"tt1:2:1\",\"position\":600000,\"duration\":3000000,\"last_watched\":\"2026-12-20T10:00:00Z\"}],\"signed_out\":false}"
+
+/// A phone with the agent on; `tv`: paired, and playing there.
+fn smart_phone(tv: bool) -> App {
+    let a = App {}
+    a.event(Event { t: "start", width: 411.0, saved: if tv { SAVED } else { "" }, text: "Galaxy", line: ON, status: "key", now: "2026-12-23T19:00" })
+    update(mut a, LIB)
+    a.effects = []
+    a
+}
+
+fn say(mut a: App, text: str) { a.event(Event { t: "submit", text: text.clone(), now: "2026-12-23T19:00" }) }
+
+/// The body of the last model request, and its number.
+fn request(a: App) -> (str, u64) {
+    let body = ""
+    let round: u64 = 0
+    for e in a.effects { if e.op == "agent_http" { body = e.text.clone() ; round = e.port } }
+    assert !body.is_empty()
+    (move body, round)
+}
+
+fn reply_with(mut a: App, message: str) {
+    let r = request(a)
+    a.effects = []
+    a.event(Event { t: "agent", port: r.1, status: "200", text: "{\"choices\":[{\"message\":$message}]}" })
+}
+
+fn call(id: str, name: str, args: str) -> str {
+    "{\"id\":\"$id\",\"type\":\"function\",\"function\":{\"name\":\"$name\",\"arguments\":${std.json.encode(args)}}}"
+}
+
+fn calls(one: str) -> str { "{\"role\":\"assistant\",\"tool_calls\":[$one]}" }
+
+fn says(text: str) -> str { "{\"role\":\"assistant\",\"content\":\"$text\"}" }
+
+test "off unless turned on with a key; on, plain commands stay instant and the rest goes to the model" {
+    let off = App {}
+    off.event(Event { t: "start", width: 411.0, text: "Galaxy" })
+    update(mut off, LIB)
+    off.effects = []
+    say(mut off, "start the show I was watching")
+    for e in off.effects { assert e.op != "agent_http" }
+
+    let no_key = App {}
+    no_key.event(Event { t: "start", width: 411.0, text: "Galaxy", line: ON })
+    assert !no_key.smart()
+
+    let a = smart_phone(true)
+    say(mut a, "pause")
+    assert sent(a).contains("\"action\":\"pause\"")
+    a.effects = []
+    say(mut a, "start the show I was watching last")
+    let r = request(a)
+    assert std.json.decode<Probe>(r.0)?.model == GEMINI_MODEL
+    assert r.0.contains("start the show I was watching last") && r.0.contains("library_change")
+    assert r.0.contains("BRAVIA") && !r.0.contains(a.saved.token) && !r.0.contains(a.saved.fingerprint)
+    assert a.effects[0].host == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+}
+
+test "history names the episode and the time, and a resume on the TV is left to the TV" {
+    let a = smart_phone(true)
+    say(mut a, "start the show I was watching last")
+    // The signature must come back exactly as sent.
+    let first = "{\"role\":\"assistant\",\"tool_calls\":[{\"extra_content\":{\"google\":{\"thought_signature\":\"sig+/=\"}},\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"history\",\"arguments\":\"{}\"}}]}"
+    reply_with(mut a, first)
+    let second = request(a).0
+    assert second.contains(first) && second.contains("\"tool_call_id\":\"c1\"")
+    assert second.contains("S2E1") && second.contains("10 of 50 min in") && second.contains("watched 2026-12-20")
+
+    reply_with(mut a, calls(call("c2", "play", "{\"id\":\"tt1\",\"type\":\"series\"}")))
+    assert sent(a).contains("\"cmd\":\"play\"") && sent(a).contains("\"video\":\"\"") && sent(a).contains("\"seconds\":0")
+    assert a.agent.wait == "tv"
+    a.effects = []
+    a.event(Event { t: "reply", line: "{\"id\":${a.agent.request},\"ok\":false,\"error\":\"Turn the TV on first.\"}" })
+    assert request(a).0.contains("Turn the TV on first.")
+    reply_with(mut a, says("The TV is off."))
+    assert a.agent.reply == "The TV is off." && !a.agent.busy() && a.agent.open
+    assert a.frame().sheet.height > 0.0
+}
+
+test "on the phone a play opens the title and answers once a source starts" {
+    let a = smart_phone(false)
+    say(mut a, "continue my hospital show")
+    reply_with(mut a, calls(call("c1", "play", "{\"id\":\"tt1\",\"type\":\"series\"}")))
+    assert a.agent.wait == "play" && a.in_title() && asked(a).contains("\"title\"")
+    a.effects = []
+    update(mut a, PITT)
+    answers(mut a, "tt1:1:1", "1080p")
+    assert asked(a).contains("\"op\":\"play\"")
+    assert request(a).0.contains("Playing The Pitt S1E1 on this phone.")
+}
+
+test "sources are numbered without addresses, and the chosen one plays" {
+    let a = smart_phone(false)
+    say(mut a, "play the pitt in 4K")
+    reply_with(mut a, calls(call("c1", "sources", "{\"id\":\"tt1\",\"type\":\"series\",\"video\":\"tt1:1:1\"}")))
+    assert a.agent.wait == "sources" && !a.in_title()
+    a.effects = []
+    update(mut a, PITT)
+    update(mut a, "{\"mine\":{\"id\":\"tt1\"}}")
+    update(mut a, "{\"sources\":{\"video\":\"tt1:1:1\",\"rank\":0,\"total\":1,\"list\":[{\"addon\":\"a\",\"name\":\"2160p ⚡ | WEB-DL\",\"detail\":\"9 GiB | HEVC | GRP\",\"url\":\"https://debrid.example/SECRET\",\"binge\":\"x\"},{\"addon\":\"a\",\"name\":\"odd https://evil.example/SECRET\",\"detail\":\"\",\"url\":\"https://x/v2\",\"binge\":\"y\"}]}}")
+    let body = request(a).0
+    assert body.contains("4K") && body.contains("9 GiB") && !body.contains("SECRET")
+    reply_with(mut a, calls(call("c2", "play", "{\"id\":\"tt1\",\"type\":\"series\",\"source\":\"0\"}")))
+    assert asked(a).contains("\"op\":\"play\"") && asked(a).contains("https://debrid.example/SECRET")
+    assert !request(a).0.contains("SECRET")
+}
+
+test "a library change waits for the viewer" {
+    for yes in [false, true] {
+        let a = smart_phone(false)
+        say(mut a, "forget the pitt")
+        reply_with(mut a, calls(call("c1", "library_change", "{\"id\":\"tt1\",\"type\":\"series\",\"change\":\"remove\"}")))
+        assert a.agent.wait == "confirm" && a.agent.question.contains("The Pitt")
+        assert asked(a).is_empty()
+        press(mut a, if yes { "confirm" } else { "cancel" }, 0)
+        assert asked(a).contains("\"op\":\"write\"") == yes
+        assert request(a).0.contains(if yes { "Done." } else { "The viewer said no." })
+    }
+}
+
+test "a new request drops the unfinished one, and late answers to it" {
+    let a = smart_phone(false)
+    say(mut a, "forget the pitt")
+    reply_with(mut a, calls(call("c1", "library_change", "{\"id\":\"tt1\",\"type\":\"series\",\"change\":\"remove\"}")))
+    a.effects = []
+    say(mut a, "what was I watching")
+    let r = request(a)
+    assert !r.0.contains("forget the pitt") && !r.0.contains("tool_calls")
+    a.effects = []
+    a.event(Event { t: "agent", port: r.1 - 1, status: "200", text: "{\"choices\":[{\"message\":{\"content\":\"late\"}}]}" })
+    assert a.agent.reply.is_empty() && a.agent.wait == "model"
+}
+
+test "a refused key, a lost TV and a model that never stops end plainly" {
+    let a = smart_phone(true)
+    say(mut a, "anything")
+    let r = request(a)
+    a.event(Event { t: "agent", port: r.1, status: "401", text: "" })
+    assert a.agent.reply.contains("key") && !a.agent.busy()
+
+    say(mut a, "pause the thing")
+    reply_with(mut a, calls(call("c1", "control", "{\"action\":\"pause\"}")))
+    a.effects = []
+    a.event(Event { t: "lost" })
+    assert request(a).0.contains("may or may not")
+
+    say(mut a, "loop")
+    for _ in 0..20 {
+        if !a.agent.busy() { break }
+        reply_with(mut a, calls(call("c1", "settings", "{}")))
+    }
+    assert !a.agent.busy() && a.agent.reply.contains("too many")
+}
+
+test "settings change by name, on the phone or the TV; agent settings are out of reach" {
+    let a = smart_phone(true)
+    say(mut a, "japanese audio")
+    reply_with(mut a, calls(call("c1", "set", "{\"name\":\"audio\",\"value\":\"ja\"}")))
+    assert a.tv.settings.audio == "ja"
+    reply_with(mut a, calls(call("c2", "set", "{\"name\":\"on\",\"value\":\"off\"}")))
+    assert a.agent.setup.on
+    reply_with(mut a, calls(call("c3", "set", "{\"name\":\"audio\",\"value\":\"ja\",\"where\":\"tv\"}")))
+    assert sent(a).contains("\"cmd\":\"set\"") && sent(a).contains("\"action\":\"audio\"")
+}
+
+test "a new service address forgets the key, and only safe addresses are taken" {
+    assert is_service("https://openrouter.ai/api/v1") && is_service("http://192.168.1.20:11434/v1")
+    assert !is_service("http://example.com/v1") && !is_service("ftp://x") && !is_service("https://a b")
+    assert !is_service("http://192.168.1.2@evil.example/v1")
+    let a = smart_phone(false)
+    a.event(Event { t: "typed", block: "url", text: "http://example.com" })
+    assert a.agent.setup.url == GEMINI && a.agent.key
+    a.event(Event { t: "typed", block: "url", text: "http://192.168.1.20:11434/v1" })
+    assert !a.smart() && !a.agent.key
+    let dropped = false
+    for e in a.effects { if e.op == "forget_key" { dropped = true } }
+    assert dropped
+}
+
+test "a numbered episode goes to the model, and a model answer with nothing in it is not kept" {
+    let a = smart_phone(true)
+    say(mut a, "play season 2 episode 1")
+    assert sent(a).is_empty() && request(a).0.contains("season 2 episode 1")
+    reply_with(mut a, "{\"role\":\"assistant\"}")
+    assert a.agent.reply.contains("no answer")
+    say(mut a, "again")
+    reply_with(mut a, "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"history\",\"arguments\":{}}}]}")
+    assert a.agent.reply.contains("no answer")
+    say(mut a, "third")
+    assert !request(a).0.contains("again")
+}
+
+test "a chosen source from the start reaches the TV as a second in, and bad values never leave the phone" {
+    let a = smart_phone(true)
+    say(mut a, "play it in 4K from the start")
+    reply_with(mut a, calls(call("c1", "sources", "{\"id\":\"tt1\",\"type\":\"series\",\"video\":\"tt1:1:1\"}")))
+    update(mut a, PITT)
+    answers(mut a, "tt1:1:1", "x")
+    reply_with(mut a, calls(call("c2", "play", "{\"id\":\"tt1\",\"type\":\"series\",\"source\":0,\"from_start\":true}")))
+    assert sent(a).contains("\"seconds\":1") && sent(a).contains("\"binge\":\"x\"")
+    a.effects = []
+    say(mut a, "portuguese subtitles")
+    reply_with(mut a, calls(call("c3", "track", "{\"kind\":\"subtitles\",\"language\":\"pt-BR\"}")))
+    assert sent(a).is_empty() && request(a).0.contains("cannot take that")
+}
+
+test "addresses in what the addons say never reach the model" {
+    let a = smart_phone(false)
+    say(mut a, "what is the pitt about")
+    reply_with(mut a, calls(call("c1", "title", "{\"id\":\"tt1\",\"type\":\"series\"}")))
+    update(mut a, "{\"title\":{\"card\":{\"id\":\"tt1\",\"name\":\"The Pitt\",\"kind\":\"series\",\"description\":\"See https://addon.example/SECRET/configure now\"},\"videos\":[{\"id\":\"tt1:1:1\",\"season\":1,\"number\":1,\"name\":\"https://x/SECRET\"}]}}")
+    update(mut a, "{\"mine\":{\"id\":\"tt1\"}}")
+    let body = request(a).0
+    assert body.contains("See now") && !body.contains("SECRET")
+}
+
+test "one library question per answer, new episodes are dismissed as seen, and a play given up on stays off" {
+    let a = smart_phone(false)
+    update(mut a, "{\"plan\":[\"continue\"],\"rows\":[{\"key\":\"continue\",\"title\":\"Continue Watching\",\"cards\":[{\"id\":\"tt1\",\"name\":\"The Pitt\",\"kind\":\"series\",\"badge\":2}]}]}")
+    a.effects = []
+    say(mut a, "drop the pitt and remove it")
+    let one = call("c1", "library_change", "{\"id\":\"tt1\",\"type\":\"series\",\"change\":\"dismiss\"}")
+    let two = call("c2", "library_change", "{\"id\":\"tt1\",\"type\":\"series\",\"change\":\"remove\"}")
+    reply_with(mut a, "{\"role\":\"assistant\",\"tool_calls\":[$one,$two]}")
+    press(mut a, "confirm", 0)
+    assert asked(a).contains("dismiss_new") && a.agent.wait == "model" && request(a).0.contains("One library change at a time")
+
+    let b = smart_phone(false)
+    say(mut b, "continue the pitt")
+    reply_with(mut b, calls(call("c1", "play", "{\"id\":\"tt1\",\"type\":\"series\"}")))
+    assert b.tv.title.play_now
+    b.effects = []
+    for _ in 0..30 { b.event(Event { t: "tick" }) }
+    assert !b.tv.title.play_now && request(b).0.contains("did not load")
+}

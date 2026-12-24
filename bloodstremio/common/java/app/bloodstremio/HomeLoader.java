@@ -373,7 +373,7 @@ final class HomeLoader {
                 byte[] now = bytes(Stremio.now());
                 byte[] item = Brain.digest(Brain.FIRST_ITEM, Stremio.library(key, id), null, null);
                 boolean fresh = item == null;
-                if (fresh && (what.equals("add") || what.equals("watched"))) {
+                if (fresh && (what.equals("add") || what.startsWith("watched"))) {
                     // Saved for good, or the hidden entry that only carries the mark.
                     item = Brain.digest(Brain.NEW_ITEM, null, Stremio.about("id", id, "kind", kind, "name", name,
                             "poster", poster, "video", what.equals("add") ? "keep" : ""), now);
@@ -387,7 +387,16 @@ final class HomeLoader {
                     case "unwatched": changed = Brain.digest(Brain.MARK, item, bytes(what), now); break;
                     case "dismiss": changed = Brain.digest(Brain.DISMISS, item, bytes(""), now); break;
                     case "dismiss_new": changed = Brain.digest(Brain.DISMISS, item, bytes("seen"), now); break;
-                    default: return;
+                    default: {
+                        // "watched:<video>" or "unwatched:<video>": one episode, by the series' list.
+                        int colon = what.indexOf(':');
+                        if (colon < 0) return;
+                        String video = what.substring(colon + 1);
+                        byte[] page = Stremio.meta(screen, Brain.TITLE, kind, id, video);
+                        if (page == null) return;
+                        changed = Brain.digest(Brain.MARK_EPISODE, item,
+                                bytes(what.substring(0, colon) + "\n" + video + "\n" + Stremio.text(page)), now);
+                    }
                 }
                 if (changed != null) Stremio.put(key, changed);
             } catch (IOException e) {

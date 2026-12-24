@@ -77,6 +77,7 @@ struct LibItem {
     ctime: str = ""
     times_watched: u64 = 0
     default_video: str = ""
+    video: str = ""
     last_watched: str = ""
     time_offset: u64 = 0
     duration: u64 = 0
@@ -232,6 +233,7 @@ fn parse_state(mut item: LibItem, c: std.json.Cursor) fails { std.json.Bad } {
             "duration" => item.duration = number(f.value)?
             "noNotif" => item.no_notif = flag(f.value)?
             "timesWatched" => item.times_watched = number(f.value)?
+            "video_id" => item.video = scalar(f.value)?
             _ => {}
         }
     }
@@ -450,6 +452,8 @@ pub fn continue_row(library_reply: [u8], last_videos: [u8], now: str) -> Row fai
             progress
             badge
             times_watched: item.times_watched
+            video: item.video.clone(), position: item.time_offset, duration: item.duration
+            last_watched: item.last_watched.clone()
         }
         row.cards.push(move card)
     }
@@ -537,7 +541,7 @@ pub fn library_cards(library_reply: [u8]) -> Vec<Card> fails { std.json.Bad } {
         let card = Card {
             id: item.id.clone(), kind: item.kind.clone(), name: item.name.clone(), poster: item.poster.clone(), progress
             last_watched: item.last_watched.clone(), times_watched: item.times_watched, created: item.ctime.clone()
-            year: item.year.clone()
+            year: item.year.clone(), video: item.video.clone(), position: item.time_offset, duration: item.duration
         }
         out.push(move card)
     }

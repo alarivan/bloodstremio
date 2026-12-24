@@ -112,6 +112,12 @@ public final class HomeActivity extends NativeActivity implements Host {
         session.accountChanged();
     }
 
+    /** A setting was changed from outside the screen. */
+    void settingsMoved() {
+        session.showAccent();
+        session.showSettings();
+    }
+
     @Override public Activity activity() {
         return this;
     }

@@ -21,6 +21,7 @@ import java.util.concurrent.TimeoutException;
  * What a paired phone may ask: play a title, and control what is playing. Every line is checked by
  * Blood ({@code bloodstremio.remote.check}) and, but for pairing, carries a token the TV knows.
  * Requests name titles by id only; nothing here takes a URL, reads the library or changes the account.
+ * Settings are those of playback and looks.
  */
 final class RemoteCommands {
     private static final String TAG = "BloodstremioRemote";
@@ -77,11 +78,35 @@ final class RemoteCommands {
                         .put("position", r.getLong("seconds") * 1000)));
                 break;
             case "control": control(r.getString("action"), r.getLong("seconds"), ""); break;
+            case "show":
+                show(new JSONObject().put("open", new JSONObject().put("id", r.getString("title"))
+                        .put("kind", r.getString("kind")).put("video", r.getString("video"))));
+                break;
+            case "screen":
+                show(new JSONObject().put("screen", r.getString("action")).put("query", r.getString("name")));
+                break;
+            case "set": set(r.getString("action"), r.getString("name")); break;
             case "subtitles": control("sub_lang", 0, r.getString("language")); break;
             case "audio": control("audio_lang", 0, r.getString("language")); break;
             default: throw new Cannot("unknown command");
         }
         return new JSONObject();
+    }
+
+    /** A playback or look setting; the values each takes are checked by {@link Options} and {@link Theme}. */
+    private void set(String name, String value) throws Cannot {
+        boolean done = onMain(() -> {
+            HomeActivity home = HomeActivity.current;
+            if (name.equals("accent")) {
+                if (!Theme.setAccent(context, value)) return false;
+                if (home != null) home.settingsMoved();
+                return true;
+            }
+            if (!Options.set(context, name, value)) return false;
+            if (home != null) home.settingsMoved();
+            return true;
+        });
+        if (!done) throw new Cannot("The TV has no such value.");
     }
 
     private void key() throws Cannot {
