@@ -13,7 +13,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputFilter;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -188,11 +190,19 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         for (View view : order) page.addView(view, new LinearLayout.LayoutParams(-1, -2));
     }
 
+    /** The text field, with the send button inside it. */
     private LinearLayout inputRow(float dp) {
         LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = Math.round(10 * dp);
-        row.setPadding(pad, pad, pad, pad);
+        int side = Math.round(12 * dp), edge = Math.round(8 * dp);
+        row.setPadding(side, edge, side, edge);
+        LinearLayout box = new LinearLayout(this);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable round = new GradientDrawable();
+        round.setColor(0xFF1C1C22);
+        round.setCornerRadius(26 * dp);
+        box.setBackground(round);
+        box.setPadding(Math.round(18 * dp), Math.round(4 * dp), Math.round(4 * dp), Math.round(4 * dp));
+        row.addView(box, new LinearLayout.LayoutParams(0, -2, 1));
         field = new EditText(this);
         field.setHintTextColor(0xFF94949E);
         field.setTextColor(0xFFF5F5F7);
@@ -201,22 +211,31 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         field.setImeOptions(EditorInfo.IME_ACTION_SEND);
         field.setFilters(new InputFilter[] {new InputFilter.LengthFilter(200)});
-        GradientDrawable round = new GradientDrawable();
-        round.setColor(0xFF1C1C22);
-        round.setCornerRadius(24 * dp);
-        field.setBackground(round);
-        field.setPadding(Math.round(18 * dp), Math.round(12 * dp), Math.round(18 * dp), Math.round(12 * dp));
-        row.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
+        field.setBackground(null);
+        field.setPadding(0, 0, Math.round(8 * dp), 0);
+        box.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
+        // A paper plane in a circle: filled once there is something to send.
         View send = new View(this) {
             private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
             @Override protected void onDraw(Canvas canvas) {
-                paint.setColor(0xFFDC1F3A);
-                PaneView.icon(canvas, paint, "send", getWidth() / 2f, getHeight() / 2f, 20 * dp);
+                boolean ready = field.getText().toString().trim().length() > 0;
+                float x = getWidth() / 2f, y = getHeight() / 2f;
+                paint.setColor(ready ? 0xFFDC1F3A : 0x14FFFFFF);
+                canvas.drawCircle(x, y, 20 * dp, paint);
+                paint.setColor(ready ? 0xFFFFFFFF : 0xFF94949E);
+                PaneView.icon(canvas, paint, "send", x, y, 20 * dp);
             }
         };
         send.setContentDescription("Send");
-        row.addView(send, new LinearLayout.LayoutParams(Math.round(48 * dp), Math.round(48 * dp)));
+        box.addView(send, new LinearLayout.LayoutParams(Math.round(44 * dp), Math.round(44 * dp)));
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                send.invalidate();
+            }
+        });
         Runnable submit = () -> {
             String text = field.getText().toString().trim();
             if (text.isEmpty()) return;

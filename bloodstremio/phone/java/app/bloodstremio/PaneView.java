@@ -199,7 +199,7 @@ final class PaneView extends View {
     static void icon(Canvas canvas, Paint paint, String name, float x, float y, float size) {
         float r = size / 2;
         Path p = new Path();
-        boolean line = name.equals("plus") || name.equals("minus") || name.equals("back");
+        boolean line = name.equals("plus") || name.equals("minus") || name.equals("back") || name.equals("send");
         switch (name) {
             case "play": triangle(p, x - .7f * r, x + r, y, r); break;
             case "pause":
@@ -211,13 +211,18 @@ final class PaneView extends View {
                 p.addRect(x + .6f * r, y - .85f * r, x + r, y + .85f * r, Path.Direction.CW);
                 break;
             case "stop": p.addRoundRect(x - .75f * r, y - .75f * r, x + .75f * r, y + .75f * r, r * .15f, r * .15f, Path.Direction.CW); break;
-            case "send":
-                p.moveTo(x - .9f * r, y - .9f * r);
-                p.lineTo(x + r, y);
-                p.lineTo(x - .9f * r, y + .9f * r);
-                p.lineTo(x - .5f * r, y);
+            case "send": {
+                // A paper plane: its outline and the fold, nose to the upper right.
+                float u = size / 20;
+                p.moveTo(x + 10 * u, y - 10 * u);
+                p.lineTo(x + 3 * u, y + 10 * u);
+                p.lineTo(x - 1 * u, y + 1 * u);
+                p.lineTo(x - 10 * u, y - 3 * u);
                 p.close();
+                p.moveTo(x + 10 * u, y - 10 * u);
+                p.lineTo(x - 1 * u, y + 1 * u);
                 break;
+            }
             case "plus":
                 p.moveTo(x, y - .8f * r);
                 p.lineTo(x, y + .8f * r);
@@ -235,7 +240,7 @@ final class PaneView extends View {
         }
         if (line) {
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(size * .13f);
+            paint.setStrokeWidth(size * (name.equals("send") ? .1f : .13f));
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
         }
