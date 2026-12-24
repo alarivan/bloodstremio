@@ -45,6 +45,8 @@ pub struct Frame {
     pub hint: str = ""
     pub effects: Vec<Effect> = []
     pub back: bool = false
+    /// The phone's volume buttons change the TV's volume: it is playing.
+    pub volume: bool = false
     /// The paired TV's name, for the player's "Watch on TV"; empty without one.
     pub cast: str = ""
     /// Which screen this is, so the host scrolls to the top when it changes.
@@ -597,6 +599,11 @@ fn dock(mut a: App, mut b: Block) {
         button(mut a, mut b, EDGE + (w + 8.0) * 3.0, y, w, "", "next", CHIP, "next", 0)
         button(mut a, mut b, EDGE + (w + 8.0) * 4.0, y, w, "", "stop", CHIP, "stop", 0)
         y += 56.0
+        let third = (inner - 16.0) / 3.0
+        button(mut a, mut b, EDGE, y, third, "Volume", "minus", CHIP, "volume_down", 0)
+        button(mut a, mut b, EDGE + third + 8.0, y, third, "Mute", "", CHIP, "mute", 0)
+        button(mut a, mut b, EDGE + (third + 8.0) * 2.0, y, third, "Volume", "plus", CHIP, "volume_up", 0)
+        y += 56.0
         if now.action == "skip" { button(mut a, mut b, EDGE, y, inner, "Skip intro", "", CHIP, "skip", 0) ; y += 56.0 }
         if now.action == "next" { button(mut a, mut b, EDGE, y, inner, "Play next episode", "next", CHIP, "next", 0) ; y += 56.0 }
     }
@@ -633,6 +640,7 @@ pub fn App.frame(mut a: App) -> Frame {
     a.hits = []
     a.shown = []
     let f = Frame {}
+    f.volume = a.on_tv() && a.playing is .Some
     f.screen = "signin"
     if a.page is .Confirm {
         f.screen = "confirm"
@@ -824,6 +832,9 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
         "next" => control(mut a, "next", 0)
         "stop" => control(mut a, "stop", 0)
         "skip" => control(mut a, "skip", 0)
+        "volume_down" => control(mut a, "volume_down", 0)
+        "mute" => control(mut a, "mute", 0)
+        "volume_up" => control(mut a, "volume_up", 0)
         _ => {}
     }
 }

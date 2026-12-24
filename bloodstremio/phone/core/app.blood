@@ -19,7 +19,8 @@ pub struct Saved {
 }
 
 /// `start` (width, saved, text: the phone's name, line: the agent's setup, status: `key` when one is
-/// kept, now), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen), `tap`
+/// kept, now), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen), `volume` (line: `volume_up` or `volume_down`, from the phone's
+/// buttons), `tap`
 /// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost`,
 /// `found` (host, port), `agent` (port: the request, status: the HTTP status, text: the body), `agent_key` (status: `key`
 /// when one is kept), `typed`
@@ -299,6 +300,8 @@ pub fn App.event(mut a: App, e: Event) {
         }
         "handoff" => handoff(mut a, e.line)
         "back" => back(mut a)
+        // The phone's volume buttons. A held one repeats faster than the TV answers: don't queue.
+        "volume" => if !waiting(a, "control") { control(mut a, e.line, 0) }
         _ => {}
     }
     deliver(mut a)
@@ -465,6 +468,9 @@ pub fn run(mut a: App, move c: Command) {
         "next" => control(mut a, "next", 0)
         "previous" => control(mut a, "previous", 0)
         "skip" => control(mut a, "skip", 0)
+        "volume_up" => control(mut a, "volume_up", 0)
+        "volume_down" => control(mut a, "volume_down", 0)
+        "mute" => control(mut a, "mute", 0)
         "forward" => control(mut a, "seek", c.seconds)
         "back" => control(mut a, "seek", -c.seconds)
         "subtitles" => track(mut a, "subtitles", c.language)
@@ -537,7 +543,11 @@ fn reply(mut a: App, line: str) {
         // A refusal the TV could not tie to a request has id 0; a late answer to one given up on
         // is nothing, and neither is what a TV not yet paired says of the one that is.
         if r.id != 0 || r.ok || waiting(a, "pair") { return }
-        if r.error == "unknown command" { agent_tv_reply(mut a, false, "The TV's app is older than this: update it.", "") }
+        if r.error == "unknown command" || r.error == "unknown control" {
+            a.note = "The TV's app is older than this: update it."
+            let note = a.note.clone()
+            agent_tv_reply(mut a, false, note, "")
+        }
         if r.error == "not paired" { forget_tv(mut a, "This TV no longer knows this phone. Scan its code again.") }
         return
     }

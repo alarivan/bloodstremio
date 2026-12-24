@@ -18,7 +18,7 @@ test "plain commands are understood without a model" {
         ("subtitles off", "subtitles off"), ("subtitles japanese", "subtitles ja"), ("audio english", "audio en"), ("go home", "home"),
         ("search for the bear", "search the bear"), ("play The Pitt season 2 episode 5", "play the pitt s2e5"), ("play bad monkey s1e3", "play bad monkey s1e3"),
         ("put on dune part two", "play dune part two"), ("show me Severance", "open severance"), ("open The Wire", "open the wire"),
-        ("put on that hospital show", "play that hospital show"), ("make it louder", "unread"), ("", "unread")] {
+        ("put on that hospital show", "play that hospital show"), ("make it louder", "volume_up"), ("turn it down", "volume_down"), ("Mute", "mute"), ("make it funnier", "unread"), ("", "unread")] {
         assert heard(words) == want
     }
 }
@@ -194,9 +194,19 @@ test "the TV's controls show while it plays, and the player can hand over to it"
     a.playing = .Some(bloodstremio.remote.Playing { id: "tt1:1:1", title: "The Pitt S1E1", position: 60000, duration: 3000000, paused: true, action: "" })
     press(mut a, "resume_tv", 0)
     assert sent(a).contains("\"action\":\"resume\"")
+    // The volume: a button on screen, and the phone's own keys, which don't queue behind a slow TV.
+    assert a.frame().volume
+    a.pending = Map.new<u64, str>()
+    a.effects = []
+    a.event(Event { t: "volume", line: "volume_up" })
+    a.event(Event { t: "volume", line: "volume_up" })
+    assert sent(a).split("volume_up").len() == 2
+    press(mut a, "volume_down", 0)
+    assert sent(a).contains("\"action\":\"volume_down\"")
     // A TV gone leaves no stale controls, and says so.
     a.event(Event { t: "lost" })
     assert a.playing is .None && a.note.contains("Couldn't reach BRAVIA")
+    assert !a.frame().volume
 
     let b = with_home(true)
     b.saved.on_tv = false

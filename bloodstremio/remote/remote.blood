@@ -114,6 +114,9 @@ pub fn check(r: Request) fails { Invalid } {
             "next" => {}
             "previous" => {}
             "skip" => {}
+            "volume_up" => {}
+            "volume_down" => {}
+            "mute" => {}
             "seek" => if r.seconds == 0 || r.seconds > MAX_SECONDS || r.seconds < -MAX_SECONDS { fail invalid("bad seek") }
             _ => fail invalid("unknown control")
         }

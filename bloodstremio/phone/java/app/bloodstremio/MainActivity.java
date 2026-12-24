@@ -20,6 +20,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -79,6 +80,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private final Map<String, View> blocks = new HashMap<>();
     private String screen = "";
     private boolean back;
+    private boolean volume;
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -441,6 +443,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             if (!voice.listening()) field.setHint(hint);
             PlayerActivity.castTo = frame.getString("cast");
             back = frame.getBoolean("back");
+            volume = frame.getBoolean("volume");
             JSONArray effects = frame.getJSONArray("effects");
             for (int i = 0; i < effects.length(); i++) perform(effects.getJSONObject(i));
         } catch (JSONException bad) {
@@ -534,6 +537,19 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         inset.setPadding(side, 0, side, 0);
         inset.addView(text);
         return new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(title).setView(inset);
+    }
+
+    /** While the TV plays, the volume buttons are its volume, not the phone's. */
+    @Override public boolean onKeyDown(int key, KeyEvent event) {
+        if (volume && (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            event("volume", "line", key == KeyEvent.KEYCODE_VOLUME_UP ? "volume_up" : "volume_down");
+            return true;
+        }
+        return super.onKeyDown(key, event);
+    }
+
+    @Override public boolean onKeyUp(int key, KeyEvent event) {
+        return volume && (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN) || super.onKeyUp(key, event);
     }
 
     @SuppressWarnings("deprecation") // The manifest keeps this rather than the predictive callback.

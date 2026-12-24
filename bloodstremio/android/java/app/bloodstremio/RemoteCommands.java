@@ -2,6 +2,7 @@ package app.bloodstremio;
 
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -137,7 +138,19 @@ final class RemoteCommands {
                 && (PlayerActivity.current == null || !PlayerActivity.current.started);
     }
 
+    /** The TV's volume, whatever is on screen; the TV shows its own bar. */
+    private void volume(int change) throws Cannot {
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        if (audio.isVolumeFixed()) throw new Cannot("This TV's volume can only be changed on the sound system.");
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, change, AudioManager.FLAG_SHOW_UI);
+    }
+
     private void control(String action, long seconds, String value) throws Cannot {
+        switch (action) {
+            case "volume_up": volume(AudioManager.ADJUST_RAISE); return;
+            case "volume_down": volume(AudioManager.ADJUST_LOWER); return;
+            case "mute": volume(AudioManager.ADJUST_TOGGLE_MUTE); return;
+        }
         String cmd = action.equals("seek") ? "seekby" : action;
         boolean starts = cmd.equals("resume") || cmd.equals("next") || cmd.equals("previous");
         String refused = onMain(() -> {
