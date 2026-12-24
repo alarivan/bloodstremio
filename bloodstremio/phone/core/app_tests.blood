@@ -188,6 +188,10 @@ test "the TV's controls show while it plays, and the player can hand over to it"
     assert a.frame().dock.height > 100.0
     press(mut a, "pause", 0)
     assert sent(a).contains("\"action\":\"pause\"")
+    // Paused: the same button plays again.
+    a.playing = .Some(bloodstremio.remote.Playing { id: "tt1:1:1", title: "The Pitt S1E1", position: 60000, duration: 3000000, paused: true, action: "" })
+    press(mut a, "resume_tv", 0)
+    assert sent(a).contains("\"action\":\"resume\"")
 
     let b = with_home(true)
     b.saved.on_tv = false

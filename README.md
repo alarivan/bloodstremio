@@ -1,113 +1,175 @@
 # Bloodstremio
 
-A minimal, fast app for your Stremio account on Android TV and Android phones, written in [Blood](https://blood-lang.org).
+**Your Stremio library on your TV and your phone, fast.** Written in [Blood](https://blood-lang.org).
 
-> **Unofficial.** This project is not affiliated with, endorsed by or supported by Stremio or
-> Smart Code Ltd. "Stremio" is their trademark. It is also not an official Blood or Anomaly project.
-> It ships no content and no addons: it shows what the addons in your own account return, and what
-> you watch through them is your responsibility.
+> **Unofficial.** Not affiliated with or endorsed by Stremio (Smart Code Ltd), Blood or Anomaly. It ships
+> no content and no addons: it shows what the addons in your own account return, and what you watch
+> through them is your responsibility.
 
-## What it does
+## What you get
 
-- Home with Continue Watching, upcoming episodes and your addons' catalogs.
-- Search across your addons.
-- Your library, with Stremio's sorts and filters. Progress and watched state stay in your account.
-- Episodes and sources, a player with subtitle and audio choice, skip intro and recap, next episode.
-- Sign in by scanning a code with your phone. Everything works with the TV remote.
-- The same on your phone, and it can play on the TV instead: see [Phone](#phone).
-- Optional: drive the TV from a computer with the `bloodstremio` command.
+- **On the TV:** Continue Watching, upcoming episodes, your addons' catalogs, search and your library,
+  all with the TV remote.
+- **On the phone:** the same, with a touch player.
+- **Phone to TV:** pick on the phone and watch on the TV, or hand over mid-episode.
+- **Say what to watch:** type or dictate on the phone: "play The Pitt", or "back 30" while the TV plays.
+- **Player:** subtitles and audio, skip intro and recap, next episode.
 
-It plays links, not torrents. If your addons only offer torrents, you need a debrid service
-configured in them.
-
-## What it talks to
-
-- Stremio (`api.strem.io`, `link.stremio.com` for sign-in) and the addons installed in your account.
-- To find intros and credits: TheIntroDB, IntroDB and AniSkip (with Kitsu for anime ids). They
-  receive the show's id and episode number.
-- GitHub, to look for a newer release.
-
-## Requirements
-
-An Android TV or Google TV on Android 9 or newer, with an ARM processor (32- or 64-bit). It has been
-used on a Sony Bravia (Android 9) and tested on the Android 16 Google TV emulator; other TVs are
-untested.
+You need a Stremio account with your addons already installed. It plays links, not torrents. Torrent-only addons need a debrid service configured in them.
 
 ## Install
 
-On the TV:
+### Phone (Android 10 or newer, 64-bit)
+
+1. Install [Obtainium](https://github.com/ImranR98/Obtainium/releases/latest): download
+   `app-release.apk`, open it, and allow your browser to install apps when Android asks. Obtainium
+   installs Bloodstremio and keeps it updated.
+2. On the phone, open **[Add Bloodstremio to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22app.bloodstremio.phone%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Falarivan%2Fbloodstremio%22%2C%22author%22%3A%22alarivan%22%2C%22name%22%3A%22Bloodstremio%22%2C%22additionalSettings%22%3A%22%7B%5C%22apkFilterRegEx%5C%22%3A%5C%22phone%5C%22%7D%22%7D)**
+   and confirm.
+3. In Obtainium, open **Bloodstremio** and tap **Install**.
+4. Open Bloodstremio and tap **Sign in with Stremio**.
+
+Without Obtainium: download
+[bloodstremio-phone.apk](https://github.com/alarivan/bloodstremio/releases/latest/download/bloodstremio-phone.apk)
+and open it.
+
+### TV (Android TV or Google TV 9 or newer)
 
 1. Install **Downloader** (by AFTVnews) from the TV's app store.
-2. In Downloader, enter this address:
-
+2. In Downloader, enter:
    ```
    github.com/alarivan/bloodstremio/releases/latest/download/bloodstremio.apk
    ```
-
-3. When Android asks, allow Downloader to install apps, then choose **Install**.
+3. Allow Downloader to install apps when Android asks, then choose **Install**.
 4. Open Bloodstremio and scan the code with your phone.
 
-Or from a computer, with ADB debugging on: `adb connect <tv address>:5555`, then
-`adb install bloodstremio.apk`.
+Addons are managed in Stremio itself (phone or web).
 
-Addons are managed in Stremio itself (phone or web), not in this app.
+## Watch on the TV from your phone
 
-## Phone
+1. On the TV: **Settings → Phone remote**.
+2. On the phone: tap **This phone** at the top and scan the code.
 
-An Android 10 or newer phone with a 64-bit ARM processor. Open this on the phone, allow your browser to
-install apps when Android asks, and sign in to Stremio in the app:
+Both must be on the same home network. Keep the TV on with Bloodstremio open: most TVs do not let a
+phone open it. While the switch says TV, what you pick on the phone plays on the TV, with play, pause,
+seek and next on the phone. The phone's player also has **Watch on (your TV)**.
 
-```
-github.com/alarivan/bloodstremio/releases/latest/download/bloodstremio-phone.apk
-```
+## Updates
 
-**Watching on the TV.** On the TV open **Settings, Phone remote**; on the phone tap **This phone** at the
-top and scan the code. Both must be on the same Wi-Fi. While the switch says TV, what you pick on the
-phone plays on the TV, with play, pause, seek and next on the phone. The phone's player also has a
-**Watch on TV** button that carries on where you are.
+- **TV:** Settings → Update. A dot on the gear means there is a newer version.
+- **Phone:** Obtainium, or Settings → Update.
 
-**Saying what to watch.** The box at the bottom takes typed or dictated sentences ("play The Pitt",
-"back 30"). Plain commands need no AI. For vaguer ones the app uses Gemini Nano, on the phone itself,
-where the phone has it (**Settings, Gemini Nano**).
+The first time, Android asks you to let Bloodstremio install apps.
 
-**Security.** The TV listens on your network only while a phone is paired. The connection is encrypted
-and tied to the code you scanned. A paired phone can start and control playback, nothing else.
-**Settings, Phone remote, Remove paired phones** forgets them all.
+## Privacy and security
 
-## Update
+- It talks to Stremio, the addons in your account and the video and image hosts they point to, GitHub
+  (updates) and, to find intros and credits, TheIntroDB, IntroDB, AniSkip and Kitsu (they get the
+  title's id and episode number). The phone uses Google Play services to scan codes and for Gemini Nano.
+- Sentences you type are understood on the phone itself, by simple rules or Gemini Nano. Titles it has
+  to search for go to your addons. Dictation is your keyboard's own.
+- The TV listens on your network only while a phone is paired or being paired. The connection is encrypted and tied to
+  the code you scanned. A paired phone can start and control playback, nothing else. **Settings →
+  Phone remote → Remove paired phones** forgets them.
 
-**Settings, Update** on the TV or the phone. A dot on the gear means a newer release is out. The first time,
-Android asks you to let Bloodstremio install apps.
+---
 
-## The computer command (optional)
+## For AI agents
+
+<details>
+<summary><b>Install on a TV or phone over ADB</b></summary>
+
+| | TV | Phone |
+|---|---|---|
+| File | `bloodstremio.apk` | `bloodstremio-phone.apk` |
+| Package | `app.bloodstremio.tv` | `app.bloodstremio.phone` |
+| Screen to launch | `app.bloodstremio.HomeActivity` | `app.bloodstremio.MainActivity` |
+| Needs | Android 9+, ARM 32 or 64 bit | Android 10+, ARM 64 bit |
+
+Releases: `https://github.com/alarivan/bloodstremio/releases/latest/download/<file>`
+
+1. Ask the person to turn on developer options (Settings → About, on a TV often under System; press the
+   build number 7 times), then:
+   - **TV:** if Developer options has **Wireless debugging**, follow the phone's wireless steps. Otherwise
+     turn on USB or network debugging, run `adb connect <tv-ip>:5555`, and they accept the prompt on
+     screen.
+   - **Phone:** USB debugging with a cable, or Wireless debugging (Android 11+):
+     `adb pair <ip:pairing-port>` with the code shown, then `adb connect <ip:port>` with the other port,
+     on the main Wireless debugging screen.
+
+   `adb devices` lists the `<device>` name used below.
+2. Download and check the signature. The certificate's SHA-256 must be
+   `69470c98d8ebf1b31e67cb66f23585d6d49ce16f0e6565e82d443e572558505c`:
+   ```sh
+   curl -fLO https://github.com/alarivan/bloodstremio/releases/latest/download/<file>
+   ~/Android/Sdk/build-tools/<version>/apksigner verify --print-certs <file>   # needs Java
+   ```
+3. Install, start and confirm:
+   ```sh
+   adb -s <device> install -r <file>
+   adb -s <device> shell am start -n <package>/<screen>
+   adb -s <device> shell dumpsys package <package> | grep versionName
+   ```
+4. Signing in to Stremio and pairing a phone need the person: they scan or approve on their own screen.
+
+Do not uninstall an existing install without asking: it signs the person out.
+
+</details>
+
+<details>
+<summary><b>Drive the TV from a computer (<code>bloodstremio</code> command)</b></summary>
+
+Needs a clone of this repository, [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19),
+`curl`, and `~/.local/bin` on your `PATH`.
 
 ```sh
-(cd bloodstremio && blood build bloodstremio_ctl.main -o ~/.local/bin/bloodstremio)   # needs Blood 0.0.19
-bloodstremio link                                     # prints a link; approve it on stremio.com
-echo <tv address>:5555 > ~/.config/bloodstremio/tv    # or set BLOODSTREMIO_TV
-bloodstremio                                          # lists the commands
+(cd bloodstremio && blood build bloodstremio_ctl.main -o ~/.local/bin/bloodstremio)   # Blood 0.0.19
+bloodstremio link                                   # prints a link; the person approves it
+echo <tv-ip>:5555 > ~/.config/bloodstremio/tv       # or set BLOODSTREMIO_TV
+bloodstremio tv-link                                # signs the TV app in with that account
+bloodstremio                                        # lists every command
 ```
 
 It reaches the TV over ADB and expects `adb` at `~/Android/Sdk/platform-tools/adb`.
 
-## Build
+- `search`, `episodes`, `sources` find things; `play`, `pause`, `seek`, `status` control playback.
+- `next` follows the last `play` made with this command, not what was started with the remote.
+- `add`, `remove`, `forget`, `watched`, `unwatched` change the person's real Stremio library: only when asked.
+- Never print anything under `~/.config/bloodstremio`: it holds the account key.
 
-The 32-bit ARM Android target is not in Blood yet: apply `toolchain/android-armv7.patch` to a
-[Blood](https://github.com/anomalyco/blood) 0.0.19 checkout in `compiler/`. `build.sh` then uses
-`compiler/.blood-out/blood1` and `std-store1`, the Android SDK and NDK, and JDK 21.
+</details>
+
+## For developers
+
+<details>
+<summary><b>Build and release</b></summary>
+
+In `bloodstremio/`: `core/` is both apps' logic, `android/` the TV app, `phone/` the phone app, `common/` what both compile,
+`remote/` the phone-to-TV protocol.
+
+The 32-bit ARM Android target is not in Blood yet, so build a patched compiler first. You need
+[Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19), the Android SDK and NDK, and JDK 21.
 
 ```sh
-ANDROID_SERIAL=<tv address>:5555 bloodstremio/build.sh install
+git clone --depth 1 --branch v0.0.19 https://github.com/anomalyco/blood compiler
+(cd compiler && git apply ../toolchain/android-armv7.patch && mkdir -p .blood-out &&
+  blood build blood.drive.main -o .blood-out/blood1 &&
+  .blood-out/blood1 build --std-store .blood-out/std-store1)
+
+(cd bloodstremio && blood test)
+ANDROID_SERIAL=<tv-ip>:5555 bloodstremio/build.sh install
+bloodstremio/release.sh "what changed"   # publisher only: commits, tags, pushes and publishes
 ```
 
-`bloodstremio/release.sh "what changed"` publishes a release. GitHub Actions builds the tagged commit
-(`.github/workflows/build.yml`), and the script signs that build on your computer with the release key
-in `~/.config/bloodstremio/` (`release.jks`, `release.password`), so the key is never on GitHub.
-Without the key, `build.sh` signs with the debug key, and Android installs an update only over an app
-signed with the same key.
+`release.sh` has GitHub Actions build the tagged commit, checks that build's attestation, signs it on your
+computer with the key in `~/.config/bloodstremio/` and publishes it. The key is never on GitHub. Without
+it, `build.sh` signs with the debug key, and Android installs an update only over an app signed with the
+same key.
+
+</details>
 
 ## Licence
 
-MIT. The native host in `bloodstremio/android/native/` and the compiler patch in `toolchain/` are
-adapted from [Blood](https://github.com/anomalyco/blood) (MIT, © 2026 Anomaly). Account and library
-behaviour follows [stremio-core](https://github.com/Stremio/stremio-core).
+MIT. The native host in `bloodstremio/android/native/` and the compiler patch in `toolchain/` are adapted
+from [Blood](https://github.com/anomalyco/blood) (MIT, © 2026 Anomaly). Account and library behaviour
+follows [stremio-core](https://github.com/Stremio/stremio-core).
