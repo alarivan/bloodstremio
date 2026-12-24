@@ -109,7 +109,7 @@ test "sources are numbered without addresses, and the chosen one plays" {
     a.effects = []
     update(mut a, PITT)
     update(mut a, "{\"mine\":{\"id\":\"tt1\"}}")
-    update(mut a, "{\"sources\":{\"video\":\"tt1:1:1\",\"rank\":0,\"total\":1,\"list\":[{\"addon\":\"a\",\"name\":\"2160p ⚡ | WEB-DL\",\"detail\":\"9 GiB | HEVC | GRP\",\"url\":\"https://debrid.example/SECRET\",\"binge\":\"x\"},{\"addon\":\"a\",\"name\":\"odd https://evil.example/SECRET\",\"detail\":\"\",\"url\":\"https://x/v2\",\"binge\":\"y\"}]}}")
+    update(mut a, "{\"sources\":{\"video\":\"tt1:1:1\",\"rank\":0,\"total\":1,\"list\":[{\"addon\":\"a\",\"name\":\"2160p ⚡ | WEB-DL\",\"detail\":\"9 GiB | HEVC | GRP\",\"url\":\"https://debrid.example/SECRET\",\"binge\":\"x\"},{\"addon\":\"a\",\"name\":\"odd https://evil.example/SECRET\",\"detail\":\"\",\"url\":\"https://x/v2\",\"binge\":\"y\"},{\"addon\":\"a\",\"name\":\"1080p | WEB\",\"detail\":\"8 GiB https://evil.example/SECRETB | HEVC\",\"url\":\"https://x/v3\",\"binge\":\"z\"}]}}")
     let body = request(a).0
     assert body.contains("4K") && body.contains("9 GiB") && !body.contains("SECRET")
     reply_with(mut a, calls(call("c2", "play", "{\"id\":\"tt1\",\"type\":\"series\",\"source\":\"0\"}")))
@@ -228,7 +228,7 @@ test "addresses in what the addons say never reach the model" {
     let a = smart_phone(false)
     say(mut a, "what is the pitt about")
     reply_with(mut a, calls(call("c1", "title", "{\"id\":\"tt1\",\"type\":\"series\"}")))
-    update(mut a, "{\"title\":{\"card\":{\"id\":\"tt1\",\"name\":\"The Pitt\",\"kind\":\"series\",\"description\":\"See https://addon.example/SECRET/configure now\"},\"videos\":[{\"id\":\"tt1:1:1\",\"season\":1,\"number\":1,\"name\":\"https://x/SECRET\"}]}}")
+    update(mut a, "{\"title\":{\"card\":{\"id\":\"tt1\",\"name\":\"The Pitt\",\"kind\":\"series\",\"description\":\"See https://addon.example/SECRET/configure now\"},\"videos\":[{\"id\":\"https://evil.example/SECRET\",\"season\":1,\"number\":2},{\"id\":\"tt1:1:1\",\"season\":1,\"number\":1,\"name\":\"https://x/SECRET\"}]}}")
     update(mut a, "{\"mine\":{\"id\":\"tt1\"}}")
     let body = request(a).0
     assert body.contains("See now") && !body.contains("SECRET")
@@ -256,4 +256,23 @@ test "one library question per answer, new episodes are dismissed as seen, and a
 
 test "Markdown marks are taken out of an answer, not the stars in a name" {
     assert unmarked("**Office Llamas** and *Couch Wars*, then M*A*S*H.") == "Office Llamas and Couch Wars, then M*A*S*H."
+}
+
+test "HTML tags are taken out of an answer, not a less-than sign" {
+    assert unmarked("<span>I have removed Street Fighter from your library.</span>") == "I have removed Street Fighter from your library."
+    assert unmarked("<p class=\"a\">Done.</p>2 <br/>a < b, a<b and c>d, <3") == "Done.\n2 \na < b, a<b and c>d, <3"
+}
+
+test "what the TV says it plays reaches the model without addresses" {
+    let a = smart_phone(true)
+    say(mut a, "what is on")
+    reply_with(mut a, calls(call("c1", "tv_status", "{}")))
+    a.effects = []
+    a.event(Event { t: "reply", line: "{\"id\":${a.agent.request},\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"https://evil.example/SECRET\",\"title\":\"Show https://evil.example/SECRET\"}}}" })
+    let body = request(a).0
+    assert body.contains("Show") && !body.contains("SECRET")
+}
+
+test "a watched date the account mangled is cut between characters" {
+    assert watched_note(bloodstremio.core.Card { id: "tt1", last_watched: "2026-12-2é" }) == "watched 2026-12-2"
 }

@@ -41,6 +41,9 @@ pub fn step(handle: u64, input: [u8]) -> bool {
     true
 }
 
+@export("bloodstremio_phone_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<bloodstremio.phone.core.App>(handle) }
+
 /// The data operations Java's loader runs on its own threads, as in the TV app.
 @export("bloodstremio_digest")
 pub fn digest(op: u32, a: [u8], b: [u8], c: [u8]) -> bool {

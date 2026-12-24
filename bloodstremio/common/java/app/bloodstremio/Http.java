@@ -20,7 +20,15 @@ final class Http {
     private Http() {}
 
     static byte[] get(String url) throws IOException {
-        return read(open(url));
+        HttpURLConnection c = open(url);
+        // The platform follows redirects only within one scheme; an http addon may send us on to https.
+        int code = c.getResponseCode();
+        String to = c.getHeaderField("Location");
+        if (code >= 300 && code < 400 && to != null && to.startsWith("https://")) {
+            c.disconnect();
+            c = open(to);
+        }
+        return read(c);
     }
 
     static byte[] post(String url, JSONObject body) throws IOException {

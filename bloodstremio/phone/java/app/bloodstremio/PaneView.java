@@ -200,7 +200,7 @@ final class PaneView extends View {
         float r = size / 2;
         Path p = new Path();
         boolean line = name.equals("plus") || name.equals("minus") || name.equals("back") || name.equals("send")
-                || name.equals("mic");
+                || name.equals("mic") || name.equals("down");
         switch (name) {
             case "play": triangle(p, x - .7f * r, x + r, y, r); break;
             case "pause":
@@ -238,6 +238,11 @@ final class PaneView extends View {
             case "minus":
                 p.moveTo(x - .8f * r, y);
                 p.lineTo(x + .8f * r, y);
+                break;
+            case "down":
+                p.moveTo(x - .8f * r, y - .3f * r);
+                p.lineTo(x, y + .45f * r);
+                p.lineTo(x + .8f * r, y - .3f * r);
                 break;
             case "back":
                 p.moveTo(x + .3f * r, y - .8f * r);

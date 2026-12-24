@@ -8,6 +8,7 @@
 
 extern uint64_t bloodstremio_phone_open(void);
 extern bool bloodstremio_phone_step(uint64_t app, const uint8_t *input, size_t len);
+extern bool bloodstremio_phone_close(uint64_t app);
 
 // The frame of the step running on this thread.
 static _Thread_local JNIEnv *t_env;
@@ -40,6 +41,12 @@ static jbyteArray core_step(JNIEnv *env, jclass cls, jlong app, jbyteArray event
     return out;
 }
 
+static void core_close(JNIEnv *env, jclass cls, jlong app) {
+    (void)env;
+    (void)cls;
+    bloodstremio_phone_close((uint64_t)app);
+}
+
 jint bloodstremio_phone_onload(uintptr_t vm_address) {
     JavaVM *vm = (JavaVM *)vm_address;
     JNIEnv *env = NULL;
@@ -49,7 +56,8 @@ jint bloodstremio_phone_onload(uintptr_t vm_address) {
     const JNINativeMethod methods[] = {
         { "open", "()J", (void *)core_open },
         { "step", "(J[B)[B", (void *)core_step },
+        { "close", "(J)V", (void *)core_close },
     };
-    if ((*env)->RegisterNatives(env, core, methods, 2) != JNI_OK || !brain_register(env)) return JNI_ERR;
+    if ((*env)->RegisterNatives(env, core, methods, 3) != JNI_OK || !brain_register(env)) return JNI_ERR;
     return JNI_VERSION_1_6;
 }

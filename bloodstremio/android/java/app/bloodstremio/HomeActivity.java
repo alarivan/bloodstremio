@@ -19,8 +19,6 @@ import org.json.JSONObject;
 public final class HomeActivity extends NativeActivity implements Host {
     /** The screen that shows the account, for {@link AccountReceiver}. UI thread only. */
     static HomeActivity current;
-    /** What a paired phone asked to be shown, until the screen takes it. UI thread only. */
-    static byte[] pending;
     /** Whether the screen is visible: only then may it bring itself or the player forward. */
     boolean started;
 
@@ -45,11 +43,11 @@ public final class HomeActivity extends NativeActivity implements Host {
         takePending();
     }
 
-    /** Shows what {@link #pending} holds. */
+    /** Shows what {@link Session#pending} holds. */
     void takePending() {
-        byte[] asked = pending;
+        byte[] asked = Session.pending;
         if (asked == null) return;
-        pending = null;
+        Session.pending = null;
         deliver(asked);
     }
 
@@ -62,9 +60,11 @@ public final class HomeActivity extends NativeActivity implements Host {
     /**
      * An agent's intents: `open` a title (with `type`, and `video` for an episode), a `screen`
      * (library with `sort` and `type`, search with `query`, or settings), the `accent` preset, or `set` as `name=value`
-     * ({@link Options#set}).
+     * ({@link Options#set}). Taken only through the {@code Control} alias, which needs DUMP: the launcher
+     * entry is open to every app.
      */
     private void intent(Intent intent) {
+        if (!intent.getComponent().getClassName().equals("app.bloodstremio.Control")) return;
         try {
             String accent = intent.getStringExtra("accent");
             if (accent != null) {

@@ -46,7 +46,7 @@ pub fn progress(item: [u8], play: Play, now: str) -> str fails { std.json.Bad } 
     }
     if flagged == 0 && play.duration_ms > 0 && watched_ms > play.duration_ms / 100 * WATCHED_PERCENT {
         flagged = 1
-        times += 1
+        times = std.u64.saturating_add(times, 1)
         if mark_bit(s, play.videos.view_of(), play.video_id, true)? is .Some(field) { changes.push(field) }
     }
     changes.push(text("lastWatched", now))
@@ -113,8 +113,13 @@ pub fn dismiss(item: [u8], now: str) -> str fails { std.json.Bad } {
 pub fn mark(item: [u8], video_id: str, videos: [str], watched: bool, now: str) -> str fails { std.json.Bad } {
     let s = state_of(item)?
     let changes: Vec<Change> = []
+    // Unmarked, what is playing counts afresh: else `progress` would never mark it again.
+    if !watched && (videos.len() == 0 || s.str_or("video_id", "")? == video_id) {
+        changes.push(number("flaggedWatched", 0))
+        changes.push(number("timeWatched", 0))
+    }
     if videos.len() == 0 {
-        changes.push(number("timesWatched", if watched { s.u64_or("timesWatched", 0)? + 1 } else { 0 }))
+        changes.push(number("timesWatched", if watched { std.u64.saturating_add(s.u64_or("timesWatched", 0)?, 1) } else { 0 }))
         if watched {
             changes.push(text("lastWatched", now))
             changes.push(number("timeOffset", 0))
@@ -235,6 +240,8 @@ fn decode_watched(field: str, videos: [str]) -> Option<Vec<bool>> {
     let .Some(index) = at else { return .None }
     try {
         let length = std.num.parse_u64(length_text)?
+        // No series is this long, and the shift below would overflow on a huge one.
+        if length > 1_000_000 { return .None }
         let zlib = std.enc.base64_decode_vec(std.bytes.of_str(packed).view_of(), .Standard)?
         if zlib.len() < 6 { return .None }
         let bytes = std.compress.deflate.inflate(zlib[2..zlib.len() - 4], std.compress.deflate.Options.default())?

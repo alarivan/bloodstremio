@@ -52,6 +52,7 @@ final class SignIn {
 
     /** A new code, saying {@code why} above it. */
     void renew(String why) {
+        if (io.isShutdown()) return;
         io.execute(() -> {
             note = why;
             code = "";
@@ -78,7 +79,8 @@ final class SignIn {
     }
 
     private void signedIn(String key) {
-        if (Account.key(screen) != null) return;
+        // The screen may have closed while the key travelled.
+        if (io.isShutdown() || Account.key(screen) != null) return;
         Account.setKey(screen, key);
         io.execute(() -> {
             code = "";

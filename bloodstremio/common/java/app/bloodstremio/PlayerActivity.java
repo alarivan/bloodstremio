@@ -120,6 +120,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private long countLeft, countEnd;
     /** The remembered tracks are still to be picked out of this video's. */
     private boolean restore;
+    /** A subtitle file was added by name: no remembered subtitle track takes its place. */
+    private boolean addedSubtitle;
     private final Runnable countdownDone = () -> {
         countEnd = 0;
         counting = false;
@@ -155,8 +157,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
     };
 
-    /** What `adb` and a paired phone ask of the player. UI thread. */
-    void control(String cmd, long ms, String value) {
+    /** What `adb` and a paired phone ask of the player; false for a command or value it has not. UI thread. */
+    boolean control(String cmd, long ms, String value) {
         Log.i(TAG, "control " + cmd + " " + ms);
         // Behind another screen there is no surface: what starts a video comes back to the front first.
         if (!started && (cmd.equals("resume") || cmd.equals("next") || cmd.equals("previous"))) {
@@ -175,10 +177,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             // Also ahead of time: this episode then ends without going on.
             case "cancelnext": cancelNext(); break;
             default:
-                if (!setting(cmd, value)) Log.w(TAG, "unknown cmd or value " + cmd);
+                boolean known = setting(cmd, value);
+                if (!known) Log.w(TAG, "unknown cmd or value " + cmd);
                 chooseTracks();
                 writeState();
+                return known;
         }
+        return true;
     }
 
     /** What is playing, for a phone (`bloodstremio.remote.Playing`). UI thread. */
@@ -523,8 +528,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 found.add(b);
                 // Every addon answered and none has it: the viewer chooses.
                 if (found.size() >= b.optInt("total")) {
-                    startActivity(getPackageManager().getLaunchIntentForPackage(getPackageName()).putExtra("open", series)
-                            .putExtra("type", kind).putExtra("video", next.video));
+                    Session.pending = Stremio.about("open", new JSONObject().put("id", series).put("kind", kind)
+                            .put("video", next.video));
+                    startActivity(getPackageManager().getLaunchIntentForPackage(getPackageName()));
                     finish();
                 }
             } catch (JSONException e) {
@@ -582,8 +588,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             case "sub_lang":
             case "audio_lang":
                 int kind = name.equals("sub_lang") ? C.TRACK_TYPE_TEXT : C.TRACK_TYPE_AUDIO;
-                boolean off = value.equals(PlayerPrefs.OFF) && kind == C.TRACK_TYPE_TEXT;
-                if (!off && !value.matches("auto|[a-zA-Z]{2,3}(-[a-zA-Z0-9]+)*")) return false;
+                boolean off = value.equals(PlayerPrefs.OFF);
+                // Only subtitles can be off; "off" would otherwise pass for a language code.
+                if (off ? kind != C.TRACK_TYPE_TEXT : !value.matches("auto|[a-zA-Z]{2,3}(-[a-zA-Z0-9]+)*")) return false;
                 prefs.setTrack(kind, PlayerPrefs.show(meta, id), off ? PlayerPrefs.OFF
                         : value.equals("auto") ? null : Util.normalizeLanguageCode(value) + "\t");
                 return true;
@@ -597,16 +604,16 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         String show = PlayerPrefs.show(meta, id);
         String text = prefs.track(C.TRACK_TYPE_TEXT, show), audio = prefs.track(C.TRACK_TYPE_AUDIO, show);
         // A subtitle file asked for by name wins over what was remembered.
-        boolean added = player.getCurrentMediaItem() != null && player.getCurrentMediaItem().localConfiguration != null
+        addedSubtitle = player.getCurrentMediaItem() != null && player.getCurrentMediaItem().localConfiguration != null
                 && !player.getCurrentMediaItem().localConfiguration.subtitleConfigurations.isEmpty();
         // What this show remembers, else the settings' languages.
         String written = Options.get(this, "subtitles"), spoken = Options.get(this, "audio");
-        boolean none = !added && PlayerPrefs.OFF.equals(text == null ? written : text);
+        boolean none = !addedSubtitle && PlayerPrefs.OFF.equals(text == null ? written : text);
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                 .clearOverrides()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, none)
                 // A file asked for by name is labelled English, to be picked whatever the settings say.
-                .setPreferredTextLanguages(added ? new String[] {"en"} : languages(text, written))
+                .setPreferredTextLanguages(addedSubtitle ? new String[] {"en"} : languages(text, written))
                 .setPreferredAudioLanguages(languages(audio, spoken))
                 .build());
         restore = true;
@@ -631,7 +638,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         TrackSelectionParameters.Builder params = player.getTrackSelectionParameters().buildUpon();
         for (int kind : new int[] {C.TRACK_TYPE_TEXT, C.TRACK_TYPE_AUDIO}) {
             String remembered = prefs.track(kind, show);
-            if (remembered == null || remembered.equals(PlayerPrefs.OFF)) continue;
+            if (remembered == null || remembered.equals(PlayerPrefs.OFF) || kind == C.TRACK_TYPE_TEXT && addedSubtitle) continue;
             search:
             for (Tracks.Group group : tracks.getGroups()) {
                 if (group.getType() != kind) continue;

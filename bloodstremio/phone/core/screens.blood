@@ -77,7 +77,7 @@ fn line(mut b: Block, x: f32, y: f32, w: f32, size: f32, weight: u32, color: u32
 }
 
 /// A line in the middle of the box `h` high from `y`; `icon` (play, pause, next, stop, plus,
-/// minus, back) is drawn before it, the two centred together, or alone when the text is empty.
+/// minus, back, down) is drawn before it, the two centred together, or alone when the text is empty.
 fn label(mut b: Block, x: f32, y: f32, w: f32, h: f32, size: f32, weight: u32, color: u32, align: u32, t: str, icon: str) {
     b.items.push(Item { k: "txt", x, y, w, h, s: size, wt: weight, c: color, a: align, t: t.clone(), u: icon.clone() })
 }
@@ -639,8 +639,11 @@ fn dock(mut a: App, mut b: Block) {
 }
 
 /// The tabs: the one shown sits on a faint pill; the labels never change colour.
+fn has_ask(a: App) -> bool { a.in_title() || a.tab is .Home || a.tab is .Library }
+
 fn bar(mut a: App, mut b: Block) {
-    let w = a.width / 4.0
+    // The last place is the speak-and-type bar's switch.
+    let w = (a.width - 48.0) / 4.0
     let names = ["Home", "Search", "Library", "Settings"]
     let tabs: [Tab; 4] = [.Home, .Search, .Library, .Settings]
     for i in 0..4 {
@@ -651,6 +654,12 @@ fn bar(mut a: App, mut b: Block) {
     }
     // A newer release waits in the settings.
     if a.tv.release.available > 0 { box(mut b, w * 3.5 + 28.0, 10.0, 8.0, 8.0, 4.0, accent(a)) }
+    if a.page is .None && has_ask(a) {
+        let x = w * 4.0
+        // Open, it offers to put the bar away; put away, to bring it back.
+        label(mut b, x, 6.0, 48.0, 34.0, 16.0, 1, TEXT, 1, "", if a.saved.hide_ask { "mic" } else { "down" })
+        hit(mut a, b, x, 0.0, 48.0, 48.0, "askbar", 0)
+    }
     b.height = 48.0
 }
 
@@ -683,7 +692,8 @@ pub fn App.frame(mut a: App) -> Frame {
         sheet(mut a, mut f.sheet)
         dock(mut a, mut f.dock)
         bar(mut a, mut f.bar)
-        f.input = a.page is .None && !a.holding && !a.sorting && (a.in_title() || a.tab != .Settings)
+        // On the search tab the bar is the search field: it always shows there.
+        f.input = a.page is .None && !a.holding && !a.sorting && (if has_ask(a) { !a.saved.hide_ask } else { a.tab is .Search })
         f.hint = if a.tab is .Search && !a.in_title() { "Search movies and series" } else if a.smart() { "Ask for anything…" } else { "Say what to watch…" }
     }
     f.back = a.wants_back()
@@ -739,6 +749,7 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
             if n >= 0 && n < 4 { go_tab(mut a, tabs[n.to_u64()]) }
         }
         "target" => switch_target(mut a)
+        "askbar" => { a.saved.hide_ask = !a.saved.hide_ask; save(mut a) }
         "scan" => effect(mut a, "scan")
         "forget" => forget_tv(mut a, "")
         "pair" => if a.offer is .Some(o) && !waiting(a, "pair") {
@@ -795,6 +806,8 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
                 let video = p.videos[list[n.to_u64()]].id.clone()
                 a.tv.title.moved = true
                 a.tv.title.autoplay = false
+                // A manual pick replaces a Play still waiting for addons.
+                a.tv.title.play_now = false
                 a.tv.title.episode = n.to_u64()
                 bloodstremio.core.open_sources(mut a.tv.title, video, mut a.tv.effects)
             }
@@ -804,6 +817,7 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
             if n.to_u64() < list.len() {
                 a.tv.title.moved = true
                 a.tv.title.source = n.to_u64()
+                a.tv.title.play_now = false
                 bloodstremio.core.play_source(a.tv.title, list[n.to_u64()], mut a.tv.effects)
             }
         }

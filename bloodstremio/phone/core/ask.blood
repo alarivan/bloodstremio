@@ -171,15 +171,18 @@ pub fn understand(text: str) -> Option<Command> {
     .None
 }
 
+/// Kept to its own line and quotes, so it adds no lines of its own to the prompt.
+fn inline(text: str) -> str { text.replace("\n", " ").replace("\"", "'") }
+
 /// What the model is told. `titles` are what is in Continue Watching, so "that hospital show" can be
 /// named; the model only ever picks a command.
 pub fn prompt(text: str, titles: [str]) -> str {
     let known = ""
     for i in 0..std.num.min(titles.len(), 30) {
         if i > 0 { known.push("; ") }
-        known.push(titles[i])
+        known.push(inline(titles[i]))
     }
-    let asked = text.replace("\n", " ").replace("\"", "'")
+    let asked = inline(text)
     let out = "You control a TV. Answer with one JSON object and nothing else.\n"
     out.push("Fields: \"do\" is one of play, open, search, pause, resume, stop, next, previous, skip, forward, back, subtitles, audio, home, library, unknown. ")
     out.push("\"title\" is the movie or series. \"season\" and \"episode\" are numbers, 0 if not said. \"seconds\" is for forward and back. \"language\" is a two letter code or off.\n")
@@ -190,11 +193,24 @@ pub fn prompt(text: str, titles: [str]) -> str {
     out
 }
 
+/// The first JSON object in the text that reads as a command; braces in prose or titles are not it.
+fn first_command(text: str) -> Option<Command> {
+    let bytes = std.bytes.of_str(text)
+    for i in 0..text.len() {
+        if text.byte(i) != '{' { continue }
+        try {
+            let object = std.json.Cursor.new(bytes.view_of()[i..]).raw()?
+            return .Some(std.json.decode<Command>(std.text.from_utf8_slice(object) ?? "")?)
+        } catch {
+            std.json.Bad { .. } => {}
+        }
+    }
+    .None
+}
+
 /// The model's answer: the first JSON object in it, held to the known actions.
 pub fn read_answer(answer: str) -> Option<Command> {
-    let open = answer.find("{") catch { std.NotFound { .. } => return .None }
-    let close = answer.find_from("}", open) catch { std.NotFound { .. } => return .None }
-    let c = std.json.decode<Command>(answer[open..close + 1].clone()) catch { std.json.Bad { .. } => return .None }
+    let .Some(c) = first_command(answer) else { return .None }
     let known = false
     for a in ACTIONS { if a == c.do { known = true } }
     if !known || c.title.len() > 100 || c.season > 1000 || c.episode > 10000 { return .None }

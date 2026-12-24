@@ -126,6 +126,20 @@ fn cut(text: str, max: u64) -> str {
     out
 }
 
+/// Whether `iso` starts with ten ASCII bytes, so a date's fields can be sliced out of it: addons
+/// send localised text there too, and a slice through a character traps.
+fn dated(iso: str) -> bool {
+    if iso.len() < 10 { return false }
+    for i in 0..10 { if iso.byte(i) >= 128 { return false } }
+    true
+}
+
+/// Per mille played. The account's numbers can be anything, so the product saturates.
+fn permille(offset: u64, duration: u64) -> u64 {
+    if duration == 0 { return 0 }
+    std.num.min(std.u64.saturating_mul(offset, 1000) / duration, 1000)
+}
+
 // ---- the account's addons ----------------------------------------------------------------------
 
 fn catalog_spec(c: std.json.Cursor) -> CatalogSpec fails { std.json.Bad } {
@@ -441,7 +455,7 @@ pub fn continue_row(library_reply: [u8], last_videos: [u8], now: str) -> Row fai
         at -= 1
         let .Some(i) = index_of(order[at]) else { continue }
         let item = library[i]
-        let progress = if item.duration > 0 { std.num.min(item.time_offset * 1000 / item.duration, 1000) } else { 0 }
+        let progress = permille(item.time_offset, item.duration)
         let badge = if fresh.lookup(item.id.clone()) is .Some(n) { n.count } else { 0 }
         let card = Card {
             id: item.id.clone()
@@ -486,7 +500,7 @@ pub fn upcoming_row(library_reply: [u8], replies: [u8], now: str) -> Row fails {
             while all.next_elem()? is .Some(video) {
                 let e = parse_episode(video)?
                 // Specials (season 0) are not announced.
-                if e.season == 0 || e.id.is_empty() || e.released.len() < 10 { continue }
+                if e.season == 0 || e.id.is_empty() || !dated(e.released) { continue }
                 if std.text.cmp(e.released[0..10].clone(), today) is .Less { continue }
                 if next.id.is_empty() || std.text.cmp(e.released, next.released) is .Less { next = move e }
             }
@@ -537,7 +551,7 @@ pub fn library_cards(library_reply: [u8]) -> Vec<Card> fails { std.json.Bad } {
     let out: Vec<Card> = []
     for item in parse_library(library_reply)? {
         if item.removed { continue }
-        let progress = if item.duration > 0 { std.num.min(item.time_offset * 1000 / item.duration, 1000) } else { 0 }
+        let progress = permille(item.time_offset, item.duration)
         let card = Card {
             id: item.id.clone(), kind: item.kind.clone(), name: item.name.clone(), poster: item.poster.clone(), progress
             last_watched: item.last_watched.clone(), times_watched: item.times_watched, created: item.ctime.clone()
@@ -550,7 +564,7 @@ pub fn library_cards(library_reply: [u8]) -> Vec<Card> fails { std.json.Bad } {
 
 /// Days since 1970 of an ISO date's first ten characters.
 fn day_of(iso: str) -> Option<i64> {
-    if iso.len() < 10 { return .None }
+    if !dated(iso) { return .None }
     let y = std.num.parse_i64(iso[0..4]) catch { std.Malformed => return .None, std.Overflow => return .None }
     let m = std.num.parse_i64(iso[5..7]) catch { std.Malformed => return .None, std.Overflow => return .None }
     let d = std.num.parse_i64(iso[8..10]) catch { std.Malformed => return .None, std.Overflow => return .None }
@@ -808,6 +822,13 @@ pub fn release_tag(filename: str) -> str {
     ""
 }
 
+/// What tells a source apart when it has neither a group nor a resolution: what it says of itself,
+/// empty when it says nothing. The TV and `bloodstremio` must build the same one.
+pub fn fallback_binge(name: str, detail: str) -> str {
+    if detail.is_empty() { return "" }
+    cut("$name $detail".replace("\n", " ").replace("\r", " ").replace("\t", " "), 200)
+}
+
 /// An addon's streams: those a player can open by URL and, with `links`, pages to watch on another
 /// service.
 pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u64, total: u64, links: bool) -> SourceBatch fails { std.json.Bad } {
@@ -840,11 +861,8 @@ pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u6
             if binge.is_empty() { binge = release_tag(hints.str_or("filename", "") ?? "") }
         }
         let detail = s.opt_str("description")? ?? (s.opt_str("title")? ?? "")
-        // Neither a group nor a resolution: what the source says of itself tells it from the others,
-        // so a phone's pick is the one the TV plays.
-        if binge.is_empty() && !detail.is_empty() {
-            binge = cut("${s.opt_str("name")? ?? addon_name.clone()} $detail".replace("\n", " ").replace("\r", " ").replace("\t", " "), 200)
-        }
+        // So a phone's pick is the one the TV plays.
+        if binge.is_empty() { binge = fallback_binge(s.opt_str("name")? ?? addon_name.clone(), detail) }
         out.list.push(Source {
             addon: addon_id.clone()
             provider: addon_name.clone()

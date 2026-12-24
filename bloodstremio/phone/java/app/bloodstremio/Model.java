@@ -1,5 +1,6 @@
 package app.bloodstremio;
 
+import android.os.Handler;
 import android.util.Log;
 
 import com.google.common.util.concurrent.ListenableFuture;
@@ -14,7 +15,6 @@ import com.google.mlkit.genai.prompt.ModelReleaseStage;
 import com.google.mlkit.genai.prompt.java.GenerativeModelFutures;
 
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 
 /**
  * The phone's own Gemini Nano. It only turns a sentence into text; what the text may do is decided
@@ -25,17 +25,18 @@ final class Model {
         /** `ready`, `download`, `loading` or `missing`. */
         void status(String status);
 
-        /** The model's answer, or null when it gave none. */
-        void said(String answer);
+        /** The model's answer to question {@code round}, or null when it gave none. */
+        void said(long round, String answer);
     }
 
     private static final String TAG = "BloodstremioRemote";
 
     private final Listener listener;
-    private final Executor main;
+    private final Handler main;
     private GenerativeModelFutures model;
+    private boolean closed;
 
-    Model(Listener listener, Executor main) {
+    Model(Listener listener, Handler main) {
         this.listener = listener;
         this.main = main;
     }
@@ -56,16 +57,29 @@ final class Model {
             } else {
                 model = GenerativeModelFutures.from(Generation.INSTANCE.getClient());
             }
-            then(model.checkStatus(), status -> {
-                if (status != null && status == FeatureStatus.AVAILABLE) listener.status("ready");
-                else if (status != null && status == FeatureStatus.DOWNLOADABLE) listener.status("download");
-                else if (status != null && status == FeatureStatus.DOWNLOADING) listener.status("loading");
-                else missing(preview);
-            });
+            look(preview);
         } catch (RuntimeException e) {
             Log.i(TAG, "model: " + e.getClass().getSimpleName());
             missing(preview);
         }
+    }
+
+    private void look(boolean preview) {
+        then(model.checkStatus(), status -> {
+            if (status != null && status == FeatureStatus.AVAILABLE) listener.status("ready");
+            else if (status != null && status == FeatureStatus.DOWNLOADABLE) listener.status("download");
+            else if (status != null && status == FeatureStatus.DOWNLOADING) {
+                listener.status("loading");
+                // A download begun in an earlier run tells nobody here when it ends.
+                main.postDelayed(() -> {
+                    if (!closed) look(preview);
+                }, 5_000);
+            } else missing(preview);
+        });
+    }
+
+    void close() {
+        closed = true;
     }
 
     private void missing(boolean preview) {
@@ -82,21 +96,21 @@ final class Model {
         listener.status("loading");
         model.download(new DownloadCallback() {
             @Override public void onDownloadCompleted() {
-                main.execute(() -> listener.status("ready"));
+                main.post(() -> listener.status("ready"));
             }
 
             @Override public void onDownloadFailed(GenAiException e) {
-                main.execute(() -> listener.status("download"));
+                main.post(() -> listener.status("download"));
             }
         });
     }
 
-    void ask(String prompt) {
+    void ask(String prompt, long round) {
         if (model == null) {
-            listener.said(null);
+            listener.said(round, null);
             return;
         }
-        then(model.generateContent(prompt), response -> listener.said(
+        then(model.generateContent(prompt), response -> listener.said(round,
                 response == null || response.getCandidates().isEmpty() ? null : response.getCandidates().get(0).getText()));
     }
 
@@ -117,6 +131,6 @@ final class Model {
                 Log.i(TAG, "model: " + e.getClass().getSimpleName());
             }
             done.with(value);
-        }, main);
+        }, main::post);
     }
 }

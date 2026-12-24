@@ -22,6 +22,13 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- An agent's `am start` extras (accent, set, open, screen): only DUMP holders (adb shell) and this
+             app. NativeActivity reads the meta-data of the name it was started by, so it is repeated. -->
+        <activity-alias android:name="app.bloodstremio.Control" android:targetActivity="app.bloodstremio.HomeActivity"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <meta-data android:name="android.app.lib_name" android:value="bloodstremio" />
+            <meta-data android:name="android.app.func_name" android:value="bloodstremio_create" />
+        </activity-alias>
         <receiver android:name="app.bloodstremio.UpdateReceiver" android:exported="false" />
         <service android:name="app.bloodstremio.RemoteService" android:exported="false"
             android:foregroundServiceType="specialUse">

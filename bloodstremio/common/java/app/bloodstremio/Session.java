@@ -7,6 +7,8 @@ import org.json.JSONObject;
 final class Session {
     /** UI thread only. */
     static Session current;
+    /** A screen update asked for from elsewhere (a paired phone, the player), until the screen takes it. UI thread only. */
+    static byte[] pending;
 
     final Host host;
     final HomeLoader loader;

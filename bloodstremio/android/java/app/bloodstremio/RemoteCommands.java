@@ -123,7 +123,7 @@ final class RemoteCommands {
         if (!awake()) throw new Cannot("Turn the TV on first.");
         boolean blocked = onMain(() -> {
             if (hidden()) return true;
-            HomeActivity.pending = Stremio.bytes(update.toString());
+            Session.pending = Stremio.bytes(update.toString());
             context.startActivity(new Intent(context, HomeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return false;
         });
@@ -144,7 +144,7 @@ final class RemoteCommands {
             PlayerActivity player = PlayerActivity.current;
             if (player == null) return "Nothing is playing.";
             if (starts && hidden()) return "Open Bloodstremio on the TV first.";
-            player.control(cmd, seconds * 1000, value);
+            if (!player.control(cmd, seconds * 1000, value)) return "The TV has no such value.";
             return "";
         });
         if (!refused.isEmpty()) throw new Cannot(refused);

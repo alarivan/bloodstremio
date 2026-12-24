@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
 
@@ -20,6 +21,7 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -60,9 +62,18 @@ final class TvLink {
     private SSLSocket socket;
     private InputStream in;
     private OutputStream out;
+    /** When the TV last answered. */
+    private long used;
     // UI thread only.
     private NsdManager.DiscoveryListener search;
+    /** The certificate of the TV meant now. */
     private String wanted;
+    private boolean closed;
+    private final Runnable expire = () -> {
+        stopSearch();
+        // A resolve may never answer: it must not block the next search.
+        resolving = false;
+    };
 
     TvLink(Context context, Listener listener) {
         this.context = context;
@@ -70,19 +81,25 @@ final class TvLink {
     }
 
     void target(String newHost, int newPort, String pin) {
+        // A search for another TV is over.
+        if (!pin.equals(wanted)) stopSearch();
         wanted = pin;
         io.execute(() -> {
             if (newHost.equals(host) && newPort == port && pin.equals(fingerprint)) return;
-            close();
+            drop();
             host = newHost;
             port = newPort;
             fingerprint = pin;
         });
     }
 
+    /** What comes of it is dropped if another TV is meant by then. */
     void send(String line) {
+        String pin = wanted;
         io.execute(() -> {
             try {
+                // The TV closes a link quiet for 20 s, and a request written to it would be lost.
+                if (SystemClock.elapsedRealtime() - used > 15_000) drop();
                 if (socket == null) {
                     socket = connect(host, port, fingerprint, null);
                     in = new BufferedInputStream(socket.getInputStream());
@@ -91,19 +108,33 @@ final class TvLink {
                 out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
                 String reply = readLine();
-                main.post(() -> listener.line(reply));
+                used = SystemClock.elapsedRealtime();
+                main.post(() -> {
+                    if (Objects.equals(pin, wanted)) listener.line(reply);
+                });
             } catch (IOException | GeneralSecurityException | RuntimeException e) {
                 Log.i(TAG, "link: " + e.getClass().getSimpleName());
-                close();
-                main.post(listener::lost);
+                drop();
+                main.post(() -> {
+                    if (Objects.equals(pin, wanted)) listener.lost();
+                });
             }
         });
     }
 
     /** Drops the connection; the next request opens a new one. */
     void pause() {
-        io.execute(this::close);
+        io.execute(this::drop);
         stopSearch();
+    }
+
+    /** The screen is gone: nothing more is sent or looked for. */
+    void close() {
+        closed = true;
+        pause();
+        io.shutdown();
+        probes.shutdown();
+        cutoff.shutdown();
     }
 
     private String readLine() throws IOException {
@@ -117,7 +148,7 @@ final class TvLink {
         throw new IOException("closed");
     }
 
-    private void close() {
+    private void drop() {
         if (socket == null) return;
         try {
             socket.close();
@@ -176,13 +207,13 @@ final class TvLink {
     }
 
     private final ArrayDeque<NsdServiceInfo> unresolved = new ArrayDeque<>();
+    /** A resolve is in flight; it can outlive the search that asked for it. */
     private boolean resolving;
 
     /** Looks for the TV on the network, for when its address changed. UI thread. */
     void find() {
-        if (search != null || wanted == null) return;
+        if (closed || search != null || wanted == null) return;
         NsdManager nsd = context.getSystemService(NsdManager.class);
-        String pin = wanted;
         search = new NsdManager.DiscoveryListener() {
             @Override public void onStartDiscoveryFailed(String type, int error) {}
             @Override public void onStopDiscoveryFailed(String type, int error) {}
@@ -191,25 +222,28 @@ final class TvLink {
             @Override public void onServiceLost(NsdServiceInfo service) {}
             @Override public void onServiceFound(NsdServiceInfo service) {
                 main.post(() -> {
+                    if (search != this) return;
                     unresolved.add(service);
-                    resolveNext(nsd, pin);
+                    resolveNext(nsd);
                 });
             }
         };
         nsd.discoverServices("_bloodstremio._tcp", NsdManager.PROTOCOL_DNS_SD, search);
-        main.postDelayed(this::stopSearch, 10_000);
+        main.postDelayed(expire, 10_000);
     }
 
     /** Android before 13 resolves one service at a time and refuses the rest. UI thread. */
     @SuppressWarnings("deprecation") // The replacement needs Android 14.
-    private void resolveNext(NsdManager nsd, String pin) {
+    private void resolveNext(NsdManager nsd) {
         if (resolving || unresolved.isEmpty()) return;
         resolving = true;
+        // What is queued belongs to the running search, which is for the wanted TV.
+        String pin = wanted;
         nsd.resolveService(unresolved.poll(), new NsdManager.ResolveListener() {
             private void done() {
                 main.post(() -> {
                     resolving = false;
-                    resolveNext(nsd, pin);
+                    resolveNext(nsd);
                 });
             }
             @Override public void onResolveFailed(NsdServiceInfo s, int error) { done(); }
@@ -217,20 +251,26 @@ final class TvLink {
                 done();
                 if (s.getHost() == null) return;
                 String at = s.getHost().getHostAddress();
-                probes.execute(() -> {
-                    // Only the TV that holds the paired certificate counts, whatever announced itself.
-                    try {
-                        connect(at, s.getPort(), pin, cutoff).close();
-                    } catch (IOException | GeneralSecurityException | RuntimeException e) {
-                        return;
-                    }
-                    main.post(() -> listener.found(at, s.getPort()));
+                main.post(() -> {
+                    if (closed) return;
+                    probes.execute(() -> {
+                        // Only the TV that holds the paired certificate counts, whatever announced itself.
+                        try {
+                            connect(at, s.getPort(), pin, cutoff).close();
+                        } catch (IOException | GeneralSecurityException | RuntimeException e) {
+                            return;
+                        }
+                        main.post(() -> {
+                            if (pin.equals(wanted)) listener.found(at, s.getPort());
+                        });
+                    });
                 });
             }
         });
     }
 
     private void stopSearch() {
+        main.removeCallbacks(expire);
         if (search == null) return;
         try {
             context.getSystemService(NsdManager.class).stopServiceDiscovery(search);
@@ -239,6 +279,5 @@ final class TvLink {
         }
         search = null;
         unresolved.clear();
-        resolving = false;
     }
 }

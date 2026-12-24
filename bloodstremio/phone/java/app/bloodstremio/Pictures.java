@@ -38,35 +38,42 @@ final class Pictures {
 
     /** The picture if it is here; otherwise it is fetched and {@code view} redrawn. UI thread. */
     Bitmap get(String url, int width, View view) {
-        Bitmap b = cache.get(url);
-        if (b == null && url.startsWith("https://")) {
-            Set<View> waiting = asked.get(url);
+        // Decoded to the width drawn: a title's full-width art is not its poster's small copy.
+        String key = width + " " + url;
+        Bitmap b = cache.get(key);
+        if (b == null && url.startsWith("https://") && !net.isShutdown()) {
+            Set<View> waiting = asked.get(key);
             // The same poster can stand in two rows: each is redrawn.
             if (waiting != null) {
                 waiting.add(view);
                 return null;
             }
-            asked.put(url, waiting = new HashSet<>());
+            asked.put(key, waiting = new HashSet<>());
             waiting.add(view);
             net.execute(() -> {
                 Bitmap made = load(url, width);
                 main.post(() -> {
                     if (made == null) {
                         // Asked for again later, not on every draw.
-                        main.postDelayed(() -> redraw(url), 20_000);
+                        main.postDelayed(() -> redraw(key), 20_000);
                         return;
                     }
-                    cache.put(url, made);
-                    redraw(url);
+                    cache.put(key, made);
+                    redraw(key);
                 });
             });
         }
         return b;
     }
 
-    private void redraw(String url) {
-        Set<View> waiting = asked.remove(url);
+    private void redraw(String key) {
+        Set<View> waiting = asked.remove(key);
         if (waiting != null) for (View view : waiting) view.invalidate();
+    }
+
+    void close() {
+        net.shutdownNow();
+        main.removeCallbacksAndMessages(null);
     }
 
     private static Bitmap load(String url, int width) {

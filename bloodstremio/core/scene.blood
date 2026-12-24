@@ -146,7 +146,8 @@ fn outline(mut g: Group, x: f32, y: f32, w: f32, h: f32, radius: f32) {
 fn float(n: u64) -> f32 { n.to_f64().to_f32() }
 
 /// Greedy word wrap into at most `lines` lines no wider than `width`, the last one ending in an
-/// ellipsis when text is left over. `measure` answers a word's width.
+/// ellipsis when text is left over. A word wider than a line is broken between characters.
+/// `measure` answers a word's width.
 pub fn wrap(body: str, width: f32, lines: u64, measure: |str| -> f32) -> Vec<str> {
     let space = measure(" ")
     let dots = measure("…")
@@ -154,34 +155,62 @@ pub fn wrap(body: str, width: f32, lines: u64, measure: |str| -> f32) -> Vec<str
     let line = ""
     let used: f32 = 0.0
     for word in body.split(" ") {
-        if word.is_empty() { continue }
-        let w = measure(word)
-        if !line.is_empty() && used + space + w > width {
-            if out.len() + 1 == lines {
-                // Words leave the last line until the ellipsis fits after it.
-                while used + dots > width {
-                    let words = line.split(" ")
-                    if words.len() < 2 { break }
-                    let kept: Vec<str> = []
-                    for i in 0..words.len() - 1 { kept.push(words[i].clone()) }
-                    let last = words[words.len() - 1]
-                    used -= space + measure(last)
-                    line = std.text.join(kept, " ")
-                }
-                line.push("…")
-                out.push(move line)
-                return out
+        let at: u64 = 0
+        while at < word.len() {
+            let rest = word[at..word.len()].clone()
+            let w = measure(rest)
+            if w > width {
+                let keep = fitting(rest, width) { part => measure(part) }
+                rest = rest[0..keep].clone()
+                w = measure(rest)
             }
-            out.push(line.clone())
-            line.clear()
-            used = 0.0
+            at += rest.len()
+            if !line.is_empty() && used + space + w > width {
+                if out.len() + 1 == lines {
+                    // Words leave the last line until the ellipsis fits after it.
+                    while used + dots > width {
+                        let words = line.split(" ")
+                        if words.len() < 2 {
+                            let keep = fitting(line, width - dots) { part => measure(part) }
+                            line = line[0..keep].clone()
+                            break
+                        }
+                        let kept: Vec<str> = []
+                        for i in 0..words.len() - 1 { kept.push(words[i].clone()) }
+                        let last = words[words.len() - 1]
+                        used -= space + measure(last)
+                        line = std.text.join(kept, " ")
+                    }
+                    line.push("…")
+                    out.push(move line)
+                    return out
+                }
+                out.push(line.clone())
+                line.clear()
+                used = 0.0
+            }
+            if !line.is_empty() { line.push(" "); used += space }
+            line.push(rest)
+            used += w
         }
-        if !line.is_empty() { line.push(" "); used += space }
-        line.push(word)
-        used += w
     }
     if !line.is_empty() { out.push(move line) }
     out
+}
+
+/// The bytes of `word`'s first characters that are no wider than `width`; at least one character.
+fn fitting(word: str, width: f32, measure: |str| -> f32) -> u64 {
+    let lo: u64 = 0
+    let hi = word.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if measure(word[0..word.floor_char_boundary(mid)].clone()) <= width { lo = mid } else { hi = mid }
+    }
+    let end = word.floor_char_boundary(lo)
+    if end > 0 { return end }
+    end = 1
+    while end < word.len() && !word.is_char_boundary(end) { end += 1 }
+    end
 }
 
 /// Runtime, years, rating and genres, parted by `gap`.
@@ -627,15 +656,9 @@ fn one(body: str, width: f32, size: f32, face: u32, measure: |str, f32, u32| -> 
     let lines = wrap(body, width, 1) { word => measure(word, size, face) }
     if lines.is_empty() { return "" }
     if measure(lines[0], size, face) <= width { return lines[0].clone() }
-    // Addon filenames can be a single long word. Keep UTF-8 boundaries while fitting it.
-    let lo: u64 = 0
-    let hi = body.len()
-    let room = width - measure("…", size, face)
-    while lo + 1 < hi {
-        let mid = (lo + hi) / 2
-        if measure(body[0..body.floor_char_boundary(mid)].clone(), size, face) <= room { lo = mid } else { hi = mid }
-    }
-    "${body[0..body.floor_char_boundary(lo)]}…"
+    // Words measured one by one can fit where the line as a whole does not.
+    let keep = fitting(body, width - measure("…", size, face)) { word => measure(word, size, face) }
+    "${body[0..keep]}…"
 }
 
 /// The addon's own lines, each cut to `width`.
@@ -651,7 +674,7 @@ fn lines_of(body: str, width: f32, max: u64, size: f32, measure: |str, f32, u32|
 
 /// `2026-03-12T…` as `12 Mar 2026`.
 pub fn date(iso: str) -> str {
-    if iso.len() < 10 { return "" }
+    if !dated(iso) { return "" }
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     let month = std.num.parse_u64(iso[5..7]) catch { std.Malformed => return "", std.Overflow => return "" }
     let day = std.num.parse_u64(iso[8..10]) catch { std.Malformed => return "", std.Overflow => return "" }
@@ -804,7 +827,8 @@ fn episode_panel(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32,
     let n = episodes.len()
     let visible = ((LIST_BOTTOM - LIST_TOP) / EPISODE_H).to_u64()
     let first = first_row(t.episode, n, visible)
-    let list = Group { id: EPISODES + t.season.to_u32(), dy: -float(first) * EPISODE_H, top: LIST_TOP, bottom: LIST_TOP + float(visible) * EPISODE_H }
+    // The season is the addon's number: kept small enough to be an id.
+    let list = Group { id: EPISODES + (t.season % 1_000_000).to_u32(), dy: -float(first) * EPISODE_H, top: LIST_TOP, bottom: LIST_TOP + float(visible) * EPISODE_H }
     for k in (if first > 0 { first - 1 } else { 0 })..std.num.min(first + visible + 2, n) {
         let e = p.videos[episodes[k]]
         let y = LIST_TOP + float(k) * EPISODE_H

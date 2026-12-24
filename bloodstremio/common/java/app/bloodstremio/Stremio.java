@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
 /**
@@ -57,7 +58,7 @@ final class Stremio {
 
     // The account's addons and what they serve, from the last refresh: it holds addon URLs, so it
     // stays in app-private storage.
-    static byte[] plan(Context context) {
+    static synchronized byte[] plan(Context context) {
         byte[] p = plan;
         if (p == null) {
             try {
@@ -69,7 +70,7 @@ final class Stremio {
         return p;
     }
 
-    static void setPlan(Context context, byte[] p) {
+    static synchronized void setPlan(Context context, byte[] p) {
         plan = p;
         try {
             Http.write(new File(context.getFilesDir(), "plan"), p);
@@ -78,7 +79,7 @@ final class Stremio {
         }
     }
 
-    static void forgetPlan(Context context) {
+    static synchronized void forgetPlan(Context context) {
         plan = null;
         new File(context.getFilesDir(), "plan").delete();
     }
@@ -199,6 +200,8 @@ final class Stremio {
             }
         } catch (JSONException e) {
             Log.w(TAG, "stream addons not understood");
+        } catch (RejectedExecutionException e) {
+            // The caller closed meanwhile.
         }
     }
 }

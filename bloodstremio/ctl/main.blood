@@ -226,8 +226,10 @@ fn find_sources(kind: str, video: str) -> Found needs { std.sys.Env, std.sys.Fs,
             let reply = fetch("${addon.base}/stream/$kind/$video.json", "")?
             let streams = std.json.Cursor.new(reply).field("streams")?
             while streams.next_elem()? is .Some(s) {
-                let .Some(url) = s.opt_str("url")? else {
-                    found.torrent_only += 1
+                let url = s.opt_str("url")? ?? ""
+                // As the app: web addresses only, anything else could open a file on the TV.
+                if !url.starts_with("http") {
+                    if s.opt_field("infoHash")? is .Some(_) { found.torrent_only += 1 }
                     continue
                 }
                 let binge = ""
@@ -238,10 +240,12 @@ fn find_sources(kind: str, video: str) -> Found needs { std.sys.Env, std.sys.Fs,
                     if binge == "" { binge = bloodstremio.core.release_tag(file) }
                 }
                 let detail = s.str_or("description", s.str_or("title", "")?)?
+                let name = s.str_or("name", addon.name)?
+                if binge == "" { binge = bloodstremio.core.fallback_binge(name, detail) }
                 found.sources.push(Source {
                     addon: addon.id.clone()
                     binge: move binge
-                    name: s.str_or("name", addon.name)?.replace("\n", " ")
+                    name: name.replace("\n", " ")
                     detail: detail.replace("\n", " ")
                     file: move file
                     url: move url
@@ -256,7 +260,8 @@ fn find_sources(kind: str, video: str) -> Found needs { std.sys.Env, std.sys.Fs,
 }
 
 fn search(text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
-    let query = text.replace("%", "%25").replace(" ", "%20").replace("/", "%2F").replace("?", "%3F").replace("#", "%23")
+    let query = ""
+    std.enc.push_percent(mut query, text, .Component)
     for kind in ["movie", "series"] {
         let reply = fetch("$CINEMETA/catalog/$kind/top/search=$query.json", "")?
         let metas = std.json.Cursor.new(reply).field("metas")?
@@ -453,6 +458,8 @@ fn change(verb: str, id: str, episode: Option<Episode>) needs { std.sys.Env, std
             let t = title(id)?
             let order = mark_order(t)
             let video = video_of(t, id, episode)?
+            // An id the title does not list would mark nothing.
+            if order.len() > 0 && !order.contains(video) { fail Failed { message: "no such episode: see `bloodstremio episodes $id`" } }
             let base = if item == "" { account.new_item(id, t.kind, t.name, t.poster, false, at) } else { item.clone() }
             put(account.mark(std.bytes.of_str(base).view_of(), video, order.view_of(), watched, at)?)?
             say(if watched { "Marked watched." } else { "Marked not watched." })?
@@ -659,7 +666,8 @@ fn control(cmd: str, ms: i64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, 
 
 /// Put a screen or a title in front of the viewer.
 fn open_on_tv(extras: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Failed } {
-    let out = tv("input keyevent WAKEUP; am start -n $PACKAGE/$CLASSES.HomeActivity $extras")?
+    // `Control` is the alias only adb may start; the app ignores these extras from anyone else.
+    let out = tv("input keyevent WAKEUP; am start -n $PACKAGE/$CLASSES.Control $extras")?
     if out.contains("Error") { fail Failed { message: "the TV app could not open it" } }
     say("On the TV.")?
 }
@@ -678,10 +686,15 @@ fn upcoming() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, s
     replies.push_str("[")
     let any = false
     for url in bloodstremio.core.plan(addons.view_of(), items.view_of())?.calendar {
-        let reply = fetch(url, "")?
-        if any { replies.push_str(",") }
-        replies.push_bytes(reply.view_of())
-        any = true
+        // One addon failing must not hide the others' dates.
+        try {
+            let reply = fetch(url, "")?
+            if any { replies.push_str(",") }
+            replies.push_bytes(reply.view_of())
+            any = true
+        } catch {
+            Failed { .. } => say("(a calendar addon did not answer)")?
+        }
     }
     replies.push_str("]")
     let row = bloodstremio.core.upcoming_row(items.view_of(), replies.view_of(), now())?
@@ -735,9 +748,10 @@ fn number(text: str) -> u64 fails { Failed } {
     }
 }
 
-fn seconds(text: str) -> i64 fails { Failed } {
+/// Seconds as given, in milliseconds.
+fn seek_ms(text: str) -> i64 fails { Failed } {
     try {
-        std.num.parse_i64(text)?
+        std.i64.checked_mul(std.num.parse_i64(text)?, 1000)?
     } catch {
         std.Malformed => fail Failed { message: "seek takes seconds, e.g. 90 or -10" }
         std.Overflow => fail Failed { message: "too large: $text" }
@@ -837,7 +851,7 @@ fn dispatch(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.s
         "pause" => control("pause", 0)?
         "resume" => control("resume", 0)?
         "stop" => control("stop", 0)?
-        "seek" => control("seekby", seconds(need(args, 1)?)? * 1000)?
+        "seek" => control("seekby", seek_ms(need(args, 1)?)?)?
         "status" => status()?
         _ => say(USAGE)?
     }

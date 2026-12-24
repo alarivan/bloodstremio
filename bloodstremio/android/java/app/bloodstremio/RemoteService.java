@@ -103,6 +103,11 @@ public final class RemoteService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        // A restart after the process died may find the pairing gone with it.
+        if (!Phones.any(this) && !Phones.pairing()) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         // UI thread. The key and socket are made off it.
         new Thread(this::listen, "remote-listen").start();
         return START_STICKY;

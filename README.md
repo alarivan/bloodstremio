@@ -18,6 +18,8 @@
   (Android 12 and newer).
   Turn on [smarter mode](#smarter-mode) and a model does whole requests: "start the show I was
   watching last", "that one in 4K, on the TV".
+- **Hide the bar:** on the phone, the button beside Settings in the bottom bar hides or shows the
+  speak-and-type bar.
 - **Watch on** (a setting, off by default): links your addons give to Netflix, Prime Video and other
   services open there. Stremio's own WatchHub addon isn't used: it is for clients Stremio authorises.
 - **Player:** subtitles and audio, skip intro and recap, next episode.

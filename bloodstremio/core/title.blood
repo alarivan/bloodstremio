@@ -139,6 +139,7 @@ pub fn close_sources(mut t: TitleView) {
     t.batches = []
     t.source = 0
     t.autoplay = false
+    t.play_now = false
 }
 
 /// Where the account left off in `video`, unless that is its end.
@@ -220,6 +221,9 @@ fn play_asked(mut t: TitleView, mut effects: Vec<Effect>) {
         play_source(t, list[at], mut effects)
         // The phone's position was for this one start; later ones resume from the account.
         t.asked_position = 0
+    } else if list.len() > 0 {
+        // Only links to other services: show them, for a choice by hand.
+        t.pane = .List
     }
 }
 
@@ -309,11 +313,20 @@ pub fn press_button(mut t: TitleView, button: Button, mut effects: Vec<Effect>) 
     match button {
         .Play => {
             let video = t.resume_video()
+            // Play names its own video: an earlier request for another one is over.
+            t.wanted = ""
+            t.focus = ""
             if t.sources_for == video {
-                let list = t.sources()
-                let at = remembered(t) ?? (first_playable(t) ?? list.len())
-                // Only links to other services: show them, for a choice by hand.
-                if at < list.len() { play_source(t, list[at], mut effects) } else if list.len() > 0 { t.pane = .List }
+                let preferred = t.mine is .Some(m) && !m.binge.is_empty()
+                if t.pending() > 0 && remembered(t) is .None && (preferred || first_playable(t) is .None) {
+                    // Addons still to answer may hold the source to play: start once it can be chosen.
+                    t.play_now = true
+                } else {
+                    let list = t.sources()
+                    let at = remembered(t) ?? (first_playable(t) ?? list.len())
+                    // Only links to other services: show them, for a choice by hand.
+                    if at < list.len() { play_source(t, list[at], mut effects) } else if list.len() > 0 { t.pane = .List }
+                }
             } else {
                 place_on(mut t, video)
                 t.moved = false

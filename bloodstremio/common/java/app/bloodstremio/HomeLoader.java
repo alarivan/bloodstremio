@@ -2,6 +2,7 @@ package app.bloodstremio;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.util.Log;
@@ -22,6 +23,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Fetches what the screens show and does what they ask: what to request and what answers mean is
@@ -40,6 +42,10 @@ final class HomeLoader {
     private final ExecutorService finder = Executors.newSingleThreadExecutor();
     /** Account changes, never cut short: leaving the screen must not lose what the viewer chose. */
     private static final ExecutorService writer = Executors.newSingleThreadExecutor();
+    /** Held over every write of an account's data and over clearing it, so a late answer cannot bring it back. */
+    private static final Object DISK = new Object();
+    /** Counts account changes; only the UI thread adds to it. */
+    private static volatile int account;
     /** UI thread only. */
     private boolean closed;
     /** The latest search asked for; an earlier one stops waiting. */
@@ -47,7 +53,6 @@ final class HomeLoader {
     // UI thread only.
     private boolean refreshing, stale;
     private long refreshedAt;
-    private int account;
 
     HomeLoader(Session session) {
         this.session = session;
@@ -103,17 +108,24 @@ final class HomeLoader {
         });
     }
 
+    /** A new key: nothing of the old account stays on disk. UI thread, with or without a screen. */
+    static void forgetAccount(Context context) {
+        synchronized (DISK) {
+            account++;
+            File[] files = new File(context.getFilesDir(), "home").listFiles();
+            if (files != null) for (File f : files) f.delete();
+            Stremio.forgetPlan(context);
+            Options.set(context, "email", "");
+            // A backup belongs to the account it was taken from.
+            File backup = new File(context.getFilesDir(), "library-backup.json");
+            if (backup.exists()) backup.renameTo(new File(context.getFilesDir(), "library-backup-" + System.currentTimeMillis() + ".json"));
+        }
+    }
+
     /** A new key: nothing of the old account stays on screen or on disk. */
     void accountChanged() {
-        account++;
+        forgetAccount(screen);
         refreshedAt = 0;
-        File[] files = cache.listFiles();
-        if (files != null) for (File f : files) f.delete();
-        Stremio.forgetPlan(screen);
-        Options.set(screen, "email", "");
-        // A backup belongs to the account it was taken from.
-        File backup = new File(screen.getFilesDir(), "library-backup.json");
-        if (backup.exists()) backup.renameTo(new File(screen.getFilesDir(), "library-backup-" + System.currentTimeMillis() + ".json"));
         session.showSettings();
         session.deliver(bytes("{\"signed_out\":true}"));
         if (Account.key(screen) != null) session.deliver(bytes("{\"signed_out\":false}"));
@@ -136,7 +148,7 @@ final class HomeLoader {
             byte[] addonsReply = addons.get(), libraryReply = library.get();
             if (ended(addonsReply) || ended(libraryReply)) {
                 screen.runOnUiThread(() -> {
-                    if (of == account) session.signOut("Your sign-in ended. Sign in again.");
+                    if (of == account && !closed) session.signOut("Your sign-in ended. Sign in again.");
                 });
                 return false;
             }
@@ -146,12 +158,15 @@ final class HomeLoader {
                 return false;
             }
             Log.i(TAG, "account_ms=" + ms(start));
-            backUp(libraryReply);
-            signedInAs(key);
-            Stremio.setPlan(screen, planned);
             JSONObject p = new JSONObject(Stremio.text(planned));
+            synchronized (DISK) {
+                if (of != account) return false;
+                backUp(libraryReply);
+                Stremio.setPlan(screen, planned);
+                forget(p.getJSONArray("plan"));
+            }
+            signedInAs(key, of);
             keep("plan", bytes(new JSONObject().put("plan", p.getJSONArray("plan")).toString()), of);
-            forget(p.getJSONArray("plan"));
 
             List<Future<?>> rows = new ArrayList<>();
             JSONArray catalogs = p.getJSONArray("catalogs");
@@ -186,6 +201,8 @@ final class HomeLoader {
             Log.w(TAG, "refresh failed: " + e.getClass().getSimpleName());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } catch (RejectedExecutionException e) {
+            // Closed meanwhile.
         }
         return false;
     }
@@ -202,13 +219,16 @@ final class HomeLoader {
     }
 
     /** Fetched once, for the settings screen. */
-    private void signedInAs(String key) {
+    private void signedInAs(String key, int of) {
         if (!Options.get(screen, "email").isEmpty()) return;
         try {
             JSONObject about = new JSONObject().put("authKey", key).put("type", "GetUser");
             String email = new JSONObject(Stremio.text(Http.post(Stremio.API + "getUser", about)))
                     .getJSONObject("result").getString("email");
-            Options.set(screen, "email", email);
+            synchronized (DISK) {
+                if (of != account) return;
+                Options.set(screen, "email", email);
+            }
             screen.runOnUiThread(session::showSettings);
         } catch (IOException | JSONException e) {
             Log.w(TAG, "account name not fetched: " + e.getClass().getSimpleName());
@@ -267,9 +287,11 @@ final class HomeLoader {
     /** Every catalog at once, answered in the account's order. */
     private void find(String query, int of) {
         int failed = 0, asked = 0;
+        boolean broken = false;
         try {
             byte[] plan = Stremio.plan(screen);
-            JSONArray catalogs = plan == null ? new JSONArray() : new JSONObject(Stremio.text(plan)).optJSONArray("search");
+            if (plan == null) throw new IOException("no plan yet");
+            JSONArray catalogs = new JSONObject(Stremio.text(plan)).optJSONArray("search");
             if (catalogs == null) catalogs = new JSONArray();
             String encoded = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20");
             List<Future<byte[]>> replies = new ArrayList<>();
@@ -284,22 +306,26 @@ final class HomeLoader {
                 try {
                     byte[] found = Brain.digest(Brain.SEARCH, replies.get(i).get(), Stremio.about("id", c.getString("key"),
                             "name", c.getString("title"), "video", query), bytes(Stremio.now()));
-                    if (found != null && of == searches) session.deliver(found);
+                    if (found == null) failed++;
+                    else if (of == searches) session.deliver(found);
                 } catch (ExecutionException e) {
                     failed++;
                     Log.w(TAG, "search not answered: " + e.getCause().getClass().getSimpleName());
                 }
             }
         } catch (JSONException | IOException e) {
+            broken = true;
             Log.w(TAG, "search failed: " + e.getClass().getSimpleName());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return;
+        } catch (RejectedExecutionException e) {
+            return; // closed meanwhile
         }
         if (of != searches) return;
         try {
             session.deliver(bytes(new JSONObject().put("found", new JSONObject().put("query", query).put("done", true)
-                    .put("failed", asked > 0 && failed == asked)).toString()));
+                    .put("failed", broken || asked > 0 && failed == asked)).toString()));
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
@@ -333,9 +359,9 @@ final class HomeLoader {
             try {
                 item = new JSONObject(Stremio.text(Stremio.library(key, id)));
                 JSONArray result = item.getJSONArray("result");
-                if (result.length() > 0 && result.getJSONObject(0).optJSONObject("state") != null) {
-                    video = result.getJSONObject(0).getJSONObject("state").optString("video_id");
-                }
+                JSONObject state = result.length() > 0 ? result.getJSONObject(0).optJSONObject("state") : null;
+                // Android's optString reads a JSON null as "null".
+                if (state != null && !state.isNull("video_id")) video = state.optString("video_id");
             } catch (IOException | JSONException e) {
                 Log.w(TAG, "title state not fetched: " + e.getClass().getSimpleName());
                 item = null;
@@ -436,15 +462,18 @@ final class HomeLoader {
         screen.runOnUiThread(() -> {
             if (of != account || closed) return;
             session.deliver(update);
-            refresher.execute(() -> write(name, update));
+            refresher.execute(() -> write(name, update, of));
         });
     }
 
-    private void write(String name, byte[] data) {
-        try {
-            Http.write(new File(cache, name), data);
-        } catch (IOException e) {
-            Log.w(TAG, "home not cached: " + e.getClass().getSimpleName());
+    private void write(String name, byte[] data, int of) {
+        synchronized (DISK) {
+            if (of != account) return;
+            try {
+                Http.write(new File(cache, name), data);
+            } catch (IOException e) {
+                Log.w(TAG, "home not cached: " + e.getClass().getSimpleName());
+            }
         }
     }
 

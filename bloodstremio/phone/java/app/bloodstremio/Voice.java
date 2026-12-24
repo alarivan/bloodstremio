@@ -58,8 +58,13 @@ final class Voice implements RecognitionListener {
         hex = null;
         for (ResolveInfo app : activity.getPackageManager().queryIntentActivities(request(), 0)) {
             String name = app.activityInfo.packageName;
-            // Its preview build installs beside it under a longer name.
-            if (name.equals(HEX) || name.startsWith(HEX + ".")) hex = name;
+            // Its preview build installs beside it under a longer name, which anyone can claim:
+            // the exact name wins.
+            if (name.equals(HEX)) {
+                hex = name;
+                break;
+            }
+            if (name.startsWith(HEX + ".")) hex = name;
         }
         onDevice = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity);
     }

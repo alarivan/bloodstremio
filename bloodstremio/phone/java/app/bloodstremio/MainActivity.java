@@ -93,7 +93,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         float dp = getResources().getDisplayMetrics().density;
         app = Core.open();
         link = new TvLink(this, this);
-        model = new Model(this, main::post);
+        model = new Model(this, main);
         agent = new AgentClient(this, this, main::post);
         voice = new Voice(this, this);
         voice.refresh();
@@ -372,17 +372,9 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             intent.setData(null);
         }
         // The player found no source for the next episode: its title, to choose one.
-        String title = intent.getStringExtra("open");
-        if (title != null) {
-            intent.removeExtra("open");
-            try {
-                JSONObject open = new JSONObject().put("id", title).put("kind", String.valueOf(intent.getStringExtra("type")))
-                        .put("video", intent.hasExtra("video") ? intent.getStringExtra("video") : "");
-                event("update", "line", new JSONObject().put("open", open).toString());
-            } catch (JSONException e) {
-                throw new IllegalStateException(e);
-            }
-        }
+        byte[] asked = Session.pending;
+        Session.pending = null;
+        if (asked != null) event("update", "line", Stremio.text(asked));
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -413,7 +405,12 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     @Override protected void onDestroy() {
         voice.cancel();
         agent.close();
+        model.close();
+        link.close();
+        pictures.close();
         session.close();
+        Core.close(app);
+        app = 0;
         super.onDestroy();
     }
 
@@ -444,6 +441,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     }
 
     private void event(JSONObject e) {
+        // A callback can still come in after the screen is gone.
+        if (app == 0) return;
         byte[] in = e.toString().getBytes(StandardCharsets.UTF_8);
         byte[] out = Core.step(app, in);
         if (out == null) return;
@@ -482,7 +481,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             case "find": link.find(); break;
             case "save": preferences().edit().putString("tv", e.getString("text")).apply(); break;
             case "scan": scan(); break;
-            case "ask_model": model.ask(e.getString("text")); break;
+            case "ask_model": model.ask(e.getString("text"), e.getLong("port")); break;
             case "load_model": model.download(); break;
             case "agent_http": agent.post(e.getString("host"), e.getString("text"), e.getLong("port")); break;
             case "save_agent": agent.setSetup(e.getString("text")); break;
@@ -598,8 +597,12 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         event("model", "status", status);
     }
 
-    @Override public void said(String answer) {
-        if (answer == null) event("said_failed");
-        else event("said", "text", answer);
+    @Override public void said(long round, String answer) {
+        try {
+            JSONObject e = new JSONObject().put("t", answer == null ? "said_failed" : "said").put("port", round);
+            event(e.putOpt("text", answer));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

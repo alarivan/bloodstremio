@@ -78,6 +78,22 @@ test "library changes set Stremio's flags; a played unsaved title stays hidden" 
     assert saved.contains("\"removed\":false") && saved.contains("\"temp\":false")
 }
 
+test "unmarking lets a rewatch mark it again" {
+    let ids = ["tt1:1:1", "tt1:1:2", "tt1:1:3"]
+    let watched = progress(bytes(ITEM).view_of(), play("tt1:1:1", 80000, false), NOW)?
+    let gone = mark(bytes(watched).view_of(), "tt1:1:1", ids, false, NOW)?
+    assert state_u64(gone, "flaggedWatched")? == 0 && state_u64(gone, "timeWatched")? == 0
+    let movie = mark(bytes(watched).view_of(), "", [], false, NOW)?
+    assert state_u64(movie, "flaggedWatched")? == 0 && state_u64(movie, "timesWatched")? == 0
+}
+
+test "absurd numbers from the account do not trap" {
+    let item = "{\"state\":{\"video_id\":\"tt1:1:1\",\"timesWatched\":18446744073709551615,\"watched\":\"tt1:1:1:9223372036854775808:eJyTZwAAAEAAIA==\"}}"
+    assert !is_watched(bytes(item).view_of(), "tt1:1:1", ["tt1:1:1"])?
+    let _ = mark(bytes(item).view_of(), "", [], true, NOW)?
+    let _ = progress(bytes(item).view_of(), play("tt1:1:1", 80000, false), NOW)?
+}
+
 test "episodes order by season and number, specials last" {
     let ids = video_order([
         Video { id: "s", season: 0, episode: 1 },

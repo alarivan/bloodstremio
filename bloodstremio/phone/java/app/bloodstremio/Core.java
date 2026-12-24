@@ -12,4 +12,7 @@ final class Core {
 
     /** Applies one event (JSON) and returns what to draw and do (JSON). */
     static native byte[] step(long app, byte[] event);
+
+    /** Frees the app; its handle is dead afterwards. */
+    static native void close(long app);
 }

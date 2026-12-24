@@ -166,6 +166,7 @@ fn drop_continuing(mut s: App, id: str) {
         for c in r.cards { if c.id != id { kept.cards.push(copy_card(c)) } }
     }
     if !found { return }
+    let focused = if s.row < s.rows.len() { s.rows[s.row].key.clone() } else { "" }
     insert_row(mut s, move kept)
-    if s.row >= s.rows.len() && s.rows.len() > 0 { s.row = s.rows.len() - 1 }
+    refocus(mut s, focused)
 }

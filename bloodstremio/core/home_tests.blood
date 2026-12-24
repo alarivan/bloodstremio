@@ -139,6 +139,66 @@ test "Back returns to the start of the board before it leaves the app" {
     assert s.press(.Back) && s.col() == 0 && s.row == 1
     assert s.press(.Back) && s.row == 0
     assert !s.press(.Back)
+    // The top row's remembered column is forgotten too.
+    assert s.press(.Right) && s.press(.Down) && s.press(.Back) && s.row == 0 && s.col() == 0
+}
+
+test "focus stays on its row when rows are hidden, shown or emptied" {
+    let s = App {}
+    s.update(Update { plan: [CONTINUE_KEY.clone(), "b", "c"], rows: [row_of(CONTINUE_KEY, ["1"]), row_of("b", ["1"]), row_of("c", ["3"])] })
+    assert s.press(.Down)
+    toggle_row(mut s, CONTINUE_KEY)
+    assert s.rows[s.row].key == "b"
+    toggle_row(mut s, CONTINUE_KEY)
+    assert s.rows[s.row].key == "b"
+    s.held = Card { id: "1" }
+    act(mut s, .Dismiss)
+    assert s.rows.len() == 2 && s.rows[s.row].key == "b"
+}
+
+test "an addon's odd text and numbers do not trap, and long words are broken" {
+    assert date("12 März 2026") == "" && date("😀😀😀") == ""
+    assert !in_cinema("movie", "😀😀😀", "2026-12-22")
+    let lib = r#"{"result":[{"_id":"tt1","type":"movie","state":{"timeOffset":1e17,"duration":1}}]}"#
+    assert library_cards(bytes(lib))?[0].progress == 1000
+    let broken = wrap("abcdefghijklmnopqrstuvwxy", 10.0, 5) { w => w.len().to_f64().to_f32() }
+    assert std.text.join(broken, " ") == "abcdefghij klmnopqrst uvwxy"
+    let ended = wrap("abcdefghijklmnopqrstuvwxy", 10.0, 2) { w => w.len().to_f64().to_f32() }
+    assert std.text.join(ended, " ") == "abcdefghij klmnopq…"
+    assert fallback_binge("A\n4K", "x\ty") == "A 4K x y" && fallback_binge("A", "") == ""
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "series", id: "tt1" }) })
+    s.update(Update { title: .Some(Title { card: Card { id: "tt1", kind: "series" }, videos: [Episode { id: "v", season: 4294967295 }] }) })
+    assert shown(s).groups.len() > 0
+}
+
+test "Play before the addons answer starts once it can, and names its own video" {
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "movie", id: "tt1" }), mine: .Some(mine_of("")) })
+    let _ = s.take_effects()
+    assert s.press(.Left) && s.press(.Ok) && s.take_effects().len() == 0
+    s.update(Update { sources: .Some(offer(0, 1, ["x"])) })
+    let played = s.take_effects()
+    assert played.len() == 1 && played[0].op == "play"
+    // A phone's episode, overtaken by the remote before the page arrived.
+    let w = App {}
+    w.update(Update { open: .Some(Open { kind: "series", id: "tt1", video: "tt1:2:1" }) })
+    assert w.press(.Down)
+    let .Some(page) = title_page(bytes(META), "tt1")? else { assert false; return }
+    w.update(Update { title: .Some(move page), mine: .Some(Mine { id: "tt1" }) })
+    let _ = w.take_effects()
+    assert w.press(.Left) && w.press(.Ok)
+    assert ops(w.take_effects()) == "sources:tt1:1:1"
+}
+
+test "signing out forgets the library's filter; its sort list waits for the library" {
+    let s = App {}
+    s.update(Update { screen: "library", library: .Some([Card { id: "1", kind: "series" }]), kind: "series", sort: "name" })
+    assert s.filter == "series" && s.sort is .Name && s.at_row_start()
+    s.update(Update { signed_out: .Some(true) })
+    assert s.filter.is_empty() && s.sort is .LastWatched
+    s.update(Update { signed_out: .Some(false), screen: "library" })
+    assert s.press(.Right) && s.press(.Ok) && s.menu is .None
 }
 
 test "long descriptions wrap to the line limit and end in an ellipsis" {

@@ -196,7 +196,8 @@ fn press_chips(mut s: App, key: Key) {
         .Up => s.bar = .Some(.Library)
         .Down => if s.order.len() > 0 { s.chips = false }
         .Back => s.screen = .Home
-        .Ok => if s.chip == sort_chip { s.menu = .Some(s.sort.index()) } else if s.order.len() > 0 { s.chips = false }
+        // The sort list is drawn over the posters, so it waits for the library.
+        .Ok => if s.chip == sort_chip && s.library.is_some() { s.menu = .Some(s.sort.index()) } else if s.order.len() > 0 { s.chips = false }
     }
     // Moving onto a type shows it at once.
     if (key is .Left || key is .Right) && s.chip < sort_chip {
@@ -302,7 +303,13 @@ pub fn App.press(mut s: App, key: Key) -> bool {
         .Back => {
             // Back first returns to the start of the board, then leaves.
             if s.row == 0 && col == 0 { return false }
-            if col > 0 { s.cols.insert(move here, 0) } else { s.row = 0 }
+            if col > 0 {
+                s.cols.insert(move here, 0)
+            } else {
+                s.row = 0
+                let top = s.rows[0].key.clone()
+                s.cols.insert(move top, 0)
+            }
         }
     }
     s.moved = true
@@ -333,6 +340,12 @@ pub fn App.update(mut s: App, move u: Update) {
         s.library = .None
         s.order = []
         s.pick = 0
+        s.filter = ""
+        s.sort = .LastWatched
+        s.chips = false
+        s.chip = 0
+        s.menu = .None
+        s.cols = Map.new<str, u64>()
         s.search = Search {}
         return
     }
@@ -411,8 +424,16 @@ fn take_library(mut s: App, move cards: Vec<Card>) {
     }
 }
 
+/// Puts focus back on the row `key` after rows came or went.
+fn refocus(mut s: App, key: str) {
+    for i in 0..s.rows.len() { if s.rows[i].key == key { s.row = i; return } }
+    if s.row >= s.rows.len() { s.row = if s.rows.len() > 0 { s.rows.len() - 1 } else { 0 } }
+}
+
 /// Puts every row where the plan and the settings say: on the board, hidden, or gone.
 fn place_rows(mut s: App) {
+    // Until the remote moves, focus stays at the top.
+    let focused = if s.moved && s.row < s.rows.len() { s.rows[s.row].key.clone() } else { "" }
     let old = std.mem.take(mut s.rows)
     let off = std.mem.take(mut s.stash)
     for i in 0..old.len() {
@@ -421,7 +442,7 @@ fn place_rows(mut s: App) {
     for i in 0..off.len() {
         if s.plan.is_empty() || place(s.plan, off[i].key) < s.plan.len() { insert_row(mut s, pull_row(mut off, i)) }
     }
-    if s.row >= s.rows.len() { s.row = if s.rows.len() > 0 { s.rows.len() - 1 } else { 0 } }
+    refocus(mut s, focused)
 }
 
 /// Replaces the row with `r`'s key, or adds it at its place in the plan; an empty row is removed.
@@ -476,6 +497,7 @@ pub fn pull_row(mut rows: Vec<Row>, i: u64) -> Row {
 pub fn App.at_row_start(s: App) -> bool {
     if !(s.bar is .None && s.quick is .None) { return false }
     if s.screen is .Home { return s.rows.len() > 0 && s.col() == 0 }
+    if s.screen is .Library { return !s.chips && s.menu is .None && s.order.len() > 0 && s.pick % COLS == 0 }
     s.screen is .Search && s.search.below && s.search.row < s.search.rows.len() && s.column(s.search.rows[s.search.row]) == 0
 }
 

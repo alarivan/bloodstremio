@@ -15,6 +15,9 @@ public final class AccountReceiver extends BroadcastReceiver {
         boolean changed = !key.equals(Account.key(context));
         Account.setKey(context, key);
         setResultCode(1);
-        if (changed && HomeActivity.current != null) HomeActivity.current.accountChanged();
+        if (!changed) return;
+        if (HomeActivity.current != null) HomeActivity.current.accountChanged();
+        // No screen to do it: clear the last account's cache before the next launch replays it.
+        else HomeLoader.forgetAccount(context);
     }
 }
