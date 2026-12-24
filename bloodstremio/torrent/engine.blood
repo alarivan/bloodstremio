@@ -12,7 +12,6 @@ const MAX_BANNED: u64 = 256
 pub const FROM_TRACKER: u8 = 1
 pub const FROM_DHT: u8 = 2
 pub const FROM_PEX: u8 = 4
-pub const FROM_LINK: u8 = 8
 
 const TAG_LISTEN: u64 = 0
 const TAG_UDP4: u64 = 1
@@ -22,7 +21,7 @@ const TAG_PEER: u64 = 4
 const TAG_CONN: u64 = 5
 
 pub struct Config {
-    /// A `torrent:` or `magnet:` link.
+    /// A `torrent:` link.
     link: str
     /// Where the cache file goes.
     dir: str
@@ -30,8 +29,6 @@ pub struct Config {
     max_bytes: u64
     /// Tests only: also talk to loopback and private addresses. The app has no way to set it.
     allow_local: bool = false
-    /// Tests only: connect to peers over uTP first rather than TCP.
-    prefer_utp: bool = false
 }
 
 /// An address we may connect to.
@@ -42,8 +39,6 @@ pub struct Candidate {
     /// When it was last tried; 0 never.
     tried: u64
     fails: u8
-    /// The transport to try: after a failed connect, the other one.
-    utp: bool
 }
 
 pub struct Engine {
@@ -52,10 +47,12 @@ pub struct Engine {
     /// BEP 7's `key`.
     key: u32
     allow_local: bool
-    prefer_utp: bool
+    /// Our own IPv6 address: nothing on its /56 is contacted.
+    own6: Option<Addr>
     dir: str
     max_bytes: u64
     want: Option<u64>
+    episode: Option<(u64, u64)>
     /// The secret path of the local URL.
     token: str
     port: u16
@@ -71,21 +68,24 @@ pub struct Engine {
     candidates: Vec<Candidate>
     banned: Vec<Addr>
     peers: Vec<Peer>
+    /// Peers that have left, by uid.
+    gone: Vec<(u64, Addr)>
+    /// Blocks of failed pieces, to name the liar once the piece passes.
+    bad: Vec<BadBlock>
     conns: Vec<Conn>
     next_uid: u64
 
-    metadata: Metadata
+    /// The info dictionary, once verified.
+    metadata: std.bytes.Bytes
     /// Set once the metadata is verified and the cache file open.
     ready: bool
     /// Why the session cannot go on; empty while it can.
     failure: str
     meta: Meta
-    /// The chosen file and its first piece.
-    file: u64
+    /// The chosen file's first piece, and where it lies in the torrent.
     first_piece: u64
     file_offset: u64
     file_length: u64
-    content_type: str
     picker: Picker
     data: i32
 
@@ -104,8 +104,6 @@ pub struct Engine {
     tokens_at: u64
     /// Where a socket or file read lands before it is looked at.
     scratch: std.bytes.Bytes
-    /// Apart from `scratch`: handling a uTP datagram reads the cache file.
-    datagram: std.bytes.Bytes
 }
 
 fn new_peer_id() -> [u8; 20] needs { Sys } {
@@ -134,10 +132,11 @@ pub fn Engine.open(move config: Config) -> Option<Engine> needs { Sys } {
         peer_id: new_peer_id(),
         key: random_u32(),
         allow_local: config.allow_local,
-        prefer_utp: config.prefer_utp,
+        own6: own_ipv6(),
         dir: config.dir.clone(),
         max_bytes: config.max_bytes,
         want: link.idx,
+        episode: link.episode,
         token: to_hex(secret),
         port,
         listener,
@@ -150,17 +149,17 @@ pub fn Engine.open(move config: Config) -> Option<Engine> needs { Sys } {
         candidates: [],
         banned: [],
         peers: [],
+        gone: [],
+        bad: [],
         conns: [],
         next_uid: 1,
-        metadata: Metadata.new(),
+        metadata: std.bytes.Bytes.new(),
         ready: false,
         failure: "",
         meta: Meta { piece_len: 1, hashes: [], total: 0, files: [], private: false },
-        file: 0,
         first_piece: 0,
         file_offset: 0,
         file_length: 0,
-        content_type: "",
         picker: Picker.new(1, BLOCK, BLOCK, 1),
         data: -1,
         downloaded: 0,
@@ -176,13 +175,11 @@ pub fn Engine.open(move config: Config) -> Option<Engine> needs { Sys } {
         upload_tokens: 0,
         tokens_at: now,
         scratch: std.bytes.Bytes.zeroed(65_536),
-        datagram: std.bytes.Bytes.zeroed(65_536),
     }
     for t in link.trackers {
         if Addr.parse(t.host, t.port) is .Some(a) { add_tracker(mut e, t, a) }
         else { e.unresolved.push(t.clone()) }
     }
-    for a in link.peers { add_candidate(mut e, a, FROM_LINK) }
     .Some(move e)
 }
 
@@ -201,7 +198,7 @@ pub fn Engine.resolve(mut e: Engine, lines: str) {
             let port = std.num.parse_u64(words[2]) ?? 0
             if port == 0 || port > 65535 { continue }
             if Addr.parse(words[1], port.to_u16()) is .Some(a) {
-                if a.is_public() || e.allow_local { e.dht.seed(a) }
+                if allowed(e, a) { e.dht.seed(a) }
             }
         } else if words[0] == "host" {
             for i in 0..e.unresolved.len() {
@@ -215,12 +212,21 @@ pub fn Engine.resolve(mut e: Engine, lines: str) {
     }
 }
 
-fn allowed(e: Engine, a: Addr) -> bool { a.port != 0 && (e.allow_local || a.is_public()) }
+/// Public, and not on our own IPv6 network: a home's devices have public addresses too, and a
+/// tracker or peer there would reach past the router.
+fn allowed(e: Engine, a: Addr) -> bool {
+    if e.allow_local { return a.port != 0 }
+    if a.v6 && e.own6 is .Some(own) && own.ip[0..7].eq(a.ip[0..7]) { return false }
+    a.is_public()
+}
 
 /// Whether two endpoints are one peer: an address is one, whatever ports are claimed for it, as in
-/// libtorrent. `by_port` is for the local tests, which run many peers on one address.
+/// libtorrent, and so is an IPv6 /64, which one host normally has to itself. `by_port` is for the
+/// local tests, which run many peers on one address.
 fn same_host(a: Addr, b: Addr, by_port: bool) -> bool {
-    a.v6 == b.v6 && a.ip == b.ip && (!by_port || a.port == b.port)
+    if by_port { return a == b }
+    let n: u64 = if a.v6 { 8 } else { 16 }
+    a.v6 == b.v6 && a.ip[0..n].eq(b.ip[0..n])
 }
 
 fn add_candidate(mut e: Engine, addr: Addr, source: u8) {
@@ -235,14 +241,16 @@ fn add_candidate(mut e: Engine, addr: Addr, source: u8) {
         }
         return
     }
-    let candidate = Candidate { addr, source, tried: 0, fails: 0, utp: e.prefer_utp }
+    let candidate = Candidate { addr, source, tried: 0, fails: 0 }
     if e.candidates.len() < MAX_CANDIDATES {
         e.candidates.push(candidate)
         return
     }
-    // Full: a fresh address takes the place of one that keeps failing.
+    // Full: a fresh address takes the place of one that keeps failing, and the tracker's that of
+    // an untried one from elsewhere.
     for i in 0..e.candidates.len() {
-        if e.candidates[i].fails >= 3 {
+        let c = e.candidates[i]
+        if c.fails >= 3 || (source == FROM_TRACKER && c.source != FROM_TRACKER && c.tried == 0) {
             e.candidates[i] = candidate
             return
         }
@@ -265,29 +273,23 @@ fn connect_more(mut e: Engine, now: u64) needs { Sys } {
     let half: u64 = 0
     for i in 0..e.peers.len() { if e.peers[i].state != ACTIVE { half += 1 } }
     let started: u64 = 0
-    // Never tried first, then the least failed, after a pause that grows with each failure.
-    for pass in 0..4 {
+    // Never tried first, then the least failed, after a pause that grows with each failure. In each,
+    // the tracker's addresses come first, so that made-up ones from elsewhere cannot delay them.
+    for round in 0..8 {
         for i in 0..e.candidates.len() {
             if e.peers.len() >= MAX_PEERS || half >= MAX_HALF_OPEN || started >= 8 { return }
             let c = e.candidates[i]
-            if c.fails.to_u64() != pass || (c.tried != 0 && now - c.tried < 30_000 * c.fails.to_u64()) { continue }
-            if connected_to(e, c.addr) { continue }
+            if c.fails.to_u64() != round / 2 || (c.source == FROM_TRACKER) != (round % 2 == 0)
+                || (c.tried != 0 && now - c.tried < 30_000 * c.fails.to_u64()) { continue }
+            if connected_to(e, c.addr) || !allowed(e, c.addr) { continue }
             e.candidates[i].tried = now
-            let uid = e.next_uid
-            e.next_uid += 1
-            let udp = if c.addr.v6 { e.udp6 } else { e.udp4 }
-            if c.utp && udp >= 0 {
-                let peer = Peer.new(uid, c.addr, c.source, -1, now)
-                peer.utp = Utp.connect((random_u32() & 0xffff).to_u16(), now)
-                e.peers.push(move peer)
-            } else {
-                let fd = tcp_connect(c.addr)
-                if fd < 0 {
-                    e.candidates[i].fails += 1
-                    continue
-                }
-                e.peers.push(Peer.new(uid, c.addr, c.source, fd, now))
+            let fd = tcp_connect(c.addr)
+            if fd < 0 {
+                e.candidates[i].fails += 1
+                continue
             }
+            e.peers.push(Peer.new(e.next_uid, c.addr, c.source, fd, now))
+            e.next_uid += 1
             half += 1
             started += 1
         }
@@ -352,13 +354,10 @@ pub fn Engine.step(mut e: Engine, wait_ms: u64) needs { Sys } {
         }
     }
     for i in 0..e.peers.len() {
-        let fd = e.peers[i].fd
-        if fd >= 0 {
-            let events = if e.peers[i].state == CONNECTING { POLLOUT }
-                else if e.peers[i].out.len() > 0 { POLLIN | POLLOUT } else { POLLIN }
-            fds.push(PollFd { fd, events, revents: 0 })
-            tags.push((TAG_PEER, i))
-        }
+        let events = if e.peers[i].state == CONNECTING { POLLOUT }
+            else if e.peers[i].out.len() > 0 { POLLIN | POLLOUT } else { POLLIN }
+        fds.push(PollFd { fd: e.peers[i].fd, events, revents: 0 })
+        tags.push((TAG_PEER, i))
     }
     for i in 0..e.conns.len() {
         let events = if e.conns[i].out.len() > 0 { POLLIN | POLLOUT } else { POLLIN }
@@ -386,27 +385,25 @@ pub fn Engine.step(mut e: Engine, wait_ms: u64) needs { Sys } {
 }
 
 fn read_udp(mut e: Engine, fd: i32, now: u64) needs { Sys } {
-    let buf = std.mem.replace(mut e.datagram, std.bytes.Bytes.new())
+    let buf = std.mem.replace(mut e.scratch, std.bytes.Bytes.new())
     for _ in 0..512 {
         let len = buf.len()
         let .Some((n, from)) = udp_recv(fd, mut buf.slice_mut(0, len)) else { break }
         if n == 0 { continue }
         let data = buf.view_range(0, n)
-        // DHT messages are bencoded dictionaries, uTP has version 1 in its first byte, and a
-        // tracker's reply starts with its action, a small big-endian number.
+        // DHT messages are bencoded dictionaries; a tracker's reply starts with its action, a small
+        // big-endian number.
         if data[0] == 'd' {
             if !(e.ready && e.meta.private) {
                 let found: Vec<Addr> = []
                 e.dht.receive(from, data, e.allow_local, mut found)
                 for a in found { add_candidate(mut e, a, FROM_DHT) }
             }
-        } else if data[0] & 0x0f == 1 {
-            utp_datagram(mut e, from, data, now)
         } else {
             tracker_datagram(mut e, from, data, now)
         }
     }
-    e.datagram = move buf
+    e.scratch = move buf
 }
 
 fn dht_due(mut e: Engine, now: u64) needs { Sys } {
@@ -455,7 +452,7 @@ pub fn Engine.status(e: Engine, mut out: std.bytes.Bytes) {
 pub fn Engine.close(move e: Engine) needs { Sys } {
     if e.data >= 0 { let _ = Sys.close(e.data) }
     stop_announces(mut e)
-    for i in 0..e.peers.len() { if e.peers[i].fd >= 0 { let _ = Sys.close(e.peers[i].fd) } }
+    for i in 0..e.peers.len() { let _ = Sys.close(e.peers[i].fd) }
     for i in 0..e.conns.len() { let _ = Sys.close(e.conns[i].fd) }
     for i in 0..e.trackers.len() { if e.trackers[i].fd >= 0 { let _ = Sys.close(e.trackers[i].fd) } }
     let _ = Sys.close(e.listener)

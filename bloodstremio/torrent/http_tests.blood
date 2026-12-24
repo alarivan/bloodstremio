@@ -27,8 +27,8 @@ test "a range we cannot read is ignored" {
 
 test "requests" {
     let .Some(.Some(r)) = parse_request(b"GET /abc HTTP/1.1\r\nHost: 127.0.0.1:5\r\nRange: bytes=1-2\r\n\r\n") else { assert false; return }
-    assert !r.head && r.path == "/abc" && r.host == "127.0.0.1:5" && r.range.is_some()
-    assert parse_request(b"HEAD /x HTTP/1.0\r\nhost: a\r\n\r\n") is .Some(.Some(h)) && h.head
+    assert r.path == "/abc" && r.host == "127.0.0.1:5" && r.range.is_some()
+    assert parse_request(b"HEAD /x HTTP/1.0\r\nhost: a\r\n\r\n") is .Some(.None)
     assert parse_request(b"GET /abc HTTP/1.1\r\nHost: a\r\n") is .None
     assert parse_request(b"POST /abc HTTP/1.1\r\nHost: a\r\n\r\n") is .Some(.None)
     assert parse_request(b"GET /abc\r\nHost: a\r\n\r\n") is .Some(.None)
@@ -40,9 +40,9 @@ test "requests" {
 
 test "response headers" {
     let out = std.bytes.Bytes.new()
-    push_response(mut out, .Part { from: 5, to: 10 }, 20, "video/mp4")
-    assert out.view_of().eq(b"HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/20\r\n\r\n")
+    push_response(mut out, .Part { from: 5, to: 10 }, 20)
+    assert out.view_of().eq(b"HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/20\r\n\r\n")
     out.clear()
-    push_response(mut out, .Unsatisfiable, 20, "video/mp4")
+    push_response(mut out, .Unsatisfiable, 20)
     assert std.text.from_utf8_slice(out.view_of())?.contains("Content-Range: bytes */20")
 }

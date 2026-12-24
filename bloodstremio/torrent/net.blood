@@ -55,13 +55,6 @@ pub fn now_ms() -> u64 needs { Sys } {
     le32(t, 0) * 1000 + (le32(t, 4) | le32(t, 8)) / 1_000_000
 }
 
-/// Microseconds, wrapping at 32 bits, for uTP timestamps.
-pub fn now_us() -> u32 needs { Sys } {
-    let t: [u8; 16] = [0; 16]
-    let _ = Sys.clock_gettime(1, mut t)
-    (le32(t, 0) * 1_000_000 + (le32(t, 4) | le32(t, 8)) / 1000).to_u32()
-}
-
 /// Unpredictable bytes from the kernel.
 pub fn fill_random(mut out: [u8]) needs { Sys } {
     let at: u64 = 0
@@ -143,8 +136,8 @@ pub fn Addr.is_public(a: Addr) -> bool {
     if a.ip[0] & 0xe0 != 0x20 { return false }
     // Documentation, 2001:db8::/32.
     if a.ip[0] == 0x20 && a.ip[1] == 0x01 && a.ip[2] == 0x0d && a.ip[3] == 0xb8 { return false }
-    // 6to4 carries an IPv4 address.
-    if a.ip[0] == 0x20 && a.ip[1] == 0x02 { return public_v4(a.ip[2], a.ip[3], a.ip[4]) }
+    // Special-purpose 2001::/23 (Teredo and the like) and 6to4, which carries an IPv4 address.
+    if a.ip[0] == 0x20 && ((a.ip[1] == 0x01 && a.ip[2] < 2) || a.ip[1] == 0x02) { return false }
     true
 }
 
@@ -276,14 +269,24 @@ fn from_sockaddr(b: [u8; 28]) -> Addr {
     }
 }
 
+/// Our own IPv6 address, the source the kernel would send from; none without an IPv6 route.
+/// Connecting a UDP socket sends nothing.
+pub fn own_ipv6() -> Option<Addr> needs { Sys } {
+    let .Some(far) = Addr.parse("2001:4860:4860::8888", 53) else { return .None }
+    let fd = udp_socket(true)
+    if fd < 0 { return .None }
+    let sa: [u8; 28] = [0; 28]
+    let n = sockaddr(far, mut sa)
+    let got: [u8; 28] = [0; 28]
+    let len: u32 = 28
+    let ok = Sys.connect(fd, sa[0..n]) == 0 && Sys.getsockname(fd, mut got, mut len) == 0
+    let _ = Sys.close(fd)
+    if ok { .Some(from_sockaddr(got)) } else { .None }
+}
+
 /// A non-blocking UDP socket, or -1.
 pub fn udp_socket(v6: bool) -> i32 needs { Sys } {
     let fd = Sys.socket(if v6 { AF_INET6 } else { AF_INET }, SOCK_DGRAM | SOCK_FLAGS, 0)
-    if fd >= 0 {
-        // SOL_SOCKET, SO_RCVBUF 1 MiB (the kernel caps it): uTP data arrives in bursts.
-        let size: [u8; 4] = [0, 0, 0x10, 0]
-        let _ = Sys.setsockopt(fd, 1, 8, size)
-    }
     if fd >= 0 && v6 {
         // IPPROTO_IPV6, IPV6_V6ONLY: IPv4 has its own socket.
         let one: [u8; 4] = [1, 0, 0, 0]

@@ -1,10 +1,9 @@
-/// What names a torrent: a `magnet:` URI (BEP 9) or the app's `torrent:` link, and tracker URLs.
+/// What names a torrent: the app's `torrent:` link, and tracker URLs.
 namespace bloodstremio.torrent
 
 const MAX_LINK: u64 = 16_384
 const MAX_TRACKERS: u64 = 20
 const MAX_TRACKER_URL: u64 = 512
-const MAX_LINK_PEERS: u64 = 20
 
 /// A `udp://` or `http://` tracker. `https://` and `wss://` are not spoken.
 pub struct TrackerUrl {
@@ -20,16 +19,9 @@ pub struct Link {
     hash: [u8; 20]
     /// Stremio's `fileIdx`.
     idx: Option<u64>
+    /// A series' (season, episode), to find its file when there is no `idx`.
+    episode: Option<(u64, u64)>
     trackers: Vec<TrackerUrl>
-    /// `x.pe` peers given as address literals.
-    peers: Vec<Addr>
-}
-
-fn hex(c: u8) -> Option<u8> {
-    if c >= '0' && c <= '9' { .Some(c - '0') }
-    else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) }
-    else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) }
-    else { .None }
 }
 
 /// `%XX` decoded; none for a broken escape or text that is not UTF-8.
@@ -39,8 +31,8 @@ pub fn percent_decode(s: [u8]) -> Option<str> {
     while i < s.len() {
         if s[i] == '%' {
             if i + 2 >= s.len() { return .None }
-            let .Some(hi) = hex(s[i + 1]) else { return .None }
-            let .Some(lo) = hex(s[i + 2]) else { return .None }
+            let .Some(hi) = hex_value(s[i + 1]) else { return .None }
+            let .Some(lo) = hex_value(s[i + 2]) else { return .None }
             out.push_byte(hi * 16 + lo)
             i += 3
         } else {
@@ -52,31 +44,14 @@ pub fn percent_decode(s: [u8]) -> Option<str> {
     .Some(text)
 }
 
-/// 40 hex digits or 32 base32 letters (BEP 9).
+/// An infohash as 40 hex digits.
 pub fn parse_hash(s: [u8]) -> Option<[u8; 20]> {
+    if s.len() != 40 { return .None }
     let out: [u8; 20] = [0; 20]
-    if s.len() == 40 {
-        for i in 0..20 {
-            let .Some(hi) = hex(s[i * 2]) else { return .None }
-            let .Some(lo) = hex(s[i * 2 + 1]) else { return .None }
-            out[i] = hi * 16 + lo
-        }
-        return .Some(out)
-    }
-    if s.len() != 32 { return .None }
-    let bits: u64 = 0
-    let have: u64 = 0
-    let n: u64 = 0
-    for c in s {
-        let v: u8 = if c >= 'a' && c <= 'z' { c - 'a' } else if c >= 'A' && c <= 'Z' { c - 'A' }
-            else if c >= '2' && c <= '7' { c - '2' + 26 } else { return .None }
-        bits = (bits << 5 | v.to_u64()) & 0xffff
-        have += 5
-        if have >= 8 {
-            have -= 8
-            out[n] = ((bits >> have) & 255).to_u8()
-            n += 1
-        }
+    for i in 0..20 {
+        let .Some(hi) = hex_value(s[i * 2]) else { return .None }
+        let .Some(lo) = hex_value(s[i * 2 + 1]) else { return .None }
+        out[i] = hi * 16 + lo
     }
     .Some(out)
 }
@@ -147,26 +122,30 @@ pub fn parse_tracker(url: str) -> Option<TrackerUrl> {
     while rest < b.len() && b[rest] != '#' { rest += 1 }
     let path = std.text.from_utf8_slice(b.view_of()[end..rest]) ?? ""
     let path = if path.starts_with("/") { path.clone() } else { "/$path" }
+    if !udp && !announce_path(path) { return .None }
     .Some(TrackerUrl { udp, host, port, path })
 }
 
-/// `torrent:<40 hex>?idx=N&tr=…` or `magnet:?xt=urn:btih:<hash>&tr=…&x.pe=…`; none when the link
-/// names no v1 torrent. Unusable trackers are left out.
+/// Whether an HTTP tracker's path is one, so that a link cannot send any request it likes to a web
+/// server: a segment starts with `ann` (`/announce`, `/<passkey>/announce`, `/announce.php`,
+/// `/ann`), with nothing a server might read as another path. The query is the tracker's own.
+fn announce_path(path: str) -> bool {
+    let route = path.split("?")[0].clone()
+    if route.contains("%") || route.contains("\\") { return false }
+    let parts = route.split("/")
+    !parts.any({ s => s == "." || s == ".." }) && parts.any({ s => s.starts_with("ann") })
+}
+
+/// `torrent:<40 hex>?idx=N&ep=S.E&tr=…`; none when the link names no v1 torrent. Unusable numbers
+/// and trackers are left out.
 pub fn parse_link(link: str) -> Option<Link> {
     let b = std.bytes.of_str(link)
-    if b.len() > MAX_LINK { return .None }
-    let magnet = link.starts_with("magnet:?")
-    let hash: Option<[u8; 20]> = .None
+    if b.len() > MAX_LINK || !link.starts_with("torrent:") || b.len() < 48 || (b.len() > 48 && b[48] != '?') { return .None }
+    let .Some(hash) = parse_hash(b.view_of()[8..48]) else { return .None }
     let idx: Option<u64> = .None
+    let episode: Option<(u64, u64)> = .None
     let trackers: Vec<TrackerUrl> = []
-    let peers: Vec<Addr> = []
-    let at: u64 = 8
-    if !magnet {
-        if !link.starts_with("torrent:") || b.len() < 48 || (b.len() > 48 && b[48] != '?') { return .None }
-        hash = parse_hash(b.view_of()[8..48])
-        if hash.is_none() { return .None }
-        at = 49
-    }
+    let at: u64 = 49
     while at < b.len() {
         let end = at
         while end < b.len() && b[end] != '&' { end += 1 }
@@ -176,26 +155,23 @@ pub fn parse_link(link: str) -> Option<Link> {
             let key = std.text.from_utf8_slice(b.view_of()[at..eq]) ?? ""
             let raw = b.view_of()[eq + 1..end]
             let value = percent_decode(raw) ?? ""
-            // BEP 9 lets a magnet number repeated keys (`tr.1=`).
-            if magnet && key == "xt" && value.starts_with("urn:btih:") {
-                let v = std.bytes.of_str(value)
-                hash = parse_hash(v.view_of()[9..])
-            } else if (key == "tr" || (magnet && key.starts_with("tr."))) && trackers.len() < MAX_TRACKERS {
+            if key == "tr" && trackers.len() < MAX_TRACKERS {
                 if parse_tracker(value) is .Some(t) { trackers.push(t.clone()) }
-            } else if magnet && key == "x.pe" && peers.len() < MAX_LINK_PEERS {
-                if split_authority(value, 0) is .Some(hp) {
-                    if Addr.parse(hp.0, hp.1) is .Some(a) { peers.push(a) }
-                }
-            } else if !magnet && key == "idx" {
+            } else if key == "idx" {
                 let n: Option<u64> = try std.num.parse_u64(value)
-                if n is .None { return .None }
                 idx = n
+            } else if key == "ep" {
+                let parts = value.split(".")
+                if parts.len() == 2 {
+                    let season: Option<u64> = try std.num.parse_u64(parts[0])
+                    let number: Option<u64> = try std.num.parse_u64(parts[1])
+                    if season is .Some(s) && number is .Some(n) { episode = .Some((s, n)) }
+                }
             }
         }
         at = end + 1
     }
-    let .Some(found) = hash else { return .None }
-    .Some(Link { hash: found, idx, trackers, peers })
+    .Some(Link { hash, idx, episode, trackers })
 }
 
 /// Lower-case hex.

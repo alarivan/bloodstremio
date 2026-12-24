@@ -5,7 +5,7 @@ namespace bloodstremio.torrent
 pub const BLOCK: u64 = 16_384
 pub const HANDSHAKE_LEN: u64 = 68
 /// The longest message we accept: a bitfield for the most pieces we take, or a metadata piece.
-pub const MAX_MESSAGE: u64 = 270_000
+pub const MAX_MESSAGE: u64 = 65_536
 
 /// Extension message ids we ask peers to use for what they send us.
 pub const OUR_UT_METADATA: u8 = 1
@@ -70,7 +70,6 @@ pub enum Msg {
     Request { index: u64, begin: u64, length: u64 }
     Piece { index: u64, begin: u64, data: Span }
     Cancel { index: u64, begin: u64, length: u64 }
-    Port(u16)
     Suggest(u64)
     HaveAll
     HaveNone
@@ -101,7 +100,6 @@ pub fn parse_message(d: [u8]) -> Option<Frame> {
         0 | 1 | 2 | 3 | 14 | 15 => 0
         4 | 13 | 17 => 4
         6 | 8 | 16 => 12
-        9 => 2
         _ => n
     }
     if n != fixed || (id == 7 && (n < 8 || n > 8 + BLOCK)) || (id == 20 && n < 1) {
@@ -117,7 +115,6 @@ pub fn parse_message(d: [u8]) -> Option<Frame> {
         6 => .Request { index: be32(d, at), begin: be32(d, at + 4), length: be32(d, at + 8) }
         7 => .Piece { index: be32(d, at), begin: be32(d, at + 4), data: Span { from: at + 8, to: at + n } }
         8 => .Cancel { index: be32(d, at), begin: be32(d, at + 4), length: be32(d, at + 8) }
-        9 => .Port(be16(d, at))
         13 => .Suggest(be32(d, at))
         14 => .HaveAll
         15 => .HaveNone
@@ -199,9 +196,8 @@ pub fn push_ext_handshake(mut out: std.bytes.Bytes, metadata_size: u64, private:
 }
 
 pub struct ExtHandshake {
-    /// The ids the peer wants; `.Some(0)` turns one off, none leaves it as it was.
+    /// The id the peer wants; `.Some(0)` turns it off, none leaves it as it was.
     ut_metadata: Option<u8>
-    ut_pex: Option<u8>
     metadata_size: u64
     reqq: u64
 }
@@ -210,16 +206,13 @@ pub fn parse_ext_handshake(d: [u8]) -> Option<ExtHandshake> {
     let .Some(_) = bskip(d, 0) else { return .None }
     if d[0] != 'd' { return .None }
     let ut_metadata: Option<u8> = .None
-    let ut_pex: Option<u8> = .None
     if dict_get(d, 0, "m") is .Some(m) {
         if dict_int(d, m, "ut_metadata") is .Some(v) { if v >= 0 && v < 256 { ut_metadata = .Some(v.to_u8()) } }
-        if dict_int(d, m, "ut_pex") is .Some(v) { if v >= 0 && v < 256 { ut_pex = .Some(v.to_u8()) } }
     }
     let size = dict_int(d, 0, "metadata_size") ?? 0
     let reqq = dict_int(d, 0, "reqq") ?? 0
     .Some(ExtHandshake {
         ut_metadata,
-        ut_pex,
         metadata_size: if size > 0 { size.to_u64() } else { 0 },
         reqq: if reqq > 0 { reqq.to_u64() } else { 0 },
     })

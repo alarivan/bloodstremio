@@ -3,7 +3,7 @@ namespace bloodstremio.torrent
 /// An engine that is never stepped: nothing is sent.
 fn idle() -> Option<Engine> needs { Sys } {
     Engine.open(Config {
-        link: "torrent:08ada5a7a6183aae1e09d831df6748d566095a10?tr=udp%3A%2F%2Ft.example%3A80",
+        link: "torrent:08ada5a7a6183aae1e09d831df6748d566095a10?tr=udp%3A%2F%2Ft.example%3A80&tr=udp%3A%2F%2Fu.example%3A80",
         dir: "/nonexistent",
         max_bytes: 1,
     })
@@ -60,8 +60,8 @@ fn ready_engine(name: str, pieces: u64) -> Option<Engine> needs { Sys } {
     let .Some(e) = idle() else { return .None }
     e.dir = "/tmp"
     e.max_bytes = 100_000_000
-    e.metadata.raw = info_dict(std.bytes.of_str(name), pieces)
-    e.hash = std.crypto.sha1(e.metadata.raw.view_of())
+    e.metadata = info_dict(std.bytes.of_str(name), pieces)
+    e.hash = std.crypto.sha1(e.metadata.view_of())
     prepare(mut e)
     .Some(move e)
 }
@@ -113,7 +113,7 @@ test "a piece of the wrong length drops the peer and frees its block" {
         sweep(mut e, 0)
         let j = seeder(mut e, 2)
         request_blocks(mut e, j, 0)
-        assert find_request(e.peers[j], r.piece, r.begin).is_some()
+        assert find_request(e.peers[j], r.piece, r.begin, false).is_some()
         e.close()
     }
 }
@@ -136,36 +136,30 @@ fn answer_metadata(mut e: Engine, i: u64, info: [u8]) needs { Sys } {
     if reply.len() > 0 { hear(mut e, i, reply.view_of()) }
 }
 
-/// Two peers offer the metadata; only the second ever answers. True when it arrives.
-fn metadata_from_second(tag: u8, single: bool) -> bool needs { Sys } {
-    let .Some(e) = idle() else { return false }
-    let name: Vec<u8> = []
-    for _ in 0..40_000 { name.push(tag) }
-    let info = info_dict(name.view_of(), 1)
-    e.dir = "/tmp"
-    e.max_bytes = 100_000_000
-    e.hash = std.crypto.sha1(info.view_of())
-    for host in 1..3 {
-        let i = connect(mut e, host.to_u8())
-        e.peers[i].ut_metadata = 3
-        e.peers[i].metadata_size = info.len()
-    }
-    e.metadata.single = single
-    e.metadata.source = if single { e.peers[0].uid } else { 0 }
-    if single { restart_metadata(mut e, info.len(), 0) }
-    for t in 0..120 {
-        metadata_due(mut e, t * 1000)
-        answer_metadata(mut e, 1, info.view_of())
-    }
-    let ready = e.ready
-    e.close()
-    ready
-}
-
-test "a silent peer does not keep the metadata from arriving" {
+test "silent peers and a size liar do not keep the metadata from arriving" {
     provide { Sys } {
-        assert metadata_from_second('a', false)
-        assert metadata_from_second('b', true)
+        let .Some(e) = idle() else { assert false; return }
+        let name: Vec<u8> = []
+        let junk: Vec<u8> = []
+        for _ in 0..40_000 { name.push('a') }
+        for _ in 0..100_000 { junk.push('j') }
+        let info = info_dict(name.view_of(), 1)
+        e.dir = "/tmp"
+        e.max_bytes = 100_000_000
+        e.hash = std.crypto.sha1(info.view_of())
+        // Four silent peers take every fetch at first; the liar and the honest one wait behind them.
+        for host in 1..7 {
+            let i = connect(mut e, host.to_u8())
+            e.peers[i].ut_metadata = 3
+            e.peers[i].metadata_size = if i == 4 { junk.len() } else { info.len() }
+        }
+        for t in 0..30 {
+            metadata_due(mut e, t * 1000)
+            answer_metadata(mut e, 4, junk.view_of())
+            answer_metadata(mut e, 5, info.view_of())
+        }
+        assert e.ready && e.peers[4].dead && e.banned.len() == 1
+        e.close()
     }
 }
 
@@ -202,7 +196,7 @@ test "one address is one peer, whatever ports are claimed for it" {
         for port in 1..201 { add_candidate(mut e, Addr.v4(1, 1, 1, 1, port.to_u16()), FROM_DHT) }
         assert e.candidates.len() == 1
         e.peers.push(Peer.new(1, Addr.v4(1, 1, 1, 1, 1), FROM_DHT, -1, 0))
-        ban(mut e, 0)
+        ban(mut e, e.peers[0].addr)
         add_candidate(mut e, Addr.v4(1, 1, 1, 1, 999), FROM_TRACKER)
         assert e.candidates.len() == 0
         e.close()
@@ -223,15 +217,149 @@ test "a second have-all ends the connection" {
 test "BEP 27: only the tracker in use takes its peers with it when it fails" {
     provide { Sys } {
         let .Some(e) = idle() else { assert false; return }
-        e.resolve("host t.example 8.8.8.8\nhost t.example 2001:4860:4860::8888")
-        assert e.trackers.len() == 2
+        e.resolve("host t.example 8.8.8.8\nhost t.example 2001:4860:4860::8888\nhost u.example 9.9.9.9")
+        assert e.trackers.len() == 3
         e.ready = true
         e.meta.private = true
         add_candidate(mut e, Addr.v4(2, 2, 2, 2, 80), FROM_TRACKER)
         tracker_failed(mut e, 1, 0)
-        assert e.candidates.len() == 1
+        // The same host's other address is the same tracker.
         tracker_failed(mut e, 0, 0)
+        assert e.candidates.len() == 1
+        tracker_failed(mut e, 1, 0)
         assert e.candidates.len() == 0
+        e.close()
+    }
+}
+
+/// A torrent of zeros, so that its blocks can be served.
+fn zero_engine(name: str, pieces: u64) -> Option<Engine> needs { Sys } {
+    let .Some(e) = ready_engine(name, pieces) else { return .None }
+    let zeros: [u8; 32768] = [0; 32768]
+    let h = std.crypto.sha1(zeros)
+    for i in 0..e.meta.hashes.len() { e.meta.hashes[i] = h[i % 20] }
+    .Some(move e)
+}
+
+/// A seeder that has unchoked us.
+fn open_seeder(mut e: Engine, host: u8) -> u64 needs { Sys } {
+    let i = seeder(mut e, host)
+    hear(mut e, i, b"\x00\x00\x00\x01\x01")
+    i
+}
+
+/// Peer `i` sends every block it owes, each filled with `byte`.
+fn serve(mut e: Engine, i: u64, byte: u8, now: u64) needs { Sys } {
+    let owed: Vec<(u64, u64)> = []
+    for r in e.peers[i].requests { if !r.cancelled { owed.push((r.piece, r.begin)) } }
+    let block: [u8; 16384] = [byte; 16384]
+    for q in owed {
+        let wire = std.bytes.Bytes.new()
+        push_piece(mut wire, q.0, q.1, block)
+        e.peers[i].in.push_bytes(wire.view_of())
+        process_input(mut e, i, now)
+    }
+}
+
+/// Whether the first piece arrives though the first peer unchokes, is asked for it and says nothing.
+fn past_a_silent_peer(name: str, has_only_the_first: bool) -> bool needs { Sys } {
+    let .Some(e) = zero_engine(name, 2000) else { return false }
+    let mute = open_seeder(mut e, 1)
+    let good = open_seeder(mut e, 2)
+    if has_only_the_first {
+        e.peers[mute].have_all = false
+        set_piece(mut e.peers[mute].have, 0)
+    }
+    // The test keeps its own clock.
+    e.rate_at = 0
+    for t in 0..10 {
+        let now = 1000 + t * 1000
+        each_second(mut e, now)
+        for i in 0..e.peers.len() { request_blocks(mut e, i, now) }
+        serve(mut e, good, 0, now)
+    }
+    let arrived = e.picker.have[0] && e.peers[mute].snubbed
+    e.close()
+    arrived
+}
+
+test "a silent peer does not keep the piece the player waits on from arriving" {
+    provide { Sys } {
+        assert past_a_silent_peer("silent", false)
+        assert past_a_silent_peer("silent-first", true)
+    }
+}
+
+test "a peer that spoils a shared piece is named once the piece passes" {
+    provide { Sys } {
+        let .Some(e) = zero_engine("smartban", 4) else { assert false; return }
+        let liar = open_seeder(mut e, 1)
+        let honest = open_seeder(mut e, 2)
+        e.peers[liar].reqq = 1
+        e.peers[honest].rate = 1
+        request_blocks(mut e, liar, 0)
+        request_blocks(mut e, honest, 0)
+        e.peers[liar].reqq = 0
+        serve(mut e, liar, 1, 0)
+        serve(mut e, honest, 0, 0)
+        assert !e.picker.have[0] && !e.peers[liar].dead
+        request_blocks(mut e, honest, 0)
+        serve(mut e, honest, 0, 0)
+        assert e.picker.have[0] && e.peers[liar].dead && !e.peers[honest].dead && e.banned.len() == 1
+        e.close()
+    }
+}
+
+test "with the slots full and addresses untried, a peer that gives nothing makes room" {
+    provide { Sys } {
+        let .Some(e) = ready_engine("turnover", 32) else { assert false; return }
+        for host in 1..51 { let _ = connect(mut e, host.to_u8()) }
+        add_candidate(mut e, Addr.v4(9, 9, 9, 9, 1), FROM_TRACKER)
+        rechoke(mut e, 30_000)
+        assert !e.peers.any({ p => p.dead })
+        rechoke(mut e, 70_000)
+        let dead: u64 = 0
+        for i in 0..e.peers.len() { if e.peers[i].dead { dead += 1 } }
+        assert dead == 1
+        e.close()
+    }
+}
+
+test "an IPv6 /64 is one host, and our own /56 is not contacted" {
+    provide { Sys } {
+        let .Some(e) = idle() else { assert false; return }
+        e.own6 = Addr.parse("2606:4700:1:ff00::1", 1)
+        let hosts: [str; 4] = ["2606:4700:1:ff07::9", "2a00:1450:1:2::1", "2a00:1450:1:2::2", "2a00:1450:1:3::1"]
+        for i in 0..4 { if Addr.parse(hosts[i], 6881) is .Some(a) { add_candidate(mut e, a, FROM_DHT) } }
+        assert e.candidates.len() == 2
+        e.close()
+    }
+}
+
+test "a storage error closes the player's connection" {
+    provide { Sys } {
+        let .Some(e) = ready_engine("fail", 32) else { assert false; return }
+        let fd = dial(e)
+        let request = "GET /${e.token} HTTP/1.1\r\nHost: 127.0.0.1:${e.port}\r\n\r\n"
+        let _ = tcp_send(fd, std.bytes.of_str(request).view_of())
+        for _ in 0..3 { e.step(20) }
+        assert e.conns.len() == 1 && e.conns[0].state == STREAMING
+        e.failure = "Storage error"
+        for _ in 0..3 { e.step(20) }
+        assert e.conns.len() == 0
+        let _ = Sys.close(fd)
+        e.close()
+    }
+}
+
+test "a whole HTTP reply counts though the server keeps the connection open" {
+    provide { Sys } {
+        let .Some(e) = idle() else { assert false; return }
+        e.resolve("host t.example 8.8.8.8")
+        e.trackers[0].state = HTTP
+        e.trackers[0].in.push_str("HTTP/1.1 200 OK\r\n\r\nd8:intervali60e5:peers6:abcdefe")
+        announce_due(mut e, 20_000)
+        assert e.trackers[0].known && e.candidates.len() == 1
         e.close()
     }
 }

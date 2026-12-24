@@ -17,7 +17,6 @@ struct Conn {
     state: u8
     in: std.bytes.Bytes
     out: std.bytes.Bytes
-    head: bool
     range: Option<ByteRange>
     /// The next byte of the file to send, and where the response ends.
     pos: u64
@@ -49,7 +48,6 @@ fn accept_conns(mut e: Engine, now: u64) needs { Sys } {
             state: READING,
             in: std.bytes.Bytes.new(),
             out: std.bytes.Bytes.new(),
-            head: false,
             range: .None,
             pos: 0,
             end: 0,
@@ -79,7 +77,6 @@ fn on_http_request(mut e: Engine, i: u64, parsed: Option<Request>) {
         refuse(mut e, i, "403 Forbidden")
         return
     }
-    e.conns[i].head = request.head
     e.conns[i].range = request.range
     e.conns[i].state = WAITING
 }
@@ -92,7 +89,7 @@ fn answer(mut e: Engine, i: u64) {
     }
     if !e.ready { return }
     let served = serve_range(e.conns[i].range, e.file_length)
-    push_response(mut e.conns[i].out, served, e.file_length, e.content_type)
+    push_response(mut e.conns[i].out, served, e.file_length)
     let (from, to) = match served {
         .Whole => (0u64, e.file_length)
         .Part { from, to } => (from, to)
@@ -100,7 +97,7 @@ fn answer(mut e: Engine, i: u64) {
     }
     e.conns[i].pos = from
     e.conns[i].end = to
-    e.conns[i].state = if e.conns[i].head || from == to { CLOSING } else { STREAMING }
+    e.conns[i].state = if from == to { CLOSING } else { STREAMING }
 }
 
 fn conn_io(mut e: Engine, i: u64, events: u16, now: u64) needs { Sys } {
@@ -141,13 +138,18 @@ fn fill(mut e: Engine, i: u64) needs { Sys } {
     if e.conns[i].state != STREAMING || e.conns[i].out.len() > 0 || e.conns[i].pos >= e.conns[i].end { return }
     let at = e.file_offset + e.conns[i].pos
     let piece = at / e.meta.piece_len - e.first_piece
-    let .Some(offset) = e.picker.offset_of(piece) else { return }
+    let .Some(offset) = e.picker.offset_of(piece) else {
+        // It will never come: closing sends the player back for the reason at once.
+        if e.failure != "" { close_conn(mut e, i) }
+        return
+    }
     let within = at % e.meta.piece_len
     let n = std.num.min(CHUNK, std.num.min(e.conns[i].end - e.conns[i].pos, e.picker.size(piece) - within))
     let len = e.scratch.len()
     let got = Sys.pread(e.data, mut e.scratch.slice_mut(0, std.num.min(n, len)), offset + within)
     if got <= 0 {
         e.failure = "Storage error"
+        close_conn(mut e, i)
         return
     }
     e.conns[i].out.push_bytes(e.scratch.view_range(0, got.to_u64()))
@@ -176,18 +178,16 @@ fn pump_conns(mut e: Engine, now: u64) needs { Sys } {
         }
     }
     if !e.ready { return }
-    // Newest first: after a seek the old connection may still be open.
-    let cursors: Vec<u64> = []
+    // The player reads where its newest connection does: after a seek the old one may still be open.
     let k = e.conns.len()
-    while k > 0 && cursors.len() < 4 {
+    while k > 0 {
         k -= 1
         if e.conns[k].state != STREAMING || e.conns[k].pos >= e.conns[k].end { continue }
-        cursors.push((e.file_offset + e.conns[k].pos) / e.meta.piece_len - e.first_piece)
+        let before = e.picker.cursor
+        let after = (e.file_offset + e.conns[k].pos) / e.meta.piece_len - e.first_piece
+        e.picker.cursor = after
+        // The player jumped: what is queued at peers for the old place would delay the new one.
+        if after < before || after > before + e.picker.urgent { cancel_unwanted(mut e, now) }
+        break
     }
-    if cursors.len() == 0 { return }
-    let before = e.picker.cursor()
-    let after = cursors[0]
-    e.picker.seek(move cursors)
-    // The player jumped: what is queued at peers for the old place would delay the new one.
-    if after < before || after > before + e.picker.urgent { cancel_unwanted(mut e) }
 }

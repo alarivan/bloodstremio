@@ -11,6 +11,8 @@ test "only public unicast addresses are contacted" {
         "::ffff:127.0.0.1", "::ffff:192.168.1.1", "64:ff9b::a00:1", "2002:c0a8:101::1", "2001:db8::1",
     ]
     for i in 0..20 { assert !public(refused[i]) }
+    // Teredo, in the special-purpose block.
+    assert !public("2001:0:4136:e378::1")
     assert Addr.parse("8.8.8.8", 0) is .Some(a) && !a.is_public()
 }
 

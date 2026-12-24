@@ -12,6 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A torrent streamed by Blood's engine ({@code bloodstremio/torrent}). The player reads {@link #url()}, which
@@ -27,9 +29,6 @@ final class Torrent {
     private static final String[][] BOOTSTRAP = {
             {"router.bittorrent.com", "6881"}, {"router.utorrent.com", "6881"},
             {"dht.transmissionbt.com", "6881"}, {"dht.libtorrent.org", "25401"}};
-    /** Left free on the device beyond the cache file. */
-    private static final long RESERVE = 300L << 20;
-
     /** The session opened last: until it has ended, its data still takes up the space it is giving back. */
     private static Torrent last;
 
@@ -39,7 +38,7 @@ final class Torrent {
     private final String url;
     private final ConcurrentLinkedQueue<String> resolved = new ConcurrentLinkedQueue<>();
     private volatile String status = "Finding peers…";
-    private volatile boolean closed;
+    private final CountDownLatch closed = new CountDownLatch(1);
 
     /** Starts streaming {@code link}; null when it is not one. Does not wait for the network. */
     static Torrent open(Context context, String link) {
@@ -47,7 +46,8 @@ final class Torrent {
         if (link.indexOf('\n') >= 0 || (!dir.isDirectory() && !dir.mkdirs())) return null;
         // Asked before measuring: it may end in between.
         boolean busy = last != null && !last.ended;
-        long room = Math.max(0, dir.getUsableSpace() - RESERVE);
+        // Half of what is free, 2 GiB at most.
+        long room = Math.min(2L << 30, dir.getUsableSpace() / 2);
         if (busy) room = Math.max(room, last.room);
         byte[] url = new byte[64];
         long session = nativeOpen((link + "\n" + dir.getPath() + "\n" + room).getBytes(StandardCharsets.UTF_8), url);
@@ -78,14 +78,14 @@ final class Torrent {
 
     /** Stops the session and deletes its data, on the engine's thread. */
     void close() {
-        closed = true;
+        closed.countDown();
     }
 
     private void run() {
         byte[] line = new byte[128];
         ByteArrayOutputStream hosts = new ByteArrayOutputStream();
         try {
-            while (!closed) {
+            while (closed.getCount() > 0) {
                 hosts.reset();
                 String next;
                 // The engine takes at most 2 KiB a step.
@@ -124,17 +124,25 @@ final class Torrent {
     /** Queues a line for the first IPv4 and the first IPv6 address of {@code host}. */
     private void lookup(String host, Line line) {
         Thread thread = new Thread(() -> {
-            try {
-                boolean v4 = false, v6 = false;
-                for (InetAddress a : InetAddress.getAllByName(host)) {
-                    boolean four = a instanceof Inet4Address;
-                    if (four ? v4 : v6) continue;
-                    if (four) v4 = true;
-                    else v6 = true;
-                    resolved.add(line.of(a.getHostAddress()));
+            // The network may not be up yet (a TV just woken): ask again, less and less often, until closed.
+            for (long pause = 1; closed.getCount() > 0; pause = Math.min(pause * 2, 30)) {
+                try {
+                    boolean v4 = false, v6 = false;
+                    for (InetAddress a : InetAddress.getAllByName(host)) {
+                        boolean four = a instanceof Inet4Address;
+                        if (four ? v4 : v6) continue;
+                        if (four) v4 = true;
+                        else v6 = true;
+                        resolved.add(line.of(a.getHostAddress()));
+                    }
+                    return;
+                } catch (UnknownHostException failed) {
+                    try {
+                        closed.await(pause, TimeUnit.SECONDS);
+                    } catch (InterruptedException stop) {
+                        return;
+                    }
                 }
-            } catch (UnknownHostException ignored) {
-                // That tracker or node is left out.
             }
         }, "torrent-dns");
         thread.setDaemon(true);

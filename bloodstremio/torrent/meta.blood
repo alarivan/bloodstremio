@@ -3,8 +3,8 @@
 namespace bloodstremio.torrent
 
 const MAX_PIECE_LEN: u64 = 67_108_864
-/// libtorrent's `max_piece_count`.
-const MAX_PIECES: u64 = 2_097_152
+/// As many hashes as metadata of `MAX_METADATA` bytes can hold.
+pub const MAX_PIECES: u64 = 419_430
 const MAX_TOTAL: u64 = 4_398_046_511_104
 const MAX_FILES: u64 = 100_000
 
@@ -110,24 +110,33 @@ pub fn is_video(name: str) -> bool {
     false
 }
 
-/// `video/…` for the response header; players sniff the content anyway.
-pub fn content_type(name: str) -> str {
+fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Whether the name says it is this episode: `SxxEyy` or `SxEyy`, in either case, with no further
+/// digit.
+fn has_episode(name: str, season: u64, number: u64) -> bool {
     let n = lower(name)
-    if n.ends_with(".mp4") || n.ends_with(".m4v") { "video/mp4" }
-    else if n.ends_with(".mkv") { "video/x-matroska" }
-    else if n.ends_with(".webm") { "video/webm" }
-    else { "application/octet-stream" }
+    let tags: [str; 2] = ["s${two_digits(season)}e${two_digits(number)}", "s${season}e${number}"]
+    for t in 0..2 {
+        let after = n.split(tags[t])
+        for k in 1..after.len() {
+            if after[k].is_empty() || after[k].byte(0) < '0' || after[k].byte(0) > '9' { return true }
+        }
+    }
+    false
 }
 
-/// The file to play: `idx` when it names one with data, else the largest video, else the largest.
-pub fn Meta.choose(m: Meta, idx: Option<u64>) -> Option<u64> {
+/// The file to play: `idx` when it names one with data; without an `idx`, the largest video named
+/// for the episode; else the largest video, else the largest.
+pub fn Meta.choose(m: Meta, idx: Option<u64>, episode: Option<(u64, u64)>) -> Option<u64> {
     if idx is .Some(i) {
         if i < m.files.len() && !m.files[i].pad && m.files[i].length > 0 { return .Some(i) }
     }
-    for videos_only in 0..2 {
+    for pass in 0..3 {
         let best: Option<u64> = .None
         for i in 0..m.files.len() {
-            if m.files[i].pad || m.files[i].length == 0 || (videos_only == 0 && !is_video(m.files[i].name)) { continue }
+            if m.files[i].pad || m.files[i].length == 0 || (pass < 2 && !is_video(m.files[i].name)) { continue }
+            if pass == 0 && !(idx is .None && episode is .Some(x) && has_episode(m.files[i].name, x.0, x.1)) { continue }
             if best is .Some(b) && m.files[b].length >= m.files[i].length { continue }
             best = .Some(i)
         }

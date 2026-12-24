@@ -1,6 +1,6 @@
 /// Which blocks to ask for next, and where their pieces go in the cache file. Pieces are numbered
 /// from the first one of the chosen file. Order, for a player that seeks: the pieces just ahead of
-/// each read position, then the file's first and last pieces (MP4 and MKV keep their indexes there),
+/// the read position, then the file's first and last pieces (MP4 and MKV keep their indexes there),
 /// then everything ahead, then what is behind.
 namespace bloodstremio.torrent
 
@@ -12,7 +12,7 @@ pub struct Partial {
     piece: u64
     blocks: Vec<u8>
     received: u64
-    /// The peers that sent blocks, to blame when the hash is wrong.
+    /// Who sent each block (0 nobody, or padding), to blame when the hash is wrong.
     from: Vec<u64>
     /// The one peer a suspect piece is fetched from (0 any).
     only: u64
@@ -46,10 +46,10 @@ pub struct Picker {
     max_partials: u64
     head: u64
     tail: u64
-    /// Pieces ahead of a read position that may be asked for twice.
+    /// Pieces from the read position that the player is waiting on; they may be asked for twice.
     urgent: u64
-    /// Pieces the player reads at, newest request first.
-    cursors: Vec<u64>
+    /// The piece the player reads at.
+    cursor: u64
 }
 
 pub fn Picker.new(pieces: u64, piece_len: u64, last_len: u64, slots: u64) -> Picker {
@@ -87,7 +87,7 @@ pub fn Picker.new(pieces: u64, piece_len: u64, last_len: u64, slots: u64) -> Pic
         head: std.num.clamp(1_048_576 / piece_len, 1, pieces),
         tail: std.num.clamp(2_097_152 / piece_len, 1, pieces),
         urgent: std.num.clamp(4_194_304 / piece_len, 2, 64),
-        cursors: [0],
+        cursor: 0,
     }
 }
 
@@ -110,38 +110,24 @@ pub fn Picker.complete(p: Picker) -> bool { p.have_count == p.pieces }
 
 fn constrained(p: Picker) -> bool { p.piece_in.len() < p.pieces }
 
-fn primary(p: Picker) -> u64 { if p.cursors.len() > 0 { p.cursors[0] } else { 0 } }
-
-/// The end of the run downloaded ahead of `cursor`: everything, or what the cache holds.
-fn window_end(p: Picker, cursor: u64) -> u64 {
+/// The end of the run downloaded ahead of the read position: everything, or what the cache holds
+/// less a quarter, which stays behind so that a short seek back plays at once.
+fn window_end(p: Picker) -> u64 {
     if !constrained(p) { return p.pieces }
     let kept = p.head + p.tail + 1
     let slots = p.piece_in.len()
-    let span = if slots > kept + p.urgent { slots - kept } else { p.urgent }
-    std.num.min(cursor + span, p.pieces)
+    let spare = if slots > kept { slots - kept } else { 0 }
+    std.num.min(p.cursor + std.num.max(spare * 3 / 4, p.urgent), p.pieces)
 }
 
-fn urgent_piece(p: Picker, piece: u64) -> bool {
-    for c in p.cursors { if piece >= c && piece < c + p.urgent { return true } }
-    false
-}
+fn urgent_piece(p: Picker, piece: u64) -> bool { piece >= p.cursor && piece < p.cursor + p.urgent }
 
 fn index_piece(p: Picker, piece: u64) -> bool { piece < p.head || piece + p.tail >= p.pieces }
 
 /// Whether `piece` is missing and in the range being downloaded now.
 pub fn Picker.wanted(p: Picker, piece: u64) -> bool {
     if piece >= p.pieces || p.have[piece] { return false }
-    if !constrained(p) || index_piece(p, piece) { return true }
-    for c in p.cursors { if piece >= c && piece < window_end(p, c) { return true } }
-    false
-}
-
-/// The newest read position.
-pub fn Picker.cursor(p: Picker) -> u64 { primary(p) }
-
-/// Sets the read positions, newest first.
-pub fn Picker.seek(mut p: Picker, move cursors: Vec<u64>) {
-    if cursors.len() > 0 { p.cursors = move cursors }
+    !constrained(p) || index_piece(p, piece) || (piece >= p.cursor && piece < window_end(p))
 }
 
 fn partial_of(p: Picker, piece: u64) -> Option<u64> {
@@ -151,7 +137,7 @@ fn partial_of(p: Picker, piece: u64) -> Option<u64> {
 
 /// Smaller is sooner: ahead of the read position, then behind it.
 fn distance(p: Picker, piece: u64) -> u64 {
-    let c = primary(p)
+    let c = p.cursor
     if piece >= c { piece - c } else { p.pieces + piece }
 }
 
@@ -183,7 +169,7 @@ fn drop_partial(mut p: Picker, piece: u64) -> bool {
 /// position or further ahead than `piece`.
 fn take_slot(mut p: Picker, piece: u64) -> bool {
     if p.free.len() == 0 {
-        let c = primary(p)
+        let c = p.cursor
         let victim: Option<u64> = .None
         let score: u64 = 0
         for s in 0..p.piece_in.len() {
@@ -221,17 +207,22 @@ fn take_blocks(mut p: Picker, peer: u64, piece: u64, count: u64, again: bool, mi
         if p.partials.len() >= p.max_partials && !drop_partial(mut p, piece) && !urgent_piece(p, piece) { return false }
         if p.slot_of[piece] == NONE && !take_slot(mut p, piece) { return false }
         let blocks: Vec<u8> = []
-        for _ in 0..blocks_in(p, piece) { blocks.push(0) }
+        let from: Vec<u64> = []
+        for _ in 0..blocks_in(p, piece) {
+            blocks.push(0)
+            from.push(0)
+        }
         at = p.partials.len()
-        p.partials.push(Partial { piece, blocks, received: 0, from: [], only: 0 })
+        p.partials.push(Partial { piece, blocks, received: 0, from, only: 0 })
         p.started[piece] = true
     }
-    if p.suspect[piece] && p.partials[at].only == 0 { p.partials[at].only = peer }
     if p.partials[at].only != 0 && p.partials[at].only != peer { return true }
+    if p.suspect[piece] && count == 0 { p.partials[at].only = peer }
     for b in 0..p.partials[at].blocks.len() {
         if out.len() >= count { break }
         let asked = p.partials[at].blocks[b]
-        if asked == 0 || (again && asked == 1 && !mine(piece, b)) {
+        if (asked == 0 || (again && asked == 1)) && !mine(piece, b) {
+            if p.suspect[piece] { p.partials[at].only = peer }
             p.partials[at].blocks[b] = asked + 1
             out.push(BlockRef { piece, block: b })
         }
@@ -254,26 +245,26 @@ fn take_range(mut p: Picker, peer: u64, from: u64, to: u64, has: (u64) -> bool, 
 }
 
 /// Up to `count` blocks for `peer`, which has the pieces `has` says, marked as asked. `mine` names
-/// the blocks it was already asked for.
-pub fn Picker.pick(mut p: Picker, peer: u64, has: (u64) -> bool, mine: (u64, u64) -> bool, count: u64, mut out: Vec<BlockRef>) {
+/// the blocks it was already asked for. A `slow` peer is kept off what the player waits on
+/// (libtorrent's time-critical rule) until it has nothing else to do.
+pub fn Picker.pick(mut p: Picker, peer: u64, slow: bool, has: (u64) -> bool, mine: (u64, u64) -> bool, count: u64,
+    mut out: Vec<BlockRef>) {
     out.clear()
-    let cursors = p.cursors.clone()
+    let c = p.cursor
     let pieces = p.pieces
-    let urgent = p.urgent
+    let soon = std.num.min(c + p.urgent, pieces)
     let head = p.head
     let tail = pieces - p.tail
-    for c in cursors { take_range(mut p, peer, c, std.num.min(c + urgent, pieces), has, count, false, mine, mut out) }
-    take_range(mut p, peer, 0, head, has, count, false, mine, mut out)
-    take_range(mut p, peer, tail, pieces, has, count, false, mine, mut out)
-    for c in cursors {
-        let end = window_end(p, c)
-        take_range(mut p, peer, c, end, has, count, false, mine, mut out)
+    if !slow {
+        take_range(mut p, peer, c, soon, has, count, false, mine, mut out)
+        take_range(mut p, peer, 0, head, has, count, false, mine, mut out)
+        take_range(mut p, peer, tail, pieces, has, count, false, mine, mut out)
     }
-    if !constrained(p) && cursors.len() > 0 { take_range(mut p, peer, 0, cursors[0], has, count, false, mine, mut out) }
+    let end = window_end(p)
+    take_range(mut p, peer, if slow { soon } else { c }, end, has, count, false, mine, mut out)
+    if !constrained(p) { take_range(mut p, peer, 0, c, has, count, false, mine, mut out) }
     // Endgame: with nothing new to ask for, help with what the player waits on.
-    if out.len() == 0 {
-        for c in cursors { take_range(mut p, peer, c, std.num.min(c + urgent, pieces), has, count, true, mine, mut out) }
-    }
+    if out.len() == 0 { take_range(mut p, peer, c, soon, has, count, true, mine, mut out) }
 }
 
 /// A request that will not be answered.
@@ -281,8 +272,10 @@ pub fn Picker.release(mut p: Picker, b: BlockRef) {
     let .Some(i) = partial_of(p, b.piece) else { return }
     if b.block < p.partials[i].blocks.len() {
         let asked = p.partials[i].blocks[b.block]
-        if asked > 0 && asked != RECEIVED { p.partials[i].blocks[b.block] = asked - 1 }
-        if p.partials[i].received == 0 && !p.partials[i].blocks.any({ x => x != 0 }) { p.partials[i].only = 0 }
+        if asked > 0 && asked != RECEIVED {
+            p.partials[i].blocks[b.block] = asked - 1
+            if p.partials[i].received == 0 && !p.partials[i].blocks.any({ x => x != 0 }) { p.partials[i].only = 0 }
+        }
     }
 }
 
@@ -290,9 +283,11 @@ pub fn Picker.release(mut p: Picker, b: BlockRef) {
 pub fn Picker.forget(mut p: Picker, peer: u64) {
     for i in 0..p.partials.len() {
         if p.partials[i].only != peer { continue }
-        for b in 0..p.partials[i].blocks.len() { p.partials[i].blocks[b] = 0 }
+        for b in 0..p.partials[i].blocks.len() {
+            p.partials[i].blocks[b] = 0
+            p.partials[i].from[b] = 0
+        }
         p.partials[i].received = 0
-        p.partials[i].from.clear()
         p.partials[i].only = 0
     }
 }
@@ -303,11 +298,12 @@ pub fn Picker.receive(mut p: Picker, b: BlockRef, length: u64, peer: u64) -> Opt
     if b.block >= p.partials[i].blocks.len() || p.partials[i].blocks[b.block] == RECEIVED || length != p.block_len(b) {
         return .None
     }
-    // Peer 0 is padding's zeros.
-    if peer != 0 && p.partials[i].only != 0 && p.partials[i].only != peer { return .None }
+    // Peer 0 is padding's zeros. A suspect piece takes blocks only from its one peer, even while
+    // it has none (a choke resets that).
+    if peer != 0 && (p.partials[i].only != 0 || p.suspect[b.piece]) && p.partials[i].only != peer { return .None }
     p.partials[i].blocks[b.block] = RECEIVED
     p.partials[i].received += 1
-    if peer != 0 && !p.partials[i].from.contains(peer) { p.partials[i].from.push(peer) }
+    p.partials[i].from[b.block] = peer
     let offset = p.slot_of[b.piece].to_u64() * p.piece_len + b.block * BLOCK
     .Some(Stored { offset, complete: p.partials[i].received == p.partials[i].blocks.len() })
 }
@@ -321,13 +317,20 @@ pub fn Picker.offset_of(p: Picker, piece: u64) -> Option<u64> {
 /// Where a complete but unverified piece starts.
 pub fn Picker.partial_offset(p: Picker, piece: u64) -> u64 { p.slot_of[piece].to_u64() * p.piece_len }
 
-/// The verdict on a complete piece: kept, or thrown away to be fetched again. Returns the peers
-/// that sent it.
+/// The distinct peers among a piece's block senders.
+fn senders(from: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for peer in from { if peer != 0 && !out.contains(peer) { out.push(peer) } }
+    out
+}
+
+/// The verdict on a complete piece: kept, or thrown away to be fetched again. Returns who sent
+/// each block.
 pub fn Picker.verified(mut p: Picker, piece: u64, ok: bool) -> Vec<u64> {
     let .Some(i) = partial_of(p, piece) else { return [] }
     let .Ok(partial) = try p.partials.swap_remove(i) else { return [] }
     p.started[piece] = false
-    p.suspect[piece] = !ok && partial.from.len() > 1
+    p.suspect[piece] = !ok && senders(partial.from).len() > 1
     if ok {
         p.have[piece] = true
         p.have_count += 1

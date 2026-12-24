@@ -1,5 +1,5 @@
-/// The engine's announces: every tracker in parallel (a magnet link gives no BEP 12 tiers), or one
-/// at a time for a private torrent (BEP 27). UDP retransmits as BEP 15 says.
+/// The engine's announces: every tracker in parallel (the link gives no BEP 12 tiers), or one at a
+/// time for a private torrent (BEP 27). UDP retransmits as BEP 15 says.
 namespace bloodstremio.torrent
 
 const IDLE: u8 = 0
@@ -90,6 +90,12 @@ fn send_udp(mut e: Engine, i: u64, now: u64) needs { Sys } {
 }
 
 fn start_announce(mut e: Engine, i: u64, now: u64) needs { Sys } {
+    // The network may have come up, or changed, since the address was taken.
+    e.own6 = own_ipv6()
+    if !allowed(e, e.trackers[i].addr) {
+        tracker_failed(mut e, i, now)
+        return
+    }
     if e.trackers[i].url.udp {
         send_udp(mut e, i, now)
         return
@@ -124,15 +130,20 @@ fn tracker_failed(mut e: Engine, i: u64, now: u64) needs { Sys } {
     let in_use = selected_tracker(e) == .Some(i)
     close_tracker(mut e, i)
     e.trackers[i].known = false
+    // A UDP tracker may have refused the connection id: connect again.
+    e.trackers[i].connected_at = 0
     e.trackers[i].event = EVENT_STARTED
     e.trackers[i].fails += 1
     e.trackers[i].next_at = now + std.num.min(30_000 << std.num.min(e.trackers[i].fails - 1, 6), 1_800_000)
-    // BEP 27: switching trackers drops the peers the old one gave.
     if in_use && e.trackers.len() > 1 {
         let next = (i + 1) % e.trackers.len()
         e.tracker_in_use = next
-        for k in 0..e.peers.len() { e.peers[k].dead = true }
-        e.candidates.clear()
+        // BEP 27: switching trackers drops the peers the old one gave. The same host's other
+        // address is the same tracker.
+        if e.trackers[next].url.host != e.trackers[i].url.host {
+            for k in 0..e.peers.len() { e.peers[k].dead = true }
+            e.candidates.clear()
+        }
         // One that has not failed is asked at once; the others keep their back-off.
         if e.trackers[next].fails == 0 { e.trackers[next].next_at = now }
     }
@@ -157,14 +168,16 @@ fn announce_due(mut e: Engine, now: u64) needs { Sys } {
         let age = now - e.trackers[i].sent_at
         if state == IDLE {
             // BEP 3 lets a client ask an HTTP tracker again early when it needs peers (no sooner
-            // than a minute); BEP 15 does not.
-            let early = scarce && !e.trackers[i].url.udp && e.trackers[i].known && age > 60_000
+            // than a minute); BEP 15 does not. A private tracker is strict about its interval.
+            let early = only is .None && scarce && !e.trackers[i].url.udp && e.trackers[i].known && age > 60_000
             if now >= e.trackers[i].next_at || early { start_announce(mut e, i, now) }
         } else if state == HTTP {
-            if age > HTTP_TIMEOUT { tracker_failed(mut e, i, now) }
+            // A server may keep the connection open after its whole reply.
+            if age > HTTP_TIMEOUT { finish_http(mut e, i, now) }
         } else if age > 15_000 << e.trackers[i].tries {
-            // BEP 15: 15 * 2^n seconds, n up to 8.
-            if e.trackers[i].tries >= 8 { tracker_failed(mut e, i, now) }
+            // BEP 15: 15 * 2^n seconds, n up to 8; 2 for a private torrent, to move on to the next
+            // tracker.
+            if e.trackers[i].tries >= (if only is .Some(_) { 2 } else { 8 }) { tracker_failed(mut e, i, now) }
             else {
                 e.trackers[i].tries += 1
                 send_udp(mut e, i, now)
@@ -215,6 +228,11 @@ fn tracker_io(mut e: Engine, i: u64, events: u16, now: u64) needs { Sys } {
         return
     }
     // The end of an HTTP/1.0 reply.
+    finish_http(mut e, i, now)
+}
+
+/// Takes what has arrived as the whole HTTP reply.
+fn finish_http(mut e: Engine, i: u64, now: u64) needs { Sys } {
     if parse_http_reply(e.trackers[i].in.view_of()) is .Some(reply) { tracker_answered(mut e, i, reply.clone(), now) }
     else { tracker_failed(mut e, i, now) }
 }

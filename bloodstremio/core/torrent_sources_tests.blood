@@ -17,17 +17,23 @@ test "torrents are listed while on, with the file, the trackers and the counts f
     let on = parsed(TORRENTS, true)?
     // The one whose hash is not one is left out.
     assert on.list.len() == 2 && on.torrents == 0
-    assert on.list[0].url == "torrent:$HASH?idx=0&tr=udp%3A%2F%2Ft.example%3A1337%2Fannounce"
-    assert on.list[1].url == "torrent:$HASH"
+    assert on.list[0].url == "torrent:$HASH?idx=0&ep=1.2&tr=udp%3A%2F%2Ft.example%3A1337%2Fannounce"
+    assert on.list[1].url == "torrent:$HASH?ep=1.2"
     assert on.list[0].name == "Torrentio 1080p" && on.list[0].detail == "👤 45 💾 2.1 GB\nShow.S01E02.1080p.mkv"
     assert on.list[0].binge == "torrentio|1080p" && !on.list[0].external
+}
+
+test "a movie's link names no episode, a negative file or a tracker the engine cannot use" {
+    let reply = "{\"streams\":[{\"infoHash\":\"$HASH\",\"fileIdx\":-1,\"sources\":[\"tracker:https://s\",\"tracker:wss://w\",\"tracker:http://h\"]}]}"
+    let on = sources(std.bytes.of_str(reply), "a", "Addon", "tt1", 0, 1, false, true, 60)?
+    assert on.list[0].url == "torrent:$HASH?tr=http%3A%2F%2Fh"
 }
 
 test "a torrent link carries at most twenty trackers" {
     let names = ""
     for i in 0..25 { names.push("\"tracker:udp://t$i\",") }
     let on = parsed("{\"streams\":[{\"infoHash\":\"$HASH\",\"sources\":[${names}\"dht:x\"]}]}", true)?
-    assert on.list[0].url.split("tr=").len() == 21 && on.list[0].url.starts_with("torrent:$HASH?tr=")
+    assert on.list[0].url.split("tr=").len() == 21 && on.list[0].url.starts_with("torrent:$HASH?ep=1.2&tr=")
 }
 
 test "the torrents setting is off until turned on" {

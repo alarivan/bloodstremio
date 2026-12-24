@@ -9,12 +9,19 @@ const ACTIVE: u8 = 2
 const CONNECT_TIMEOUT: u64 = 5_000
 const HANDSHAKE_TIMEOUT: u64 = 10_000
 const IDLE_TIMEOUT: u64 = 150_000
-/// A request a peer the player is waiting on has not answered, and any other.
+/// How long a peer may send nothing while it owes a block the player is waiting on, and any other.
 const URGENT_TIMEOUT: u64 = 4_000
 const REQUEST_TIMEOUT: u64 = 20_000
 /// Bytes we queue for one peer before it is too slow to keep.
 const MAX_OUT: u64 = 524_288
 const MAX_IN_FLIGHT: u64 = 256
+/// Addresses taken from one peer's `ut_pex` messages (libtorrent's `max_pex_peers`).
+const MAX_PEX: u64 = 50
+/// A peer this long connected and giving nothing may make room for an untried address.
+const TURNOVER_AFTER: u64 = 60_000
+/// Block digests kept from failed pieces, and departed peers whose addresses are remembered.
+const MAX_BAD_BLOCKS: u64 = 4_096
+const MAX_GONE: u64 = 256
 /// libtorrent's `max_rejects`: rejects in a row, without a piece between them.
 const MAX_REJECTS: u64 = 50
 const UPLOAD_SLOTS: u64 = 4
@@ -25,18 +32,27 @@ struct Out {
     /// The torrent's piece number.
     piece: u64
     begin: u64
+    /// When it was asked for, or given up.
     at: u64
-    /// Given up on, but a fast peer still owes a piece or a reject for it.
+    /// Given up on; kept so that a block already on its way is not taken for one never asked for.
     cancelled: bool
+    /// The block is not reserved for this peer: others may be asked too.
+    shared: bool
+}
+
+/// A block of a piece that failed with several senders: who sent it, and what it said.
+struct BadBlock {
+    piece: u64
+    block: u64
+    addr: Addr
+    digest: [u8; 20]
 }
 
 struct Peer {
     uid: u64
     addr: Addr
     source: u8
-    /// The TCP socket, or -1 over uTP.
     fd: i32
-    utp: Utp
     state: u8
     dead: bool
     since: u64
@@ -47,7 +63,6 @@ struct Peer {
     id: [u8; 20]
     extended: bool
     fast: bool
-    dht: bool
     /// They choke us; we want what they have; they want what we have; we choke them.
     choked_us: bool
     interested: bool
@@ -60,16 +75,22 @@ struct Peer {
     reqq: u64
     snubbed: bool
     rejects: u64
+    /// When it last sent a block we had asked for.
+    last_block: u64
     window_bytes: u64
     rate: u64
     ut_metadata: u8
-    ut_pex: u8
     metadata_size: u64
     metadata_served: u64
-    /// Not asked for metadata before this time: it left a request unanswered.
+    /// Our copy of the metadata from this peer alone, since when (0 none is being fetched), and
+    /// when its last piece came.
+    metadata_buf: std.bytes.Bytes
+    metadata_since: u64
+    metadata_at: u64
+    /// Not asked again before this time: the last fetch was given up.
     metadata_snub: u64
-    /// When its last `ut_pex` was read.
-    pex_at: u64
+    /// Addresses still to be taken from its `ut_pex`.
+    pex_left: u64
     /// BEP 6: pieces we may ask for while choked.
     allowed: Vec<u64>
     /// Their requests still to be served: (piece, begin, length).
@@ -82,7 +103,6 @@ fn Peer.new(uid: u64, addr: Addr, source: u8, fd: i32, now: u64) -> Peer {
         addr,
         source,
         fd,
-        utp: Utp.none(),
         state: CONNECTING,
         dead: false,
         since: now,
@@ -93,7 +113,6 @@ fn Peer.new(uid: u64, addr: Addr, source: u8, fd: i32, now: u64) -> Peer {
         id: [0; 20],
         extended: false,
         fast: false,
-        dht: false,
         choked_us: true,
         interested: false,
         interested_us: false,
@@ -105,14 +124,17 @@ fn Peer.new(uid: u64, addr: Addr, source: u8, fd: i32, now: u64) -> Peer {
         reqq: 250,
         snubbed: false,
         rejects: 0,
+        last_block: 0,
         window_bytes: 0,
         rate: 0,
         ut_metadata: 0,
-        ut_pex: 0,
         metadata_size: 0,
         metadata_served: 0,
+        metadata_buf: std.bytes.Bytes.new(),
+        metadata_since: 0,
+        metadata_at: 0,
         metadata_snub: 0,
-        pex_at: 0,
+        pex_left: MAX_PEX,
         allowed: [],
         uploads: [],
     }
@@ -129,12 +151,20 @@ fn set_piece(mut have: Vec<u8>, piece: u64) {
 
 fn drop_peer(mut e: Engine, i: u64) { e.peers[i].dead = true }
 
-fn ban(mut e: Engine, i: u64) {
-    e.peers[i].dead = true
-    let addr = e.peers[i].addr
-    if e.banned.len() < MAX_BANNED { e.banned.push(addr) }
+fn ban(mut e: Engine, addr: Addr) {
+    // The oldest ban makes room.
+    if e.banned.len() >= MAX_BANNED { let _ = try e.banned.remove(0) }
+    e.banned.push(addr)
+    for i in 0..e.peers.len() { if same_host(e.peers[i].addr, addr, e.allow_local) { e.peers[i].dead = true } }
     let by_port = e.allow_local
     e.candidates.retain({ c => !same_host(c.addr, addr, by_port) })
+}
+
+/// The address of a peer, connected or lately gone.
+fn address_of(e: Engine, uid: u64) -> Option<Addr> {
+    for i in 0..e.peers.len() { if e.peers[i].uid == uid { return .Some(e.peers[i].addr) } }
+    for g in e.gone { if g.0 == uid { return .Some(g.1) } }
+    .None
 }
 
 /// The connection is up: the handshake goes first.
@@ -197,6 +227,8 @@ fn process_input(mut e: Engine, i: u64, now: u64) needs { Sys } {
         at += frame.size
     }
     buf.consume(at)
+    // Part of a block has come: slow, not silent.
+    if buf.len() > 0 { e.peers[i].last_block = now }
     e.peers[i].in = move buf
     // A peer that asks and does not read would grow the queue without bound.
     if e.peers[i].out.len() > MAX_OUT { drop_peer(mut e, i) }
@@ -204,7 +236,7 @@ fn process_input(mut e: Engine, i: u64, now: u64) needs { Sys } {
 
 /// Checks their handshake, then says what we speak and what we have.
 fn greet(mut e: Engine, i: u64, h: Handshake) {
-    if h.hash != e.hash || h.id == e.peer_id {
+    if h.hash != e.hash {
         drop_peer(mut e, i)
         return
     }
@@ -223,7 +255,7 @@ fn greet(mut e: Engine, i: u64, h: Handshake) {
     if bits.len() > 0 { push_bitfield(mut e.peers[i].out, bits) }
     else if h.fast { push_bare(mut e.peers[i].out, 15) }
     if h.extended {
-        push_ext_handshake(mut e.peers[i].out, e.metadata.raw.len(), e.ready && e.meta.private)
+        push_ext_handshake(mut e.peers[i].out, e.metadata.len(), e.ready && e.meta.private)
     }
 }
 
@@ -241,24 +273,34 @@ fn our_bitfield(e: Engine) -> Vec<u8> {
     bits
 }
 
-/// Releases every request a peer will not answer.
+/// Releases every block a peer is not going to answer for.
 fn release_requests(mut e: Engine, i: u64) {
     for j in 0..e.peers[i].requests.len() {
         let r = e.peers[i].requests[j]
-        if !r.cancelled {
+        if !r.cancelled && !r.shared {
             e.picker.release(BlockRef { piece: r.piece - e.first_piece, block: r.begin / BLOCK })
         }
+        e.peers[i].requests[j].cancelled = true
     }
-    e.peers[i].requests.clear()
     e.picker.forget(e.peers[i].uid)
 }
 
-fn asked_for(requests: Vec<Out>, piece: u64, begin: u64) -> Option<u64> {
-    for j in 0..requests.len() { if requests[j].piece == piece && requests[j].begin == begin { return .Some(j) } }
-    .None
+fn asked_for(requests: Vec<Out>, piece: u64, begin: u64) -> bool {
+    for r in requests { if !r.cancelled && r.piece == piece && r.begin == begin { return true } }
+    false
 }
 
-fn find_request(p: Peer, piece: u64, begin: u64) -> Option<u64> { asked_for(p.requests, piece, begin) }
+/// A request for a block. It may have been given up and then asked again: `cancelled` says which of
+/// the two is wanted, when there is one.
+fn find_request(p: Peer, piece: u64, begin: u64, cancelled: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    for j in 0..p.requests.len() {
+        if p.requests[j].piece != piece || p.requests[j].begin != begin { continue }
+        found = .Some(j)
+        if p.requests[j].cancelled == cancelled { break }
+    }
+    found
+}
 
 fn on_message(mut e: Engine, i: u64, msg: Msg, buf: [u8], now: u64) needs { Sys } {
     let fast = e.peers[i].fast
@@ -274,7 +316,7 @@ fn on_message(mut e: Engine, i: u64, msg: Msg, buf: [u8], now: u64) needs { Sys 
         .Interested => e.peers[i].interested_us = true
         .NotInterested => e.peers[i].interested_us = false
         .Have(piece) => {
-            let limit = if e.ready { e.meta.pieces() } else { 2_097_152 }
+            let limit = if e.ready { e.meta.pieces() } else { MAX_PIECES }
             if piece >= limit {
                 drop_peer(mut e, i)
                 return
@@ -319,10 +361,6 @@ fn on_message(mut e: Engine, i: u64, msg: Msg, buf: [u8], now: u64) needs { Sys 
                 }
             }
         }
-        .Port(port) => {
-            let a = Addr { port, ..e.peers[i].addr }
-            if allowed(e, a) && !(e.ready && e.meta.private) { e.dht.seed(a) }
-        }
         .Suggest(_) => if !fast { drop_peer(mut e, i) }
         .Reject { index, begin, length } => {
             // BEP 6: a reject without the extension, or of a request never made, ends the connection.
@@ -330,7 +368,7 @@ fn on_message(mut e: Engine, i: u64, msg: Msg, buf: [u8], now: u64) needs { Sys 
                 drop_peer(mut e, i)
                 return
             }
-            let .Some(j) = find_request(e.peers[i], index, begin) else {
+            let .Some(j) = find_request(e.peers[i], index, begin, true) else {
                 drop_peer(mut e, i)
                 return
             }
@@ -338,7 +376,7 @@ fn on_message(mut e: Engine, i: u64, msg: Msg, buf: [u8], now: u64) needs { Sys 
             let _ = try e.peers[i].requests.swap_remove(j)
             // The answer to our own cancel is not held against the peer.
             if r.cancelled { return }
-            e.picker.release(BlockRef { piece: index - e.first_piece, block: begin / BLOCK })
+            if !r.shared { e.picker.release(BlockRef { piece: index - e.first_piece, block: begin / BLOCK }) }
             e.peers[i].rejects += 1
             if e.peers[i].rejects > MAX_REJECTS { drop_peer(mut e, i) }
         }
@@ -366,8 +404,10 @@ fn on_extended(mut e: Engine, i: u64, id: u8, body: [u8], now: u64) needs { Sys 
             return
         }
         if h.ut_metadata is .Some(v) { e.peers[i].ut_metadata = v }
-        if h.ut_pex is .Some(v) { e.peers[i].ut_pex = v }
-        if h.metadata_size > 0 && h.metadata_size <= MAX_METADATA { e.peers[i].metadata_size = h.metadata_size }
+        // Not while it is being fetched: the copy is checked against one size.
+        if h.metadata_size > 0 && h.metadata_size <= MAX_METADATA && e.peers[i].metadata_since == 0 {
+            e.peers[i].metadata_size = h.metadata_size
+        }
         if h.reqq > 0 { e.peers[i].reqq = h.reqq }
     } else if id == OUR_UT_METADATA {
         let .Some(m) = parse_meta_msg(body) else {
@@ -376,10 +416,12 @@ fn on_extended(mut e: Engine, i: u64, id: u8, body: [u8], now: u64) needs { Sys 
         }
         on_metadata_msg(mut e, i, m, body, now)
     } else if id == OUR_UT_PEX {
-        // BEP 11 allows one a minute; more are not read.
-        if (e.ready && e.meta.private) || (e.peers[i].pex_at != 0 && now - e.peers[i].pex_at < 30_000) { return }
-        e.peers[i].pex_at = std.num.max(now, 1)
-        for a in parse_pex(body) { add_candidate(mut e, a, FROM_PEX) }
+        if (e.ready && e.meta.private) || e.peers[i].pex_left == 0 { return }
+        for a in parse_pex(body) {
+            if e.peers[i].pex_left == 0 { break }
+            e.peers[i].pex_left -= 1
+            add_candidate(mut e, a, FROM_PEX)
+        }
     }
 }
 
@@ -397,9 +439,9 @@ fn on_request(mut e: Engine, i: u64, index: u64, begin: u64, length: u64) {
 }
 
 fn on_piece(mut e: Engine, i: u64, index: u64, begin: u64, data: [u8]) needs { Sys } {
-    let .Some(j) = find_request(e.peers[i], index, begin) else {
-        // BEP 6: a piece never asked for closes the connection.
-        if e.peers[i].fast { drop_peer(mut e, i) }
+    // A block never asked for closes the connection (BEP 6); those given up are still remembered.
+    let .Some(j) = find_request(e.peers[i], index, begin, false) else {
+        drop_peer(mut e, i)
         return
     }
     // A block of the wrong length drops the peer; `sweep` then frees what it was asked for.
@@ -411,13 +453,14 @@ fn on_piece(mut e: Engine, i: u64, index: u64, begin: u64, data: [u8]) needs { S
     e.peers[i].window_bytes += data.len()
     e.peers[i].snubbed = false
     e.peers[i].rejects = 0
+    e.peers[i].last_block = e.peers[i].last_in
     e.downloaded += data.len()
     let piece = index - e.first_piece
     let uid = e.peers[i].uid
     let block = BlockRef { piece, block: begin / BLOCK }
     let .Some(stored) = e.picker.receive(block, data.len(), uid) else { return }
     write_block(mut e, stored.offset, data)
-    cancel_others(mut e, i, index, begin)
+    cancel_others(mut e, i, index, begin, e.peers[i].last_in)
     if stored.complete { verify_piece(mut e, piece) }
 }
 
@@ -433,39 +476,68 @@ fn write_block(mut e: Engine, offset: u64, data: [u8]) needs { Sys } {
     }
 }
 
-/// Takes back every request that no read position is waiting on.
-fn cancel_unwanted(mut e: Engine) {
+/// Takes request `j` of peer `i` back: its block is open again and the peer is told.
+fn cancel_request(mut e: Engine, i: u64, j: u64, now: u64) {
+    let r = e.peers[i].requests[j]
+    let block = BlockRef { piece: r.piece - e.first_piece, block: r.begin / BLOCK }
+    if !r.shared { e.picker.release(block) }
+    let length = e.picker.block_len(block)
+    push_block_msg(mut e.peers[i].out, 8, r.piece, r.begin, length)
+    e.peers[i].requests[j].cancelled = true
+    e.peers[i].requests[j].at = now
+}
+
+/// Takes back every request the player is not waiting on.
+fn cancel_unwanted(mut e: Engine, now: u64) {
     for k in 0..e.peers.len() {
-        let j: u64 = 0
-        while j < e.peers[k].requests.len() {
+        for j in 0..e.peers[k].requests.len() {
             let r = e.peers[k].requests[j]
-            let block = BlockRef { piece: r.piece - e.first_piece, block: r.begin / BLOCK }
-            if !r.cancelled && !urgent_piece(e.picker, block.piece) {
-                e.picker.release(block)
-                let length = e.picker.block_len(block)
-                push_block_msg(mut e.peers[k].out, 8, r.piece, r.begin, length)
-                if e.peers[k].fast {
-                    e.peers[k].requests[j].cancelled = true
-                } else {
-                    let _ = try e.peers[k].requests.swap_remove(j)
-                    continue
-                }
-            }
-            j += 1
+            if !r.cancelled && !urgent_piece(e.picker, r.piece - e.first_piece) { cancel_request(mut e, k, j, now) }
         }
     }
 }
 
 /// Endgame: a block that arrived is no longer wanted from the others it was asked of.
-fn cancel_others(mut e: Engine, except: u64, index: u64, begin: u64) {
+fn cancel_others(mut e: Engine, except: u64, index: u64, begin: u64, now: u64) {
     for k in 0..e.peers.len() {
         if k == except || e.peers[k].dead { continue }
-        let .Some(j) = find_request(e.peers[k], index, begin) else { continue }
-        if e.peers[k].requests[j].cancelled { continue }
-        let length = e.picker.block_len(BlockRef { piece: index - e.first_piece, block: begin / BLOCK })
-        push_block_msg(mut e.peers[k].out, 8, index, begin, length)
-        if e.peers[k].fast { e.peers[k].requests[j].cancelled = true }
-        else { let _ = try e.peers[k].requests.swap_remove(j) }
+        let .Some(j) = find_request(e.peers[k], index, begin, false) else { continue }
+        if !e.peers[k].requests[j].cancelled { cancel_request(mut e, k, j, now) }
+    }
+}
+
+/// The SHA-1 of the block at `offset` of the cache file.
+fn block_digest(mut e: Engine, offset: u64, length: u64) -> Option<[u8; 20]> needs { Sys } {
+    let n = Sys.pread(e.data, mut e.scratch.slice_mut(0, length), offset)
+    if n < 0 || n.to_u64() != length { return .None }
+    .Some(std.crypto.sha1(e.scratch.view_range(0, length)))
+}
+
+/// The piece failed with several senders: what each block said is kept until it passes.
+fn keep_bad_blocks(mut e: Engine, piece: u64, offset: u64, from: Vec<u64>) needs { Sys } {
+    for b in 0..from.len() {
+        if from[b] == 0 { continue }
+        let .Some(addr) = address_of(e, from[b]) else { continue }
+        let length = e.picker.block_len(BlockRef { piece, block: b })
+        let .Some(digest) = block_digest(mut e, offset + b * BLOCK, length) else { continue }
+        if e.bad.len() >= MAX_BAD_BLOCKS { let _ = try e.bad.remove(0) }
+        e.bad.push(BadBlock { piece, block: b, addr, digest })
+    }
+}
+
+/// The piece passed: whoever sent a block that differs from the good one lied (libtorrent's
+/// `smart_ban`).
+fn ban_liars(mut e: Engine, piece: u64, offset: u64) needs { Sys } {
+    let i: u64 = 0
+    while i < e.bad.len() {
+        let bad = e.bad[i]
+        if bad.piece != piece {
+            i += 1
+            continue
+        }
+        let _ = try e.bad.remove(i)
+        let length = e.picker.block_len(BlockRef { piece, block: bad.block })
+        if block_digest(mut e, offset + bad.block * BLOCK, length) is .Some(good) && good != bad.digest { ban(mut e, bad.addr) }
     }
 }
 
@@ -492,14 +564,33 @@ fn verify_piece(mut e: Engine, piece: u64) needs { Sys } {
     for k in 0..20 { if got[k] != e.meta.hashes[want + k] { ok = false } }
     let from = e.picker.verified(piece, ok)
     if ok {
+        ban_liars(mut e, piece, offset)
         for k in 0..e.peers.len() {
             if e.peers[k].state == ACTIVE { push_index(mut e.peers[k].out, 4, index) }
         }
         return
     }
-    // A sole sender is the liar; with several the piece is marked suspect and fetched from one.
-    if from.len() != 1 { return }
-    for k in 0..e.peers.len() { if e.peers[k].uid == from[0] { ban(mut e, k) } }
+    // A sole sender is the liar.
+    let who = senders(from)
+    if who.len() == 1 {
+        if address_of(e, who[0]) is .Some(addr) { ban(mut e, addr) }
+        return
+    }
+    keep_bad_blocks(mut e, piece, offset, from)
+    // Parole: the piece is fetched from one peer, and not whoever asks first, which may be the
+    // liar, but the fastest that has it.
+    let best: Option<u64> = .None
+    for k in 0..e.peers.len() {
+        if e.peers[k].state != ACTIVE || e.peers[k].dead || e.peers[k].choked_us || e.peers[k].snubbed
+            || !has_piece(e.peers[k].have, e.peers[k].have_all, index) { continue }
+        if best is .Some(b) && e.peers[b].rate >= e.peers[k].rate { continue }
+        best = .Some(k)
+    }
+    if best is .Some(b) {
+        let none: Vec<BlockRef> = []
+        // Asking for no blocks claims the piece.
+        let _ = take_blocks(mut e.picker, e.peers[b].uid, piece, 0, false, { _, _ => false }, mut none)
+    }
 }
 
 fn interest(mut e: Engine, i: u64, yes: bool) {
@@ -539,9 +630,15 @@ fn request_blocks(mut e: Engine, i: u64, now: u64) needs { Sys } {
     let target = if e.peers[i].snubbed { 1 }
         // Not `clamp`: a peer's `reqq` may be below the floor, and `clamp` traps when the bounds cross.
         else { std.num.min(std.num.max(e.peers[i].rate * 3 / BLOCK, 16), std.num.min(std.num.max(e.peers[i].reqq, 1), MAX_IN_FLIGHT)) }
-    // Refill in batches rather than a block at a time; cancelled requests a fast peer has yet to
-    // answer also count against the list's bound.
-    if (flying + flying / 4 >= target && flying > 0) || e.peers[i].requests.len() >= 2 * MAX_IN_FLIGHT { return }
+    // Refill in batches rather than a block at a time; requests given up and still remembered also
+    // count against the list's bound.
+    // Without the fast extension a cancel is never answered: old ones make room.
+    if e.peers[i].requests.len() >= 4 * MAX_IN_FLIGHT && !e.peers[i].fast {
+        let kept = std.mem.take(mut e.peers[i].requests)
+        kept.retain({ r => !r.cancelled || now - r.at < URGENT_TIMEOUT })
+        e.peers[i].requests = move kept
+    }
+    if (flying + flying / 4 >= target && flying > 0) || e.peers[i].requests.len() >= 4 * MAX_IN_FLIGHT { return }
     let first = e.first_piece
     let picked: Vec<BlockRef> = []
     // The picker is changed while its questions read the peer: lend the peer's lists out meanwhile.
@@ -550,10 +647,12 @@ fn request_blocks(mut e: Engine, i: u64, now: u64) needs { Sys } {
     let asked = std.mem.take(mut e.peers[i].requests)
     let all = e.peers[i].have_all
     let uid = e.peers[i].uid
+    let slow = e.peers[i].snubbed
     e.picker.pick(
         uid,
+        slow,
         { q => has_piece(have, all, first + q) && (!choked || allowed.contains(first + q)) },
-        { q, b => asked_for(asked, first + q, b * BLOCK).is_some() },
+        { q, b => asked_for(asked, first + q, b * BLOCK) },
         target - std.num.min(flying, target),
         mut picked,
     )
@@ -574,7 +673,11 @@ fn request_blocks(mut e: Engine, i: u64, now: u64) needs { Sys } {
             continue
         }
         push_block_msg(mut e.peers[i].out, 6, index, begin, length)
-        e.peers[i].requests.push(Out { piece: index, begin, at: now, cancelled: false })
+        // A snubbed peer is given what the player waits on only when it has nothing else to do,
+        // and keeps none of it from the others.
+        let shared = slow && urgent_piece(e.picker, b.piece)
+        if shared { e.picker.release(b) }
+        e.peers[i].requests.push(Out { piece: index, begin, at: now, cancelled: false, shared })
     }
 }
 
@@ -622,6 +725,7 @@ fn rechoke(mut e: Engine, now: u64) needs { Sys } {
         if waiting.len() > 0 { e.optimistic = waiting[random_u32().to_u64() % waiting.len()] }
     }
     open.push(e.optimistic)
+    turnover(mut e, now)
     for i in 0..e.peers.len() {
         if e.peers[i].state != ACTIVE { continue }
         let choke = !open.contains(e.peers[i].uid)
@@ -633,6 +737,29 @@ fn rechoke(mut e: Engine, now: u64) needs { Sys } {
                 for u in e.peers[i].uploads { push_block_msg(mut e.peers[i].out, 16, u.0, u.1, u.2) }
             }
             e.peers[i].uploads.clear()
+        }
+    }
+}
+
+/// With every slot taken and addresses still untried, one peer that has had a minute and gives
+/// nothing makes room (libtorrent's `peer_turnover`).
+fn turnover(mut e: Engine, now: u64) {
+    if e.peers.len() < MAX_PEERS || !e.candidates.any({ c => c.tried == 0 }) { return }
+    // With nothing to download, nobody is giving anything.
+    let wanting = !e.ready
+    for q in e.picker.cursor..e.picker.cursor + e.picker.urgent {
+        if e.ready && e.picker.wanted(q) {
+            wanting = true
+            break
+        }
+    }
+    if !wanting { return }
+    for i in 0..e.peers.len() {
+        if e.peers[i].state == ACTIVE && now - e.peers[i].since > TURNOVER_AFTER && e.peers[i].rate == 0
+            && e.peers[i].metadata_since == 0
+            && (e.peers[i].choked_us || e.peers[i].snubbed || !e.peers[i].interested) {
+            drop_peer(mut e, i)
+            return
         }
     }
 }
@@ -662,19 +789,17 @@ fn check_peer(mut e: Engine, i: u64, now: u64) {
         } else {
             let piece = r.piece - e.first_piece
             let urgent = urgent_piece(e.picker, piece)
-            if age > (if urgent { URGENT_TIMEOUT } else { REQUEST_TIMEOUT }) {
-                let block = BlockRef { piece, block: r.begin / BLOCK }
-                e.picker.release(block)
+            let limit = if urgent { URGENT_TIMEOUT } else { REQUEST_TIMEOUT }
+            // Silence counts from the last block, so a peer is not given up for its queue.
+            if now - std.num.max(r.at, e.peers[i].last_block) > limit {
                 e.picker.forget(e.peers[i].uid)
-                let length = e.picker.block_len(block)
-                push_block_msg(mut e.peers[i].out, 8, r.piece, r.begin, length)
-                if !urgent { e.peers[i].snubbed = true }
-                if e.peers[i].fast {
-                    e.peers[i].requests[j].cancelled = true
-                } else {
-                    let _ = try e.peers[i].requests.swap_remove(j)
-                    continue
-                }
+                cancel_request(mut e, i, j, now)
+                e.peers[i].snubbed = true
+            } else if urgent && !r.shared && age > limit {
+                // Still sending, but too slowly for the player: others may ask for it too.
+                e.picker.forget(e.peers[i].uid)
+                e.picker.release(BlockRef { piece, block: r.begin / BLOCK })
+                e.peers[i].requests[j].shared = true
             }
         }
         j += 1
@@ -691,20 +816,17 @@ fn sweep(mut e: Engine, now: u64) needs { Sys } {
             continue
         }
         if e.ready { release_requests(mut e, i) }
-        if e.peers[i].fd >= 0 { let _ = Sys.close(e.peers[i].fd) }
-        else { utp_reset(mut e, i) }
+        let _ = Sys.close(e.peers[i].fd)
         let reached = e.peers[i].state == ACTIVE
+        if reached {
+            // Its blocks may still be in an unfinished piece.
+            if e.gone.len() >= MAX_GONE { let _ = try e.gone.remove(0) }
+            e.gone.push((e.peers[i].uid, e.peers[i].addr))
+        }
         for k in 0..e.candidates.len() {
             if e.candidates[k].addr != e.peers[i].addr { continue }
             e.candidates[k].tried = now
-            if reached {
-                e.candidates[k].fails = 1
-            } else {
-                // Some peers only speak the other transport: try it at once, the first time.
-                if e.candidates[k].fails == 0 { e.candidates[k].tried = 0 }
-                e.candidates[k].utp = !e.candidates[k].utp
-                e.candidates[k].fails = std.num.min(e.candidates[k].fails + 1, 3)
-            }
+            e.candidates[k].fails = if reached { 1 } else { std.num.min(e.candidates[k].fails + 1, 3) }
             break
         }
         let _ = try e.peers.swap_remove(i)
@@ -722,6 +844,5 @@ fn pump(mut e: Engine, now: u64) needs { Sys } {
     for i in 0..e.peers.len() {
         send_uploads(mut e, i)
         request_blocks(mut e, i, now)
-        utp_flush(mut e, i, now)
     }
 }

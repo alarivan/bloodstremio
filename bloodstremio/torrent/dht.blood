@@ -1,5 +1,5 @@
 /// Finding peers in the DHT (BEP 5, IPv6 as in BEP 32) as a read-only node (BEP 43): we ask
-/// `get_peers` and never answer or announce. Node ids follow BEP 42.
+/// `get_peers` and never answer or announce. A lookup ends on nodes whose ids follow BEP 42.
 namespace bloodstremio.torrent
 
 const K: u64 = 8
@@ -7,8 +7,6 @@ const ALPHA: u64 = 8
 const MAX_NODES: u64 = 160
 const MAX_QUERIES: u64 = 200
 const QUERY_TIMEOUT: u64 = 3_000
-/// External address votes needed before the node id is remade for it.
-const VOTES: u64 = 4
 
 const NEW: u8 = 0
 const ASKED: u8 = 1
@@ -19,7 +17,7 @@ const FAILED: u8 = 3
 pub struct DhtNode {
     addr: Addr
     id: [u8; 20]
-    /// Bootstrap and `PORT` nodes are asked without knowing their id.
+    /// Bootstrap nodes are asked without knowing their id.
     anonymous: bool
     state: u8
     txid: u16
@@ -42,9 +40,6 @@ pub struct Dht {
     v6: Lookup
     /// Where lookups begin.
     seeds: Vec<Addr>
-    /// (voter, our address as it sees it).
-    votes: Vec<(Addr, Addr)>
-    external4: Option<Addr>
 }
 
 /// CRC32-C (Castagnoli), bit by bit: BEP 42 hashes at most eight bytes.
@@ -68,17 +63,6 @@ fn id_hash(ip: Addr, r: u8) -> u32 {
     crc32c(b[0..n])
 }
 
-/// `id` (random) made valid for the external address `ip`, using `rand` as BEP 42's random byte.
-pub fn secure_id(ip: Addr, rand: u8, id: [u8; 20]) -> [u8; 20] {
-    let crc = id_hash(ip, rand)
-    let out = id
-    out[0] = (crc >> 24).to_u8()
-    out[1] = ((crc >> 16) & 255).to_u8()
-    out[2] = (((crc >> 8) & 0xf8).to_u8()) | (id[2] & 7)
-    out[19] = rand
-    out
-}
-
 pub fn id_is_secure(id: [u8; 20], ip: Addr) -> bool {
     let crc = id_hash(ip, id[19])
     id[0] == (crc >> 24).to_u8() && id[1] == ((crc >> 16) & 255).to_u8()
@@ -92,12 +76,10 @@ pub fn Dht.new(target: [u8; 20], id: [u8; 20]) -> Dht {
         v4: Lookup { nodes: [], asked: 0, seeded: 0, next_start: 0 },
         v6: Lookup { nodes: [], asked: 0, seeded: 0, next_start: 0 },
         seeds: [],
-        votes: [],
-        external4: .None,
     }
 }
 
-/// A bootstrap node, or a peer's `PORT` message.
+/// A bootstrap node.
 pub fn Dht.seed(mut d: Dht, a: Addr) {
     if d.seeds.len() < 64 && !d.seeds.contains(a) { d.seeds.push(a) }
 }
@@ -148,7 +130,11 @@ fn lookup_step(mut l: Lookup, seeds: Vec<Addr>, v6: bool, now: u64, scarce: bool
     }
     if l.next_start != 0 && now >= l.next_start {
         l.next_start = 0
-        l.nodes.clear()
+        // The closest that answered are asked again along with the seeds, so that a round does not
+        // depend on the seeds alone.
+        l.nodes.retain({ n => n.state == REPLIED && !n.anonymous })
+        l.nodes.truncate(K)
+        for i in 0..l.nodes.len() { l.nodes[i].state = NEW }
         l.asked = 0
         l.seeded = 0
     }
@@ -216,8 +202,6 @@ pub struct DhtReply {
     nodes: Span
     nodes6: Span
     peers: Vec<Addr>
-    /// BEP 42's top-level `ip`: how the node sees us.
-    seen: Option<Addr>
 }
 
 /// A response or error; queries are none, as a read-only node ignores them (BEP 43).
@@ -229,7 +213,7 @@ pub fn parse_dht_reply(d: [u8]) -> Option<DhtReply> {
     if t.len() != 2 || y.len() != 1 { return .None }
     let txid = be16(d, t.from)
     let empty = Span { from: 0, to: 0 }
-    if d[y.from] == 'e' { return .Some(DhtReply { txid, id: .None, nodes: empty, nodes6: empty, peers: [], seen: .None }) }
+    if d[y.from] == 'e' { return .Some(DhtReply { txid, id: .None, nodes: empty, nodes6: empty, peers: [] }) }
     if d[y.from] != 'r' { return .None }
     let .Some(r) = dict_get(d, 0, "r") else { return .None }
     let .Some(id_span) = dict_str(d, r, "id") else { return .None }
@@ -246,17 +230,12 @@ pub fn parse_dht_reply(d: [u8]) -> Option<DhtReply> {
             if s.len() == 6 || s.len() == 18 { peers.push(Addr.compact(d, s.from, s.len() == 18)) }
         }
     }
-    let seen: Option<Addr> = .None
-    if dict_str(d, 0, "ip") is .Some(s) {
-        if s.len() == 6 || s.len() == 18 { seen = .Some(Addr.compact(d, s.from, s.len() == 18)) }
-    }
     .Some(DhtReply {
         txid,
         id: .Some(id),
         nodes: dict_str(d, r, "nodes") ?? empty,
         nodes6: dict_str(d, r, "nodes6") ?? empty,
         peers,
-        seen,
     })
 }
 
@@ -277,25 +256,8 @@ fn add_compact_nodes(mut l: Lookup, target: [u8; 20], d: [u8], s: Span, v6: bool
     }
 }
 
-/// Counts a node's idea of our address; enough agreement remakes the id (BEP 42).
-fn vote(mut d: Dht, voter: Addr, seen: Addr) needs { Sys } {
-    if seen.v6 || !seen.is_public() || d.external4.is_some() { return }
-    let agreeing: u64 = 1
-    for v in d.votes {
-        if same_network(v.0, voter) { return }
-        if v.1.ip[0] == seen.ip[0] && v.1.ip[1] == seen.ip[1] && v.1.ip[2] == seen.ip[2] && v.1.ip[3] == seen.ip[3] {
-            agreeing += 1
-        }
-    }
-    if d.votes.len() < 64 { d.votes.push((voter, seen)) }
-    if agreeing >= VOTES {
-        d.external4 = .Some(seen)
-        d.id = secure_id(seen, (random_u32() & 255).to_u8(), d.id)
-    }
-}
-
 /// Takes a datagram from `from`: the peers it gives, when it answers a query we sent there.
-pub fn Dht.receive(mut d: Dht, from: Addr, data: [u8], allow_local: bool, mut peers: Vec<Addr>) needs { Sys } {
+pub fn Dht.receive(mut d: Dht, from: Addr, data: [u8], allow_local: bool, mut peers: Vec<Addr>) {
     let .Some(reply) = parse_dht_reply(data) else { return }
     let v6 = from.v6
     // The answer must come from the address asked, with that query's transaction id.
@@ -322,5 +284,4 @@ pub fn Dht.receive(mut d: Dht, from: Addr, data: [u8], allow_local: bool, mut pe
     add_compact_nodes(mut d.v4, target, data, reply.nodes, false, allow_local)
     add_compact_nodes(mut d.v6, target, data, reply.nodes6, true, allow_local)
     for p in reply.peers { peers.push(p) }
-    if reply.seen is .Some(seen) { vote(mut d, from, seen) }
 }

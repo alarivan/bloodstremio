@@ -32,8 +32,17 @@ test "broken or hostile info dictionaries are refused" {
 test "the file played: the index, else the largest video" {
     let body = "5:filesld6:lengthi300e4:pathl5:x.isoeed6:lengthi200e4:pathl5:e.MKVeed6:lengthi100e4:pathl5:s.mp4eee"
     let .Some(m) = info(body) else { assert false; return }
-    assert m.choose(.None) == .Some(1)
-    assert m.choose(.Some(2)) == .Some(2)
-    assert m.choose(.Some(9)) == .Some(1)
-    assert info("5:filesld6:lengthi300e4:pathl5:x.isoeee") is .Some(n) && n.choose(.None) == .Some(0)
+    assert m.choose(.None, .None) == .Some(1)
+    assert m.choose(.Some(2), .None) == .Some(2)
+    assert m.choose(.Some(9), .None) == .Some(1)
+    assert info("5:filesld6:lengthi300e4:pathl5:x.isoeee") is .Some(n) && n.choose(.None, .None) == .Some(0)
+}
+
+test "without an index, the episode's file; else the largest video" {
+    let body = "5:filesld6:lengthi300e4:pathl10:S01E20.mkveed6:lengthi200e4:pathl10:s01e02.mkveed6:lengthi100e4:pathl8:S1E3.mp4eee"
+    let .Some(m) = info(body) else { assert false; return }
+    assert m.choose(.None, .Some((1, 2))) == .Some(1)
+    assert m.choose(.None, .Some((1, 3))) == .Some(2)
+    assert m.choose(.Some(0), .Some((1, 2))) == .Some(0)
+    assert m.choose(.None, .Some((1, 4))) == .Some(0)
 }

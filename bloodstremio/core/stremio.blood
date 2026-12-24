@@ -819,9 +819,10 @@ pub fn fallback_binge(name: str, detail: str) -> str {
     cut("$name $detail".replace("\n", " ").replace("\r", " ").replace("\t", " "), 200)
 }
 
-/// `torrent:<infohash>?idx=<file>&tr=<tracker>…`, what the player gives its torrent client; `None`
-/// without a usable infohash. Addons name trackers as `tracker:<url>`, beside `dht:` entries.
-fn torrent_link(s: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+/// `torrent:<infohash>?idx=<file>&ep=<season>.<episode>&tr=<tracker>…`, what the player gives its
+/// torrent client; `None` without a usable infohash. `ep` picks the file of a `tt…:S:E` video when
+/// there is no `idx`. Addons name trackers as `tracker:<url>`, beside `dht:` entries.
+fn torrent_link(s: std.json.Cursor, video: str) -> Option<str> fails { std.json.Bad } {
     let hash = (s.opt_str("infoHash")? ?? "").lower()
     if hash.len() != 40 { return .None }
     for i in 0..40 {
@@ -830,16 +831,27 @@ fn torrent_link(s: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
     }
     let link = "torrent:$hash"
     let next = "?"
-    if s.opt_field("fileIdx")? is .Some(file) && file.kind()? is .Number {
+    if s.opt_field("fileIdx")? is .Some(file) && file.kind()? is .Number && file.as_f64()? >= 0.0 {
         link.push("?idx=${number(file)?}")
         next = "&"
+    }
+    let id = video.split(":")
+    if id.len() == 3 && id[0].starts_with("tt") {
+        let season: Option<u64> = try std.num.parse_u64(id[1])
+        let episode: Option<u64> = try std.num.parse_u64(id[2])
+        if season is .Some(n) && episode is .Some(m) {
+            link.push(next)
+            link.push("ep=${n}.${m}")
+            next = "&"
+        }
     }
     if s.opt_field("sources")? is .Some(list) && list.kind()? is .Array {
         let each = list
         let trackers: u64 = 0
         while trackers < 20 && each.next_elem()? is .Some(entry) {
             let named = scalar(entry)?
-            if !named.starts_with("tracker:") || named.len() > 300 { continue }
+            // The engine speaks no other: an `https://` one would only take a place among the twenty.
+            if !(named.starts_with("tracker:udp://") || named.starts_with("tracker:http://")) || named.len() > 300 { continue }
             link.push(next)
             link.push("tr=")
             std.enc.push_percent(mut link, named[8..named.len()], .Component)
@@ -873,7 +885,7 @@ pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u6
         if !url.starts_with("http") {
             url = ""
             if s.opt_field("infoHash")? is .Some(_) {
-                if torrents { url = torrent_link(s)? ?? "" } else { out.torrents += 1 }
+                if torrents { url = torrent_link(s, video)? ?? "" } else { out.torrents += 1 }
             }
             torrent = !url.is_empty()
         }

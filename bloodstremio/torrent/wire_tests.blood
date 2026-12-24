@@ -28,7 +28,6 @@ test "peer messages decode" {
     assert one(b"\x00\x00\x00\x01\x0e").0 is .HaveAll
     assert one(b"\x00\x00\x00\x0d\x10\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x40\x00").0 is .Reject { index: 1, begin: 0, length: 16384 }
     assert one(b"\x00\x00\x00\x05\x11\x00\x00\x00\x03").0 is .AllowedFast(3)
-    assert one(b"\x00\x00\x00\x03\x09\x1a\xe1").0 is .Port(6881)
     assert one(b"\x00\x00\x00\x01\x63").0 is .Unknown
 }
 
@@ -58,9 +57,9 @@ test "BEP 3 bitfields have exactly the torrent's bits" {
 
 test "BEP 10 extended handshake, the spec's example" {
     let h = parse_ext_handshake(b"d1:md11:LT_metadatai1e6:\xb5T_PEXi2ee1:pi6881e1:v13:\xc2\xb5Torrent 1.2e")
-    assert h is .Some(x) && x.ut_metadata == .None && x.ut_pex == .None && x.reqq == 0
+    assert h is .Some(x) && x.ut_metadata == .None && x.reqq == 0
     let m = parse_ext_handshake(b"d1:md11:ut_metadatai3e6:ut_pexi0ee13:metadata_sizei31235e4:reqqi500ee")
-    assert m is .Some(y) && y.ut_metadata == .Some(3) && y.ut_pex == .Some(0) && y.metadata_size == 31235 && y.reqq == 500
+    assert m is .Some(y) && y.ut_metadata == .Some(3) && y.metadata_size == 31235 && y.reqq == 500
     assert parse_ext_handshake(b"d1:md11:ut_metadatai300eee") is .Some(z) && z.ut_metadata == .None
     assert parse_ext_handshake(b"i1e") is .None
     assert parse_ext_handshake(b"d1:m") is .None
@@ -70,10 +69,12 @@ test "our extended handshake offers no peer exchange for private torrents" {
     let out = std.bytes.Bytes.new()
     push_ext_handshake(mut out, 100, true)
     let body = out.view_of()[6..]
-    assert parse_ext_handshake(body) is .Some(h) && h.ut_metadata == .Some(1) && h.ut_pex == .None && h.metadata_size == 100
+    assert parse_ext_handshake(body) is .Some(h) && h.ut_metadata == .Some(1) && h.metadata_size == 100
+    assert !std.text.from_utf8_lossy(body).contains("ut_pex")
     out.clear()
     push_ext_handshake(mut out, 0, false)
-    assert parse_ext_handshake(out.view_of()[6..]) is .Some(p) && p.ut_pex == .Some(2) && p.metadata_size == 0
+    assert parse_ext_handshake(out.view_of()[6..]) is .Some(p) && p.metadata_size == 0
+    assert std.text.from_utf8_lossy(out.view_of()[6..]).contains("6:ut_pexi2e")
 }
 
 test "BEP 9 messages, the spec's examples" {

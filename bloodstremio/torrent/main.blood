@@ -1,5 +1,5 @@
 /// A harness for running the engine by hand:
-/// `main LINK DIR SECONDS [--local] [--utp] [--max BYTES] [host NAME IP | dht IP PORT]...`.
+/// `main LINK DIR SECONDS [--local] [--max BYTES] [host NAME IP | dht IP PORT]...`.
 /// Prints the URL to play; status goes to stderr. `--local` allows loopback and private addresses.
 namespace bloodstremio.torrent
 
@@ -7,17 +7,15 @@ pub fn main() -> u8 {
     provide { std.sys.Host, Sys } {
         let args = arguments()
         if args.len() < 3 {
-            std.sys.Stdio.eprintln("usage: LINK DIR SECONDS [--local] [--utp] [--max BYTES] [host NAME IP | dht IP PORT]...")
+            std.sys.Stdio.eprintln("usage: LINK DIR SECONDS [--local] [--max BYTES] [host NAME IP | dht IP PORT]...")
             return 2
         }
         let local = false
-        let utp = false
         let max: u64 = 8_000_000_000
         let hosts = std.bytes.Bytes.new()
         let i: u64 = 3
         while i < args.len() {
             if args[i] == "--local" { local = true }
-            else if args[i] == "--utp" { utp = true }
             else if args[i] == "--max" && i + 1 < args.len() {
                 max = std.num.parse_u64(args[i + 1]) ?? max
                 i += 1
@@ -27,7 +25,7 @@ pub fn main() -> u8 {
             }
             i += 1
         }
-        let config = Config { link: args[0].clone(), dir: args[1].clone(), max_bytes: max, allow_local: local, prefer_utp: utp }
+        let config = Config { link: args[0].clone(), dir: args[1].clone(), max_bytes: max, allow_local: local }
         let .Some(e) = Engine.open(move config) else {
             std.sys.Stdio.eprintln("bad link")
             return 1

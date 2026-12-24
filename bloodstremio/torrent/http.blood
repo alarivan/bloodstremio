@@ -1,4 +1,4 @@
-/// The local player's side: one GET or HEAD with an optional byte range (RFC 9110), and tracker
+/// The local player's side: one GET with an optional byte range (RFC 9110), and tracker
 /// announces over plain HTTP (BEP 3, 7, 23).
 namespace bloodstremio.torrent
 
@@ -9,7 +9,6 @@ pub const MAX_REQUEST: u64 = 8192
 pub struct ByteRange { first: Option<u64>, last: Option<u64> }
 
 pub struct Request {
-    head: bool
     path: str
     host: str
     range: Option<ByteRange>
@@ -74,9 +73,7 @@ pub fn parse_request(d: [u8]) -> Option<Option<Request>> {
     let lines = text.split("\r\n")
     if lines.len() == 0 { return .Some(.None) }
     let first = lines[0].split(" ")
-    if first.len() != 3 || !first[2].starts_with("HTTP/1.") || (first[0] != "GET" && first[0] != "HEAD") {
-        return .Some(.None)
-    }
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") || first[0] != "GET" { return .Some(.None) }
     let host = ""
     let range: Option<ByteRange> = .None
     let hosts: u64 = 0
@@ -95,11 +92,11 @@ pub fn parse_request(d: [u8]) -> Option<Option<Request>> {
         }
     }
     if hosts != 1 { return .Some(.None) }
-    .Some(.Some(Request { head: first[0] == "HEAD", path: first[1].clone(), host, range }))
+    .Some(.Some(Request { path: first[1].clone(), host, range }))
 }
 
 /// The response header for `served` of a `size`-byte file.
-pub fn push_response(mut out: std.bytes.Bytes, served: Served, size: u64, content_type: str) {
+pub fn push_response(mut out: std.bytes.Bytes, served: Served, size: u64) {
     let (status, from, to) = match served {
         .Whole => ("200 OK", 0u64, size)
         .Part { from, to } => ("206 Partial Content", from, to)
@@ -107,8 +104,6 @@ pub fn push_response(mut out: std.bytes.Bytes, served: Served, size: u64, conten
     }
     out.push_str("HTTP/1.1 ")
     out.push_str(status)
-    out.push_str("\r\nContent-Type: ")
-    out.push_str(content_type)
     out.push_str("\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: ")
     out.push_u64(to - from)
     if served is .Part {

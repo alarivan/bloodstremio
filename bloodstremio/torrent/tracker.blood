@@ -66,11 +66,7 @@ pub fn parse_udp_announce(d: [u8], txid: u32, v6: bool) -> Option<Option<Reply>>
     if be32(d, 0) != 1 || d.len() < 20 { return .None }
     let peers: Vec<Addr> = []
     let size: u64 = if v6 { 18 } else { 6 }
-    let at: u64 = 20
-    while at + size <= d.len() && peers.len() < MAX_PEERS_PER_REPLY {
-        peers.push(Addr.compact(d, at, v6))
-        at += size
-    }
+    compact_list(d[20..d.len() - (d.len() - 20) % size], v6, mut peers, MAX_PEERS_PER_REPLY)
     .Some(.Some(Reply { interval: be32(d, 8), peers }))
 }
 

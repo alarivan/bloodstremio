@@ -1,0 +1,89 @@
+namespace bloodstremio.torrent
+
+fn sim_info(name: str, pieces: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('d')
+    put_key(mut out, "length")
+    put_bint(mut out, pieces * 32768)
+    put_key(mut out, "name")
+    put_bstr(mut out, std.bytes.of_str(name))
+    put_key(mut out, "piece length")
+    put_bint(mut out, 32768)
+    put_key(mut out, "pieces")
+    out.push_u64(pieces * 20)
+    out.push_byte(':')
+    for _ in 0..pieces * 20 { out.push_byte(0) }
+    out.push_byte('e')
+    out
+}
+
+fn sim_peer(mut e: Engine, host: u8, fast: bool) needs { Sys } {
+    let p = Peer.new(e.next_uid, Addr.v4(8, 8, host, 1, 6881), FROM_TRACKER, -1, 1000)
+    p.state = ACTIVE
+    p.fast = fast
+    p.choked_us = false
+    e.next_uid += 1
+    e.peers.push(move p)
+    let i = e.peers.len() - 1
+    for q in 0..e.meta.pieces() { set_piece(mut e.peers[i].have, q) }
+    update_interest(mut e, i)
+}
+
+fn sim_open() -> Option<Engine> needs { Sys } {
+    let .Some(e) = Engine.open(Config { link: "torrent:08ada5a7a6183aae1e09d831df6748d566095a10", dir: "/tmp", max_bytes: 1_000_000_000 }) else { return .None }
+    e.metadata = sim_info("parole", 6000)
+    e.hash = std.crypto.sha1(e.metadata.view_of())
+    prepare(mut e)
+    let zeros: [u8; 32768] = [0; 32768]
+    let h = std.crypto.sha1(zeros)
+    for i in 0..e.meta.hashes.len() { e.meta.hashes[i] = h[i % 20] }
+    .Some(move e)
+}
+
+/// A liar on parole sends one block of the piece, then one other block every 3 s.
+fn parole_hold() -> Option<u64> needs { Sys } {
+    let .Some(e) = sim_open() else { return .None }
+    sim_peer(mut e, 1, true)
+    sim_peer(mut e, 2, true)
+    e.peers[0].rate = 2_000_000
+    e.peers[1].rate = 1_000_000
+    e.rate_at = 1000
+    // Piece 0 has just failed with both as senders, and the liar, the faster, asks first.
+    e.picker.suspect[0] = true
+    let block: [u8; 16384] = [0; 16384]
+    let first = true
+    for t in 0..600 {
+        let now = 1000 + t * 1000
+        for i in 0..2 { e.peers[i].last_in = now }
+        each_second(mut e, now)
+        for i in 0..2 { request_blocks(mut e, i, now) }
+        for i in 0..2 {
+            e.peers[i].out.clear()
+            let owed: Vec<(u64, u64)> = []
+            for r in e.peers[i].requests {
+                if r.cancelled { continue }
+                if i == 0 {
+                    if r.piece == 0 && !(first && r.begin == 0) { continue }
+                    if r.piece != 0 && (t % 3 != 0 || first || owed.len() > 0) { continue }
+                }
+                owed.push((r.piece, r.begin))
+                if i == 0 { break }
+            }
+            if i == 0 && owed.len() > 0 { first = false }
+            for q in owed {
+                let w = std.bytes.Bytes.new()
+                push_piece(mut w, q.0, q.1, block)
+                e.peers[i].in.push_bytes(w.view_of())
+                process_input(mut e, i, now)
+            }
+        }
+        if e.picker.have[0] { e.close(); return .Some(t) }
+        if e.picker.have_count + 1 >= e.picker.pieces { break }
+    }
+    e.close()
+    .None
+}
+
+test "a liar chosen to resend a bad piece cannot hold it back" {
+    provide { std.sys.Host } { provide { Sys } { assert (parole_hold() ?? 600) < 60 } }
+}
