@@ -38,7 +38,7 @@ for apk in bloodstremio-phone.apk bloodstremio.apk; do
     # Only what this repository's workflow built from exactly this commit gets signed.
     gh attestation verify "$out/built/$apk" -R $repo --signer-workflow $repo/.github/workflows/build.yml \
         --source-digest "$commit" >/dev/null
-    "$tools/apksigner" sign --ks "$keys/release.jks" --ks-key-alias bloodstremio \
+    "$tools/apksigner" -J-enable-native-access=ALL-UNNAMED sign --ks "$keys/release.jks" --ks-key-alias bloodstremio \
         --ks-pass "file:$keys/release.password" --out "$out/$apk" "$out/built/$apk"
 done
 
