@@ -9,8 +9,8 @@ android {
         applicationId = "app.bloodstremio.tv"
         minSdk = 28
         targetSdk = 34
-        versionCode = 9
-        versionName = "9"
+        versionCode = 10
+        versionName = "10"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
     sourceSets["main"].apply {
