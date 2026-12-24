@@ -2,14 +2,11 @@
 
 **Your Stremio library on your TV and your phone, fast.** Written in [Blood](https://blood-lang.org).
 
-> **Unofficial.** Not affiliated with or endorsed by Stremio (Smart Code Ltd), Blood or Anomaly. It ships
-> no content and no addons: it shows what the addons in your own account return, and what you watch
-> through them is your responsibility.
+> **Unofficial.** Not affiliated with Stremio, Blood or Anomaly. It ships no content and no addons.
 
 [![The Bloodstremio demo](screenshots/demo-poster.jpg)](https://cdn.jsdelivr.net/gh/alarivan/bloodstremio@v10/screenshots/demo.mp4)
 
-**[▶ Watch the demo](https://cdn.jsdelivr.net/gh/alarivan/bloodstremio@v10/screenshots/demo.mp4)** (50 seconds, sound on). Its titles and artwork are our own 3D
-sketches.
+**[▶ Watch the demo](https://cdn.jsdelivr.net/gh/alarivan/bloodstremio@v10/screenshots/demo.mp4)**
 
 ## What you get
 
@@ -26,10 +23,10 @@ sketches.
 - **Hide the bar:** on the phone, the button beside Settings in the bottom bar hides or shows the
   speak-and-type bar.
 - **Watch on** (a setting, off by default): links your addons give to Netflix, Prime Video and other
-  services open there. Stremio's own WatchHub addon isn't used: it is for clients Stremio authorises.
+  services open there.
 - **Player:** subtitles and audio, skip intro and recap, next episode.
 
-You need a Stremio account with your addons already installed. It plays links, not torrents. Torrent-only addons need a debrid service configured in them.
+You need a Stremio account with your addons already installed.
 
 ## Screenshots
 
@@ -50,9 +47,6 @@ You need a Stremio account with your addons already installed. It plays links, n
   <img src="screenshots/phone-agent.jpg" width="24%" alt="Smarter mode started a show on the TV; the phone is its remote">
   <img src="screenshots/phone-confirm.jpg" width="24%" alt="Smarter mode asks before removing a title from the library">
 </p>
-
-Taken on emulators with a demo account. The artwork is our own 3D sketches, not official posters. The "Watch on"
-lists are examples, shown with that setting on.
 
 ## Install
 
