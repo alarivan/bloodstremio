@@ -18,23 +18,23 @@ jobs:
       BLOOD_STD_STORE: /home/runner/blood-armv7/std-store
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Blood 0.0.19
+      - name: Blood 0.0.22
         run: |
-          curl -fsSLo blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
-          echo "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  blood.tar.gz" | sha256sum -c
+          curl -fsSLo blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  blood.tar.gz" | sha256sum -c
           mkdir -p ~/blood && tar xzf blood.tar.gz -C ~/blood
           echo "$HOME/blood" >> "$GITHUB_PATH"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: compiler
         with:
           path: ~/blood-armv7
-          key: blood-armv7-0.0.19-${{ hashFiles('toolchain/android-armv7.patch') }}
+          key: blood-armv7-0.0.22-${{ hashFiles('toolchain/android-armv7.patch') }}
       - name: Blood with 32-bit ARM Android, which upstream has not
         if: steps.compiler.outputs.cache-hit != 'true'
         run: |
-          git clone -q --depth 1 --branch v0.0.19 https://github.com/anomalyco/blood /tmp/blood-src
+          git clone -q --depth 1 --branch v0.0.22 https://github.com/anomalyco/blood /tmp/blood-src
           cd /tmp/blood-src
-          test "$(git rev-parse HEAD)" = 2d107f137191b2c89b36998034017627a48fbf34
+          test "$(git rev-parse HEAD)" = 0d07ddcf89721ce27cff19f8a346029fc0f28937
           git apply "$GITHUB_WORKSPACE/toolchain/android-armv7.patch"
           blood --db /tmp/blood-db build blood.drive.main -o "$BLOOD"
           "$BLOOD" --db /tmp/blood-db build --std-store "$BLOOD_STD_STORE"

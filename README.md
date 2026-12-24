@@ -171,11 +171,11 @@ Do not uninstall an existing install without asking: it signs the person out.
 <details>
 <summary><b>Drive the TV from a computer (<code>bloodstremio</code> command)</b></summary>
 
-Needs a clone of this repository, [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19),
+Needs a clone of this repository, [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22),
 `curl`, and `~/.local/bin` on your `PATH`.
 
 ```sh
-(cd bloodstremio && blood build bloodstremio_ctl.main -o ~/.local/bin/bloodstremio)   # Blood 0.0.19
+(cd bloodstremio && blood build bloodstremio_ctl.main -o ~/.local/bin/bloodstremio)   # Blood 0.0.22
 bloodstremio link                                   # prints a link; the person approves it
 echo <tv-ip>:5555 > ~/.config/bloodstremio/tv       # or set BLOODSTREMIO_TV
 bloodstremio tv-link                                # signs the TV app in with that account
@@ -200,10 +200,10 @@ In `bloodstremio/`: `core/` is both apps' logic, `android/` the TV app, `phone/`
 `remote/` the phone-to-TV protocol.
 
 The 32-bit ARM Android target is not in Blood yet, so build a patched compiler first. You need
-[Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19), the Android SDK and NDK, and JDK 21.
+[Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), the Android SDK and NDK, and JDK 21.
 
 ```sh
-git clone --depth 1 --branch v0.0.19 https://github.com/anomalyco/blood compiler
+git clone --depth 1 --branch v0.0.22 https://github.com/anomalyco/blood compiler
 (cd compiler && git apply ../toolchain/android-armv7.patch && mkdir -p .blood-out &&
   blood build blood.drive.main -o .blood-out/blood1 &&
   .blood-out/blood1 build --std-store .blood-out/std-store1)
