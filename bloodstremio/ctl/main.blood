@@ -161,96 +161,27 @@ fn link() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.s
     fail Failed { message: "nobody opened the link in time" }
 }
 
-struct Addon {
-    id: str
-    name: str
-    base: str
-    types: Vec<str>
-    prefixes: Vec<str>
-}
-
-fn strings(list: Option<std.json.Cursor>) -> Vec<str> fails { std.json.Bad } {
-    let out: Vec<str> = []
-    if list is .Some(found) {
-        let c = found
-        while c.next_elem()? is .Some(item) { out.push(item.as_str()?) }
-    }
-    out
-}
-
-/// The account's addons that offer `wanted` (`stream` or `meta`).
-fn account_addons(wanted: str) -> Vec<Addon> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed, std.json.Bad } {
+fn addon_collection() -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
     let key = std.json.encode(auth_key()?)
-    let body = "{\"type\":\"AddonCollectionGet\",\"authKey\":$key,\"update\":true}"
-    let reply = fetch("$API/addonCollectionGet", body)?
-    let list = std.json.Cursor.new(reply).field("result")?.field("addons")?
-    let out: Vec<Addon> = []
-    while list.next_elem()? is .Some(entry) {
-        let url = entry.field("transportUrl")?.as_str()?
-        let manifest = entry.field("manifest")?
-        // Loopback addons live inside the TV's own Stremio and cannot be reached from here.
-        if !url.ends_with("/manifest.json") || url.contains("://127.0.0.1") { continue }
-        let resources = manifest.field("resources")?
-        while resources.next_elem()? is .Some(resource) {
-            let detailed = resource.kind()? is .Object
-            let name = if detailed { resource.str_or("name", "")? } else { resource.as_str()? }
-            if name != wanted { continue }
-            let types = strings(if detailed { resource.opt_field("types")? } else { manifest.opt_field("types")? })?
-            if types.len() == 0 { types = strings(manifest.opt_field("types")?)? }
-            let prefixes = strings(if detailed { resource.opt_field("idPrefixes")? } else { manifest.opt_field("idPrefixes")? })?
-            out.push(Addon {
-                id: manifest.str_or("id", "")?
-                name: manifest.str_or("name", "addon")?
-                base: url[0..url.len() - "/manifest.json".len()].clone()
-                types: move types
-                prefixes: move prefixes
-            })
-        }
-    }
-    out
+    fetch("$API/addonCollectionGet", "{\"type\":\"AddonCollectionGet\",\"authKey\":$key,\"update\":true}")?
 }
 
-struct Found {
-    sources: Vec<Source>
-    torrent_only: u64
+/// The account's addons as the app reads them.
+fn account_addons() -> bloodstremio.core.Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed, std.json.Bad } {
+    bloodstremio.core.plan(addon_collection()?.view_of(), std.bytes.of_str("{\"result\":[]}").view_of())?
 }
 
-fn find_sources(kind: str, video: str) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
-    let found = Found { sources: [], torrent_only: 0 }
-    for addon in account_addons("stream")? {
-        if !serves(addon.types.view_of(), addon.prefixes.view_of(), kind, video) { continue }
-        // Stremio's "where to watch" addon is for clients it has authorised, as the app skips it too.
-        if addon.base.contains("://watchhub.strem.io") { continue }
+/// What every addon that takes `video` offers, in the account's order.
+fn find_sources(kind: str, video: str) -> bloodstremio.core.SourceBatch needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
+    let found = bloodstremio.core.SourceBatch { video: video.clone(), rank: 0, total: 1 }
+    for addon in bloodstremio.core.stream_addons(account_addons()?.stream, kind, video) {
         // One addon failing must not hide the others' sources.
         try {
-            let reply = fetch("${addon.base}/stream/$kind/$video.json", "")?
-            let streams = std.json.Cursor.new(reply).field("streams")?
-            while streams.next_elem()? is .Some(s) {
-                let url = s.opt_str("url")? ?? ""
-                // As the app: web addresses only, anything else could open a file on the TV.
-                if !url.starts_with("http") {
-                    if s.opt_field("infoHash")? is .Some(_) { found.torrent_only += 1 }
-                    continue
-                }
-                let binge = ""
-                let file = ""
-                if s.opt_field("behaviorHints")? is .Some(hints) {
-                    binge = hints.str_or("bingeGroup", "")?
-                    file = hints.str_or("filename", "")?
-                    if binge == "" { binge = bloodstremio.core.release_tag(file) }
-                }
-                let detail = s.str_or("description", s.str_or("title", "")?)?
-                let name = s.str_or("name", addon.name)?
-                if binge == "" { binge = bloodstremio.core.fallback_binge(name, detail) }
-                found.sources.push(Source {
-                    addon: addon.id.clone()
-                    binge: move binge
-                    name: name.replace("\n", " ")
-                    detail: detail.replace("\n", " ")
-                    file: move file
-                    url: move url
-                })
-            }
+            let reply = fetch(addon.base, "")?
+            let batch = bloodstremio.core.sources(reply.view_of(), addon.id, addon.name, video, 0, 1, false, std.u64.MAX)?
+            if batch.failed { say("(${addon.name} sent an unreadable answer)")? }
+            found.torrents += batch.torrents
+            for s in batch.list { found.list.push(s.clone()) }
         } catch {
             Failed { .. } => say("(${addon.name} did not answer)")?
             std.json.Bad { .. } => say("(${addon.name} sent an unreadable answer)")?
@@ -274,31 +205,15 @@ fn search(text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.C
     }
 }
 
-struct Title {
-    kind: str
-    name: str
-    poster: str
-    /// Empty for a movie. `videos[i]` is the id addons know `episodes[i]` by.
-    episodes: Vec<Episode>
-    videos: Vec<str>
-}
-
-fn parse_meta(reply: [u8], kind: str) -> Option<Title> fails { std.json.Bad } {
-    let .Some(meta) = std.json.Cursor.new(reply).opt_field("meta")? else { return .None }
-    let .Some(name) = meta.opt_str("name")? else { return .None }
-    let episodes: Vec<Episode> = []
-    let videos: Vec<str> = []
-    if kind != "movie" {
-        if meta.opt_field("videos")? is .Some(list) {
-            let each = list
-            while each.next_elem()? is .Some(v) {
-                episodes.push(Episode { season: v.u64_or("season", 0)?, number: v.u64_or("episode", 0)? })
-                videos.push(v.str_or("id", "")?)
-            }
-        }
-        if kind == "series" && episodes.len() == 0 { return .None }
-    }
-    .Some(Title { kind: kind.clone(), name: move name, poster: meta.str_or("poster", "")?, episodes: move episodes, videos: move videos })
+/// The app's title page of a `meta` reply to a request for `kind`: a series without episodes is no
+/// answer, a movie has none.
+fn parse_meta(reply: [u8], id: str, kind: str) -> Option<bloodstremio.core.Title> fails { std.json.Bad } {
+    let .Some(t) = bloodstremio.core.title_page(reply, id)? else { return .None }
+    // What it was asked as is what its streams are asked as.
+    t.card.kind = kind.clone()
+    if kind == "movie" { t.videos = [] }
+    if kind == "series" && t.videos.len() == 0 { return .None }
+    .Some(move t)
 }
 
 /// The video the account is on for `id`, `""` when none.
@@ -312,45 +227,48 @@ fn current_video(id: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proces
 
 /// A title's record as Stremio picks it: the account's meta addons in installed order, then
 /// Cinemeta (all there is before the account is linked).
-fn title(id: str) -> Title needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed, std.json.Bad } {
+fn title(id: str) -> bloodstremio.core.Title needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed, std.json.Bad } {
     if id == "" || id.contains("/") || id.contains("?") || id.contains("#") || id.contains(" ") {
         fail Failed { message: "expected an id like tt0133093 (see `bloodstremio search` or `bloodstremio continue`)" }
     }
     let linked = read_file("auth")? != ""
-    let addons: Vec<Addon> = if linked { account_addons("meta")? } else { [] }
+    let addons: Vec<bloodstremio.core.Service> = if linked { account_addons()?.meta } else { [] }
     // Addons number episodes differently (`tt…` or `kitsu:…`): one that knows the video being
     // watched wins over install order, so progress and watched marks keep matching.
     let current = if linked { current_video(id)? } else { "" }
-    let first: Option<Title> = .None
-    for addon in addons {
-        for kind in ["series", "anime", "movie"] {
-            if !serves(addon.types.view_of(), addon.prefixes.view_of(), kind, id) { continue }
-            try {
-                if parse_meta(fetch("${addon.base}/meta/$kind/$id.json", "")?, kind)? is .Some(t) {
-                    if current == "" || t.videos.contains(current) { return move t }
-                    if first is .None { first = .Some(move t) }
-                }
-            } catch {
-                Failed { .. } => continue
-                std.json.Bad { .. } => continue
+    let first: Option<bloodstremio.core.Title> = .None
+    // The id alone does not say the type; asked as a series, the others are tried after it.
+    let urls: Vec<str> = if addons.len() > 0 { bloodstremio.core.meta_urls(addons, "series", id) } else { [] }
+    for url in urls {
+        // `…/meta/{kind}/{id}.json`.
+        let parts = url.split("/")
+        let kind = parts[parts.len() - 2].clone()
+        try {
+            if parse_meta(fetch(url, "")?.view_of(), id, kind)? is .Some(t) {
+                if current == "" || bloodstremio.core.video_ids(t.videos.view_of()).contains(current) { return move t }
+                if first is .None { first = .Some(move t) }
             }
+        } catch {
+            Failed { .. } => continue
+            std.json.Bad { .. } => continue
         }
     }
     if first is .Some(t) { return t }
-    if id.starts_with("tt") && !id.contains(":") {
-        for kind in ["series", "movie"] {
-            if parse_meta(fetch("$CINEMETA/meta/$kind/$id.json", "")?, kind)? is .Some(t) { return move t }
+    for kind in ["series", "movie"] {
+        // With no addons, only Cinemeta's address, for the ids it knows.
+        for url in bloodstremio.core.meta_urls([], kind, id) {
+            if parse_meta(fetch(url, "")?.view_of(), id, kind)? is .Some(t) { return move t }
         }
     }
     fail Failed { message: "no such title: $id" }
 }
 
 /// The id of what plays: the title itself for a movie, else the chosen episode's.
-fn video_of(t: Title, id: str, episode: Option<Episode>) -> str fails { Failed } {
-    if t.episodes.len() == 0 { return id.clone() }
+fn video_of(t: bloodstremio.core.Title, id: str, episode: Option<Episode>) -> str fails { Failed } {
+    if t.videos.len() == 0 { return id.clone() }
     let .Some(e) = episode else { fail Failed { message: "which episode? e.g. `bloodstremio play $id S1E1`" } }
-    for i in 0..t.episodes.len() {
-        if t.episodes[i] == e && t.videos[i] != "" { return t.videos[i].clone() }
+    for v in t.videos {
+        if v.season == e.season && v.number == e.number { return v.id.clone() }
     }
     video_id(id, episode)
 }
@@ -437,7 +355,7 @@ fn change(verb: str, id: str, episode: Option<Episode>) needs { std.sys.Env, std
         "add" => {
             if item == "" {
                 let t = title(id)?
-                put(account.new_item(id, t.kind, t.name, t.poster, true, at))?
+                put(account.new_item(id, t.card.kind, t.card.name, t.card.poster, true, at))?
             } else {
                 put(account.add(bytes.view_of(), at)?)?
             }
@@ -456,49 +374,35 @@ fn change(verb: str, id: str, episode: Option<Episode>) needs { std.sys.Env, std
         _ => {
             let watched = verb == "watched"
             let t = title(id)?
-            let order = mark_order(t)
+            let order = bloodstremio.core.video_ids(t.videos.view_of())
             let video = video_of(t, id, episode)?
             // An id the title does not list would mark nothing.
             if order.len() > 0 && !order.contains(video) { fail Failed { message: "no such episode: see `bloodstremio episodes $id`" } }
-            let base = if item == "" { account.new_item(id, t.kind, t.name, t.poster, false, at) } else { item.clone() }
+            let base = if item == "" { account.new_item(id, t.card.kind, t.card.name, t.card.poster, false, at) } else { item.clone() }
             put(account.mark(std.bytes.of_str(base).view_of(), video, order.view_of(), watched, at)?)?
             say(if watched { "Marked watched." } else { "Marked not watched." })?
         }
     }
 }
 
-/// A title's ids in the order watched marks are stored in.
-fn mark_order(t: Title) -> Vec<str> {
-    let videos: Vec<account.Video> = []
-    for i in 0..t.episodes.len() {
-        videos.push(account.Video { id: t.videos[i].clone(), season: t.episodes[i].season, episode: t.episodes[i].number })
-    }
-    account.video_order(videos.view_of())
-}
-
 fn episodes(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
     let t = title(id)?
     // Watched marks need the account; the list itself does not.
     let item = if read_file("auth")? == "" { "" } else { item_of(id)? }
-    let order = mark_order(t)
-    for i in 0..t.episodes.len() {
-        let e = t.episodes[i]
-        let seen = item != "" && account.is_watched(std.bytes.of_str(item).view_of(), t.videos[i], order.view_of())?
-        say("S${e.season}E${e.number}${if seen { "  watched" } else { "" }}")?
+    let order = bloodstremio.core.video_ids(t.videos.view_of())
+    for v in t.videos {
+        let seen = item != "" && account.is_watched(std.bytes.of_str(item).view_of(), v.id, order.view_of())?
+        say("S${v.season}E${v.number}${if seen { "  watched" } else { "" }}")?
     }
 }
 
 fn saved(kind: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
     let reply = library("", true)?
-    let items = std.json.Cursor.new(reply).field("result")?
     let lines: Vec<str> = []
-    while items.next_elem()? is .Some(item) {
-        if item.bool_or("removed", false)? { continue }
-        let has = item.str_or("type", "")?
-        if kind != "" && has != kind { continue }
-        let watched = if item.opt_field("state")? is .Some(state) { state.str_or("lastWatched", "")? } else { "" }
+    for c in bloodstremio.core.library_cards(reply.view_of())? {
+        if kind != "" && c.kind != kind { continue }
         // Starts with the watch time so sorting orders them.
-        lines.push("$watched\t${item.str_or("_id", "")?}  $has  ${item.str_or("name", "")?}")
+        lines.push("${c.last_watched}\t${c.id}  ${c.kind}  ${c.name}")
     }
     lines.sort()
     say("${lines.len()} saved, last watched first:")?
@@ -604,11 +508,11 @@ fn version(text: str) -> u64 {
 
 fn play(id: str, episode: Option<Episode>, pick: Option<u64>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
     let t = title(id)?
-    let wanted = if t.episodes.len() > 0 { episode } else { Option<Episode>.None }
+    let wanted = if t.videos.len() > 0 { episode } else { Option<Episode>.None }
     let video = video_of(t, id, wanted)?
-    let found = find_sources(t.kind, video)?
-    if found.sources.len() == 0 {
-        fail Failed { message: "no playable source (${found.torrent_only} torrent-only; a debrid addon such as TorBox makes those playable)" }
+    let found = find_sources(t.card.kind, video)?
+    if found.list.len() == 0 {
+        fail Failed { message: "no playable source (${found.torrents} torrent-only; a debrid addon such as TorBox makes those playable)" }
     }
     let mem = memory()?
     let addon = ""
@@ -616,26 +520,26 @@ fn play(id: str, episode: Option<Episode>, pick: Option<u64>) needs { std.sys.En
     for c in mem.choices { if c.id == id { addon = c.addon.clone(); binge = c.binge.clone() } }
     let index = match pick {
         .Some(n) => n
-        .None => match choose(found.sources.view_of(), addon, binge) {
+        .None => match choose(found.list.view_of(), addon, binge) {
             .Some(i) => i
             .None => fail Failed { message: "the source you chose before is not offered for this one: see `bloodstremio sources`, then --pick N" }
         }
     }
-    if index >= found.sources.len() { fail Failed { message: "there are only ${found.sources.len()} sources (0 is the first)" } }
-    let source_url = found.sources[index].url.clone()
+    if index >= found.list.len() { fail Failed { message: "there are only ${found.list.len()} sources (0 is the first)" } }
+    let source_url = found.list[index].url.clone()
     let label = match wanted {
-        .Some(e) => "${t.name} S${e.season}E${e.number}"
-        .None => t.name.clone()
+        .Some(e) => "${t.card.name} S${e.season}E${e.number}"
+        .None => t.card.name.clone()
     }
     let at = resume_at(id, video)?
     // The player saves progress and picks the next episode's source from these.
-    let about = "--es meta ${shell_quote(id)} --es type ${shell_quote(t.kind)} --es addon ${shell_quote(found.sources[index].addon)} --es binge ${shell_quote(found.sources[index].binge)} --es file ${shell_quote(found.sources[index].file)}"
+    let about = "--es meta ${shell_quote(id)} --es type ${shell_quote(t.card.kind)} --es addon ${shell_quote(found.list[index].addon)} --es binge ${shell_quote(found.list[index].binge)}"
     let started = tv("input keyevent WAKEUP; am start -n $PACKAGE/$CLASSES.PlayerActivity --es url ${shell_quote(source_url)} --es title ${shell_quote(label)} --es id ${shell_quote(video)} --el position $at $about")?
     if started.contains("Error") { fail Failed { message: "the TV refused to start the player" } }
     if pick is .Some(_) {
         let kept: Vec<Choice> = []
         for c in mem.choices { if c.id != id { kept.push(Choice { id: c.id.clone(), addon: c.addon.clone(), binge: c.binge.clone() }) } }
-        kept.push(Choice { id: id.clone(), addon: found.sources[index].addon.clone(), binge: found.sources[index].binge.clone() })
+        kept.push(Choice { id: id.clone(), addon: found.list[index].addon.clone(), binge: found.list[index].binge.clone() })
         mem.choices = move kept
     }
     mem.title = id.clone()
@@ -647,7 +551,7 @@ fn play(id: str, episode: Option<Episode>, pick: Option<u64>) needs { std.sys.En
         mem.episode = 0
     }
     write_file("memory.json", std.json.encode(mem))?
-    say("Playing $label${if at > 0 { " from ${at / 60_000} min" } else { "" }}: ${found.sources[index].name}")?
+    say("Playing $label${if at > 0 { " from ${at / 60_000} min" } else { "" }}: ${found.list[index].name.replace("\n", " ")}")?
 }
 
 fn play_next() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
@@ -655,7 +559,7 @@ fn play_next() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, 
     if mem.season == 0 { fail Failed { message: "the last thing played was not a series episode" } }
     let t = title(mem.title)?
     let current = Episode { season: mem.season, number: mem.episode }
-    let .Some(e) = next_after(t.episodes.view_of(), current) else { fail Failed { message: "that was the last episode" } }
+    let .Some(e) = next_after(t.videos.view_of(), current) else { fail Failed { message: "that was the last episode" } }
     play(mem.title, .Some(e), .None)?
 }
 
@@ -679,8 +583,7 @@ fn setting(name: str, value: str) needs { std.sys.Fs, std.sys.Env, std.sys.Proce
 }
 
 fn upcoming() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
-    let key = std.json.encode(auth_key()?)
-    let addons = fetch("$API/addonCollectionGet", "{\"type\":\"AddonCollectionGet\",\"authKey\":$key,\"update\":true}")?
+    let addons = addon_collection()?
     let items = library("", true)?
     let replies = std.bytes.Bytes.new()
     replies.push_str("[")
@@ -706,8 +609,7 @@ fn upcoming() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, s
 fn row(title: str, shown: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failed, std.json.Bad } {
     let key = if title == "Upcoming" { "upcoming" } else if title == "Continue Watching" { "continue" } else { "" }
     if key.is_empty() {
-        let auth = std.json.encode(auth_key()?)
-        let addons = fetch("$API/addonCollectionGet", "{\"type\":\"AddonCollectionGet\",\"authKey\":$auth,\"update\":true}")?
+        let addons = addon_collection()?
         let items = library("", true)?
         for c in bloodstremio.core.plan(addons.view_of(), items.view_of())?.catalogs { if c.title == title { key = c.key.clone() } }
     }
@@ -794,14 +696,14 @@ fn dispatch(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.s
         "sources" => {
             let id = need(args, 1)?
             let t = title(id)?
-            let found = find_sources(t.kind, video_of(t, id, episode)?)?
+            let found = find_sources(t.card.kind, video_of(t, id, episode)?)?
             let n: u64 = 0
-            for s in found.sources {
-                say("$n  ${s.name}  ${s.detail}")?
+            for s in found.list {
+                say("$n  ${s.name.replace("\n", " ")}  ${s.detail.replace("\n", " ")}")?
                 n += 1
                 if n == 25 { break }
             }
-            if found.torrent_only > 0 { say("(${found.torrent_only} torrent-only sources cannot be played yet)")? }
+            if found.torrents > 0 { say("(${found.torrents} torrent-only sources cannot be played yet)")? }
         }
         "play" => play(need(args, 1)?, episode, pick)?
         "next" => play_next()?
@@ -844,7 +746,7 @@ fn dispatch(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.s
         "show" => {
             let id = need(args, 1)?
             let t = title(id)?
-            let extras = "--es open ${shell_quote(id)} --es type ${shell_quote(t.kind)}"
+            let extras = "--es open ${shell_quote(id)} --es type ${shell_quote(t.card.kind)}"
             if episode is .Some(_) { extras.push(" --es video ${shell_quote(video_of(t, id, episode)?)}") }
             open_on_tv(extras)?
         }

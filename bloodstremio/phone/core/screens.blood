@@ -149,7 +149,7 @@ fn poster(mut a: App, mut b: Block, c: bloodstremio.core.Card, x: f32, y: f32, w
         box(mut b, x + 6.0, y + h - 8.0, (w - 12.0) * float(c.progress) / 1000.0, 4.0, 2.0, tones.accent)
     }
     hit(mut a, b, x, y, w, h, act, a.shown.len().to_i64())
-    a.shown.push(bloodstremio.core.copy_card(c))
+    a.shown.push(c.clone())
 }
 
 /// A titled row of posters that scrolls sideways.
@@ -216,8 +216,7 @@ fn home(mut a: App, mut f: Frame) {
     for i in 0..a.tv.rows.len() {
         let key = a.tv.rows[i].key.clone()
         let title = a.tv.rows[i].title.clone()
-        let cards: Vec<bloodstremio.core.Card> = []
-        for c in a.tv.rows[i].cards { cards.push(bloodstremio.core.copy_card(c)) }
+        let cards = a.tv.rows[i].cards.clone()
         let act = if key == bloodstremio.core.CONTINUE_KEY { "resume" } else { "card" }
         strip(mut a, mut f, key, title, cards.view_of(), act)
     }
@@ -237,8 +236,7 @@ fn search_tab(mut a: App, mut f: Frame) {
     for i in 0..a.tv.search.rows.len() {
         let key = a.tv.search.rows[i].key.clone()
         let title = a.tv.search.rows[i].title.clone()
-        let cards: Vec<bloodstremio.core.Card> = []
-        for c in a.tv.search.rows[i].cards { cards.push(bloodstremio.core.copy_card(c)) }
+        let cards = a.tv.search.rows[i].cards.clone()
         strip(mut a, mut f, key, title, cards.view_of(), "card")
     }
 }
@@ -275,14 +273,14 @@ fn library(mut a: App, mut f: Frame) {
     if a.tv.library is .None { note(mut a, mut f, "loading", DIM, "Loading your library…"); return }
     if a.tv.order.len() == 0 { note(mut a, mut f, "empty", DIM, "Nothing saved here yet."); return }
     let cards: Vec<bloodstremio.core.Card> = []
-    if a.tv.library is .Some(all) { for i in a.tv.order { cards.push(bloodstremio.core.copy_card(all[i])) } }
+    if a.tv.library is .Some(all) { for i in a.tv.order { cards.push(all[i].clone()) } }
     grid(mut a, mut f, cards.view_of(), "card")
 }
 
 fn title_page(mut a: App, mut f: Frame) {
     let inner = a.width - EDGE * 2.0
     let t = a.tv.title
-    let card = if t.page is .Some(p) { bloodstremio.core.copy_card(p.card) } else { bloodstremio.core.copy_card(t.card) }
+    let card = if t.page is .Some(p) { p.card.clone() } else { t.card.clone() }
     header(mut a, mut f, card.name, true)
     if t.is_series() && !t.sources_for.is_empty() { sources(mut a, mut f); return }
 
@@ -440,15 +438,6 @@ fn row(mut a: App, mut b: Block, y: f32, name: str, value: str, act: str, n: i64
     hit(mut a, b, 0.0, y, a.width, 52.0, act, n)
 }
 
-fn model_name(status: str) -> str {
-    match status {
-        "ready" => "Ready"
-        "loading" => "Downloading…"
-        "download" => "Tap to download"
-        _ => "Not on this phone"
-    }
-}
-
 fn settings_tab(mut a: App, mut f: Frame) {
     header(mut a, mut f, "Settings", false)
     let b = Block { id: "settings" }
@@ -476,9 +465,6 @@ fn settings_tab(mut a: App, mut f: Frame) {
     let high = text_height(about, a.width - EDGE * 2.0, 12.0)
     lines(mut b, EDGE, y - 4.0, a.width - EDGE * 2.0, 12.0, FAINT, 4, about)
     y += high + 6.0
-    row(mut a, mut b, y, "Gemini Nano", model_name(a.model), if a.model == "download" { "load" } else if a.model == "ready" { "trial" } else { "" }, 0)
-    y += 52.0
-    if a.model == "ready" { line(mut b, EDGE, y - 8.0, a.width - EDGE * 2.0, 12.0, 0, FAINT, 0, "Tap it to test what it understands.") ; y += 16.0 }
     box(mut b, EDGE, y + 6.0, a.width - EDGE * 2.0, 1.0, 0.0, CHIP)
     y += 14.0
     for i in 0..bloodstremio.core.SETTINGS {
@@ -517,29 +503,8 @@ fn confirm_page(mut a: App, mut f: Frame) {
 
 fn choose_page(mut a: App, mut f: Frame) {
     header(mut a, mut f, "Which one?", true)
-    let cards: Vec<bloodstremio.core.Card> = []
-    for c in a.choices { cards.push(bloodstremio.core.copy_card(c)) }
+    let cards = a.choices.clone()
     grid(mut a, mut f, cards.view_of(), "choice")
-}
-
-fn trial_page(mut a: App, mut f: Frame) {
-    header(mut a, mut f, "Model test", true)
-    let inner = a.width - EDGE * 2.0
-    let all = trials()
-    let right: u64 = 0
-    for m in a.marks { if m.is_empty() { right += 1 } }
-    let b = Block { id: "trial" }
-    line(mut b, EDGE, 6.0, inner, 15.0, 1, TEXT, 0, "$right of ${a.marks.len()} understood, ${all.len()} sentences")
-    let y: f32 = 38.0
-    for i in 0..a.marks.len() {
-        let ok = a.marks[i].is_empty()
-        box(mut b, EDGE, y + 5.0, 8.0, 8.0, 4.0, if ok { GOOD } else { accent(a) })
-        lines(mut b, EDGE + 18.0, y, inner - 18.0, 14.0, TEXT, 2, all[i].said)
-        y += 40.0
-        if !ok { lines(mut b, EDGE + 18.0, y - 4.0, inner - 18.0, 12.0, FAINT, 2, "got ${a.marks[i]}, wanted ${all[i].want}") ; y += 30.0 }
-    }
-    b.height = y + 16.0
-    f.blocks.push(move b)
 }
 
 /// How tall `t` draws at `size` in `w`, near enough: a little generous.
@@ -676,7 +641,6 @@ pub fn App.frame(mut a: App) -> Frame {
         signin(mut a, mut f)
     } else {
         if a.page is .Choose { f.screen = "choose"; choose_page(mut a, mut f) }
-        else if a.page is .Trial { f.screen = "trial"; trial_page(mut a, mut f) }
         else if a.page is .Rows { f.screen = "rows"; rows_page(mut a, mut f) }
         else if a.in_title() {
             f.screen = "title ${a.tv.title.card.id} ${a.tv.title.sources_for}"
@@ -698,13 +662,8 @@ pub fn App.frame(mut a: App) -> Frame {
     }
     f.back = a.wants_back()
     f.cast = a.saved.name.clone()
-    for e in a.effects { f.effects.push(copy_effect(e)) }
-    a.effects = []
+    f.effects = std.mem.take(mut a.effects)
     f
-}
-
-fn copy_effect(e: Effect) -> Effect {
-    Effect { op: e.op.clone(), line: e.line.clone(), host: e.host.clone(), port: e.port, fingerprint: e.fingerprint.clone(), text: e.text.clone() }
 }
 
 fn found_hit(a: App, block: str, x: f32, y: f32) -> (str, i64) {
@@ -722,7 +681,7 @@ fn found_hit(a: App, block: str, x: f32, y: f32) -> (str, i64) {
 
 fn shown_card(a: App, n: i64) -> Option<bloodstremio.core.Card> {
     if n < 0 || n.to_u64() >= a.shown.len() { return .None }
-    .Some(bloodstremio.core.copy_card(a.shown[n.to_u64()]))
+    .Some(a.shown[n.to_u64()].clone())
 }
 
 fn hold(mut a: App, block: str, x: f32, y: f32) {
@@ -770,7 +729,7 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
             if n.to_u64() < actions.len() {
                 a.holding = false
                 if actions[n.to_u64()] is .Open {
-                    let card = bloodstremio.core.copy_card(a.tv.held)
+                    let card = a.tv.held.clone()
                     a.open(card, false)
                 } else {
                     bloodstremio.core.act(mut a.tv, actions[n.to_u64()])
@@ -839,7 +798,6 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
             let rows = a.tv.home_rows()
             if n.to_u64() < rows.len() { bloodstremio.core.toggle_row(mut a.tv, rows[n.to_u64()].key.clone()) }
         }
-        "trial" => start_trials(mut a)
         "smart" => if a.smart() {
             a.agent.setup.on = false
             close_agent(mut a)
@@ -859,7 +817,6 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
         "confirm" => agent_confirm(mut a, true)
         "cancel" => agent_confirm(mut a, false)
         "close_agent" => close_agent(mut a)
-        "load" => effect(mut a, "load_model")
         "back30" => control(mut a, "seek", -30)
         "forward30" => control(mut a, "seek", 30)
         "pause" => control(mut a, "pause", 0)

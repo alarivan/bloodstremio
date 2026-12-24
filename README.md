@@ -6,6 +6,11 @@
 > no content and no addons: it shows what the addons in your own account return, and what you watch
 > through them is your responsibility.
 
+[![The Bloodstremio demo](screenshots/demo-poster.jpg)](screenshots/demo.mp4)
+
+**[▶ Watch the demo](screenshots/demo.mp4)** (50 seconds, sound on). Its titles and artwork are our own 3D
+sketches.
+
 ## What you get
 
 - **On the TV:** Continue Watching, upcoming episodes, your addons' catalogs, search and your library,
@@ -113,11 +118,10 @@ The first time, Android asks you to let Bloodstremio install apps.
 
 - It talks to Stremio, the addons in your account and the video and image hosts they point to, GitHub
   (updates) and, to find intros and credits, TheIntroDB, IntroDB, AniSkip and Kitsu (they get the
-  title's id and episode number). The phone uses Google Play services to scan codes and for Gemini Nano.
+  title's id and episode number). The phone uses Google Play services to scan codes.
 - Unless you turn on [smarter mode](#smarter-mode), sentences you type are understood on the phone itself,
-  by simple rules or Gemini Nano. Titles it has
-  to search for go to your addons. The microphone button keeps the audio on the phone: Hex or Android's
-  on-device recognizer turns it into text.
+  by simple rules. Titles it has to search for go to your addons. The microphone button keeps the audio
+  on the phone: Hex or Android's on-device recognizer turns it into text.
 - The TV listens on your network only while a phone is paired or being paired. The connection is encrypted and tied to
   the code you scanned. A paired phone can play, control playback, show titles and screens and change
   playback and look settings; it cannot touch the account, pairing or updates. **Settings →

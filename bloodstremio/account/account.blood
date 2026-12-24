@@ -10,7 +10,8 @@ const CREDITS_PERCENT: u64 = 90
 pub struct Play {
     /// `tt123:1:2` for an episode, the title's id for a movie.
     pub video_id: str
-    /// A series' video ids in Cinemeta / meta order; empty for a movie. Needed for watched marks.
+    /// A series' video ids in Stremio's order (season, episode; specials last), which watched marks
+    /// are stored in; empty for a movie.
     pub videos: Vec<str>
     pub position_ms: u64
     pub duration_ms: u64
@@ -292,40 +293,4 @@ fn mark_bit(state: std.json.Cursor, videos: [str], video_id: str, watched: bool)
     }
     if !found { return .None }
     .Some(text("watched", encode_watched(bits.view_of(), videos)))
-}
-
-// ---- episode order -----------------------------------------------------------------------------
-
-pub struct Video {
-    pub id: str
-    pub season: u64
-    pub episode: u64
-}
-
-/// The `videos` list the functions above take: Stremio's order (season, episode; specials last),
-/// which watched marks are stored in.
-pub fn video_order(videos: [Video]) -> Vec<str> {
-    let taken: Vec<bool> = []
-    for _ in videos { taken.push(false) }
-    let out: Vec<str> = []
-    for _ in 0..videos.len() {
-        let best: Option<u64> = .None
-        for i in 0..videos.len() {
-            if taken[i] { continue }
-            match best {
-                .Some(b) => if before(videos[i].season, videos[i].episode, videos[b].season, videos[b].episode) { best = .Some(i) }
-                .None => best = .Some(i)
-            }
-        }
-        let .Some(next) = best else { break }
-        taken[next] = true
-        out.push(videos[next].id.clone())
-    }
-    out
-}
-
-fn before(season: u64, episode: u64, other_season: u64, other_episode: u64) -> bool {
-    let a = if season == 0 { std.u64.MAX } else { season }
-    let b = if other_season == 0 { std.u64.MAX } else { other_season }
-    a < b || (a == b && episode < other_episode)
 }

@@ -82,21 +82,29 @@ pub fn App.column(s: App, r: Row) -> u64 {
     std.num.min(at, r.cards.len() - 1)
 }
 
-/// Accent presets; the first is the default. Names are what `--es accent` takes.
 /// The red of blood-lang.org.
 pub const DEFAULT_ACCENT: u32 = 0xDC1F3AFF
 
+struct Accent {
+    name: str
+    label: str
+    color: u32
+}
+
+/// Accent presets in the order the settings turn them; names are what `--es accent` takes.
+const ACCENTS: [Accent; 7] = [
+    Accent { name: "blood", label: "Blood", color: DEFAULT_ACCENT },
+    Accent { name: "violet", label: "Violet", color: 0x8A5AF7FF },
+    Accent { name: "blue", label: "Blue", color: 0x3B82F6FF },
+    Accent { name: "teal", label: "Teal", color: 0x14B8A6FF },
+    Accent { name: "amber", label: "Amber", color: 0xF59E0BFF },
+    Accent { name: "pink", label: "Pink", color: 0xEC4899FF },
+    Accent { name: "silver", label: "Silver", color: 0xDCDCE8FF },
+]
+
 pub fn accent_named(name: str) -> Option<u32> {
-    match name {
-        "blood" => .Some(DEFAULT_ACCENT)
-        "violet" => .Some(0x8A5AF7FF)
-        "blue" => .Some(0x3B82F6FF)
-        "teal" => .Some(0x14B8A6FF)
-        "silver" => .Some(0xDCDCE8FF)
-        "amber" => .Some(0xF59E0BFF)
-        "pink" => .Some(0xEC4899FF)
-        _ => .None
-    }
+    for a in ACCENTS { if a.name == name { return .Some(a.color) } }
+    .None
 }
 
 /// Puts `order` back in step with the library, type and sort.
@@ -122,20 +130,6 @@ pub fn set_filter(mut s: App, kind: str) {
     s.filter = kind.clone()
     s.pick = 0
     reorder(mut s)
-}
-
-pub const PRESETS: u64 = 7
-
-pub fn preset(i: u64) -> str {
-    match i {
-        1 => "violet"
-        2 => "blue"
-        3 => "teal"
-        4 => "amber"
-        5 => "pink"
-        6 => "silver"
-        _ => "blood"
-    }
 }
 
 /// The switch's stops, left to right: Search, Home, Library and the settings gear.
@@ -221,7 +215,7 @@ fn press_library(mut s: App, key: Key) {
         // The last, shorter row takes focus from any column.
         .Down => if s.pick / COLS < (count - 1) / COLS { s.pick = std.num.min(s.pick + COLS, count - 1) }
         .Ok => if s.library is .Some(all) {
-            let card = copy_card(all[s.order[s.pick]])
+            let card = all[s.order[s.pick]].clone()
             s.show_title(card, false, "")
         }
         .Back => if s.pick > 0 { s.pick = 0 } else { s.screen = .Home }
@@ -296,7 +290,7 @@ pub fn App.press(mut s: App, key: Key) -> bool {
         .Up => if s.row > 0 { s.row -= 1 } else { s.bar = .Some(.Home) }
         .Down => if s.row + 1 < s.rows.len() { s.row += 1 }
         .Ok => {
-            let card = copy_card(s.rows[s.row].cards[col])
+            let card = s.rows[s.row].cards[col].clone()
             let resume = s.rows[s.row].key == CONTINUE_KEY
             s.show_title(card, resume, "")
         }
@@ -406,7 +400,7 @@ pub fn App.update(mut s: App, move u: Update) {
     for i in 0..u.rows.len() { insert_row(mut s, pull_row(mut u.rows, i)) }
     for m in u.metas {
         let key = m.id.clone()
-        s.metas.insert(move key, copy_card(m))
+        s.metas.insert(move key, m.clone())
     }
     s.row = 0
     if s.moved {
@@ -475,19 +469,6 @@ fn insert_row(mut s: App, move r: Row) {
     s.rows = move out
 }
 
-pub fn copy_card(c: Card) -> Card {
-    let genres: Vec<str> = []
-    for g in c.genres { genres.push(g.clone()) }
-    Card {
-        id: c.id.clone(), kind: c.kind.clone(), name: c.name.clone(), poster: c.poster.clone()
-        background: c.background.clone(), description: c.description.clone(), runtime: c.runtime.clone()
-        year: c.year.clone(), rating: c.rating.clone(), genres: move genres, progress: c.progress, badge: c.badge
-        video: c.video.clone(), position: c.position, duration: c.duration
-        episode: c.episode.clone(), label: c.label.clone(), cinema: c.cinema
-        last_watched: c.last_watched.clone(), times_watched: c.times_watched, created: c.created.clone()
-    }
-}
-
 /// Transferring a row must not copy its posters and descriptions on every cached catalog update.
 pub fn pull_row(mut rows: Vec<Row>, i: u64) -> Row {
     std.mem.replace(mut rows[i], Row { key: "", title: "" })
@@ -508,9 +489,7 @@ pub fn App.wants_back(s: App) -> bool {
 /// What the platform is to do now: the screens' requests, and the details of titles the hero needs
 /// now or after the next presses right, each asked for once.
 pub fn App.take_effects(mut s: App) -> Vec<Effect> {
-    let out: Vec<Effect> = []
-    for e in s.effects { out.push(copy_effect(e)) }
-    s.effects = []
+    let out = std.mem.take(mut s.effects)
     if !(s.screen is .Home) || s.row >= s.rows.len() { return out }
     let col = s.col()
     let cards = s.rows[s.row].cards.len()
@@ -523,12 +502,4 @@ pub fn App.take_effects(mut s: App) -> Vec<Effect> {
         s.asked.insert(c.id.clone())
     }
     out
-}
-
-fn copy_effect(e: Effect) -> Effect {
-    Effect {
-        op: e.op.clone(), kind: e.kind.clone(), id: e.id.clone(), video: e.video.clone(), url: e.url.clone()
-        label: e.label.clone(), position: e.position, addon: e.addon.clone(), binge: e.binge.clone()
-        poster: e.poster.clone()
-    }
 }

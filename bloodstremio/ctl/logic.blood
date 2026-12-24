@@ -34,54 +34,27 @@ pub fn video_id(title: str, episode: Option<Episode>) -> str {
     }
 }
 
-/// The first episode after `current`; season 0 holds specials and is never "next".
-pub fn next_after(episodes: [Episode], current: Episode) -> Option<Episode> {
-    let best: Option<Episode> = .None
-    for e in episodes {
-        if e.season == 0 || !later(e, current) { continue }
-        match best {
-            .Some(b) => if later(b, e) { best = .Some(e) }
-            .None => best = .Some(e)
+/// The first episode after `current` in `videos`, which are in a title page's order; season 0 holds
+/// specials and is never "next".
+pub fn next_after(videos: [bloodstremio.core.Episode], current: Episode) -> Option<Episode> {
+    for v in videos {
+        if v.season > 0 && (v.season > current.season || (v.season == current.season && v.number > current.number)) {
+            return .Some(Episode { season: v.season, number: v.number })
         }
     }
-    best
-}
-
-fn later(a: Episode, b: Episode) -> bool {
-    a.season > b.season || (a.season == b.season && a.number > b.number)
-}
-
-/// One playable stream an addon offers.
-pub struct Source {
-    pub addon: str
-    pub binge: str
-    pub name: str
-    pub detail: str
-    /// The file name the addon reports, `""` when none.
-    pub file: str
-    pub url: str
+    .None
 }
 
 /// Which source to play: the one matching what the viewer chose before (same addon and
 /// `bingeGroup`), or the addon's own first pick when nothing was chosen. `.None` when the chosen
 /// source has no match, so the caller asks instead of switching quality silently.
-pub fn choose(sources: [Source], addon: str, binge: str) -> Option<u64> {
+pub fn choose(sources: [bloodstremio.core.Source], addon: str, binge: str) -> Option<u64> {
     if addon == "" { return if sources.len() > 0 { .Some(0) } else { .None } }
     if binge == "" { return .None }
     for i in 0..sources.len() {
         if sources[i].addon == addon && sources[i].binge == binge { return .Some(i) }
     }
     .None
-}
-
-/// Whether an addon's `stream` resource covers a title.
-pub fn serves(types: [str], prefixes: [str], kind: str, id: str) -> bool {
-    let kind_ok = false
-    for t in types { if t == kind { kind_ok = true } }
-    if !kind_ok { return false }
-    if prefixes.len() == 0 { return true }
-    for p in prefixes { if id.starts_with(p) { return true } }
-    false
 }
 
 /// One argument for the TV's shell.

@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -53,9 +52,9 @@ final class Options {
         return new ArrayList<>(all.isEmpty() ? Arrays.asList() : Arrays.asList(all.split("\n")));
     }
 
-    static JSONObject json(Context context) throws JSONException {
-        JSONObject out = new JSONObject().put("hidden", new JSONArray(hidden(context)));
-        for (String name : new String[] {"autoplay", "skip", "audio", "subtitles", "links", "email"}) out.put(name, get(context, name));
-        return out;
+    static JSONObject json(Context context) {
+        return Stremio.object("hidden", new JSONArray(hidden(context)), "autoplay", get(context, "autoplay"),
+                "skip", get(context, "skip"), "audio", get(context, "audio"), "subtitles", get(context, "subtitles"),
+                "links", get(context, "links"), "email", get(context, "email"));
     }
 }

@@ -1,9 +1,7 @@
-/// What a sentence asks for. Common commands are read here, instantly; the rest goes to the phone's
-/// model, whose answer is read into the same `Command` and nothing else.
+/// What a sentence asks for. Common commands are read here, instantly.
 namespace bloodstremio.phone.core
 
-/// One thing to do. `do` is one of `ACTIONS`; the other fields are what it takes.
-@derive(std.Json)
+/// One thing to do: `do` names it, the other fields are what it takes.
 pub struct Command {
     pub do: str = "unknown"
     pub title: str = ""
@@ -13,8 +11,6 @@ pub struct Command {
     /// A subtitle or audio language, or `off`.
     pub language: str = ""
 }
-
-const ACTIONS: [str; 15] = ["play", "open", "search", "pause", "resume", "stop", "next", "previous", "skip", "forward", "back", "subtitles", "audio", "home", "library"]
 
 /// Lowercase words with no punctuation, one space apart. `:` and `'` stay: they are in titles.
 pub fn normalize(text: str) -> str {
@@ -111,7 +107,7 @@ fn tail(words: [str], from: u64) -> Vec<str> {
     out
 }
 
-/// The command a sentence plainly says, or `None` to ask the model.
+/// The command a sentence plainly says, or `None` when it says none.
 pub fn understand(text: str) -> Option<Command> {
     let all = normalize(text)
     match all {
@@ -171,65 +167,6 @@ pub fn understand(text: str) -> Option<Command> {
     .None
 }
 
-/// Kept to its own line and quotes, so it adds no lines of its own to the prompt.
-fn inline(text: str) -> str { text.replace("\n", " ").replace("\"", "'") }
-
-/// What the model is told. `titles` are what is in Continue Watching, so "that hospital show" can be
-/// named; the model only ever picks a command.
-pub fn prompt(text: str, titles: [str]) -> str {
-    let known = ""
-    for i in 0..std.num.min(titles.len(), 30) {
-        if i > 0 { known.push("; ") }
-        known.push(inline(titles[i]))
-    }
-    let asked = inline(text)
-    let out = "You control a TV. Answer with one JSON object and nothing else.\n"
-    out.push("Fields: \"do\" is one of play, open, search, pause, resume, stop, next, previous, skip, forward, back, subtitles, audio, home, library, unknown. ")
-    out.push("\"title\" is the movie or series. \"season\" and \"episode\" are numbers, 0 if not said. \"seconds\" is for forward and back. \"language\" is a two letter code or off.\n")
-    out.push("play starts it, open only shows it, search is for finding something new.\n")
-    out.push("Titles the viewer is watching: $known\n")
-    out.push("When the request means one of those, copy its title exactly.\n")
-    out.push("Request: \"$asked\"")
-    out
-}
-
-/// The first JSON object in the text that reads as a command; braces in prose or titles are not it.
-fn first_command(text: str) -> Option<Command> {
-    let bytes = std.bytes.of_str(text)
-    for i in 0..text.len() {
-        if text.byte(i) != '{' { continue }
-        try {
-            let object = std.json.Cursor.new(bytes.view_of()[i..]).raw()?
-            return .Some(std.json.decode<Command>(std.text.from_utf8_slice(object) ?? "")?)
-        } catch {
-            std.json.Bad { .. } => {}
-        }
-    }
-    .None
-}
-
-/// The model's answer: the first JSON object in it, held to the known actions.
-pub fn read_answer(answer: str) -> Option<Command> {
-    let .Some(c) = first_command(answer) else { return .None }
-    let known = false
-    for a in ACTIONS { if a == c.do { known = true } }
-    if !known || c.title.len() > 100 || c.season > 1000 || c.episode > 10000 { return .None }
-    let needs_title = c.do == "play" || c.do == "open" || c.do == "search"
-    if (c.do == "open" || c.do == "search") && c.title.is_empty() { return .None }
-    if !needs_title { c.title = "" }
-    if c.do == "forward" || c.do == "back" {
-        if c.seconds <= 0 { c.seconds = 30 }
-        if c.seconds > 36000 { return .None }
-    }
-    if c.do == "subtitles" || c.do == "audio" {
-        let code = language_code(c.language.lower())
-        if !code.is_empty() { c.language = code }
-        let ok = c.language == "off" || (c.language.len() == 2 && c.language.byte(0) >= 'a' && c.language.byte(0) <= 'z' && c.language.byte(1) >= 'a' && c.language.byte(1) <= 'z')
-        if !ok { return .None }
-    }
-    .Some(move c)
-}
-
 fn bare(s: str) -> str { if s.starts_with("the ") { s[4..s.len()].clone() } else { s.clone() } }
 
 /// How well a title answers to what was said: 0 not at all, 100 exactly.
@@ -248,49 +185,4 @@ pub fn score(name: str, said: str) -> u64 {
         if !found { return 0 }
     }
     70
-}
-
-/// A sentence and the command it should give, for checking a model on the phone.
-pub struct Trial {
-    pub said: str
-    pub want: str
-}
-
-pub const TRIAL_TITLES: [str; 4] = ["The Pitt", "Bad Monkey", "The Gilded Age", "Dune: Part Two"]
-
-/// A command in one line, to compare.
-pub fn summary(c: Command) -> str {
-    let out = c.do.clone()
-    if !c.title.is_empty() { out.push(" ${normalize(c.title)}") }
-    if c.season > 0 || c.episode > 0 { out.push(" s${c.season}e${c.episode}") }
-    if c.do == "forward" || c.do == "back" { out.push(" ${c.seconds}") }
-    if !c.language.is_empty() && (c.do == "subtitles" || c.do == "audio") { out.push(" ${c.language}") }
-    out
-}
-
-fn trial(said: str, want: str) -> Trial { Trial { said: said.clone(), want: want.clone() } }
-
-pub fn trials() -> Vec<Trial> {
-    [
-        trial("put on that hospital show", "play the pitt"),
-        trial("I want to keep watching the monkey one", "play bad monkey"),
-        trial("play the second Dune", "play dune: part two"),
-        trial("start the period drama about rich people in New York", "play the gilded age"),
-        trial("play season 2 episode 5 of The Pitt", "play the pitt s2e5"),
-        trial("show me the page for Bad Monkey", "open bad monkey"),
-        trial("look for something with aliens", "search aliens"),
-        trial("find me Breaking Bad", "search breaking bad"),
-        trial("hold on a second", "pause"),
-        trial("okay keep going", "resume"),
-        trial("turn it off", "stop"),
-        trial("on to the next one", "next"),
-        trial("I missed that, go back a bit", "back 30"),
-        trial("jump ahead two minutes", "forward 120"),
-        trial("get past the opening credits", "skip"),
-        trial("I can't understand them, put words on the screen in English", "subtitles en"),
-        trial("no more subtitles please", "subtitles off"),
-        trial("switch the voices to Japanese", "audio ja"),
-        trial("take me to my saved shows", "library"),
-        trial("go to the main screen", "home"),
-    ]
 }

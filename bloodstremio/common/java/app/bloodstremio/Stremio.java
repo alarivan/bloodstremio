@@ -45,15 +45,20 @@ final class Stremio {
         return Instant.now().truncatedTo(ChronoUnit.MILLIS).toString();
     }
 
-    /** A JSON parameter for an op. */
-    static byte[] about(Object... pairs) {
+    /** An object of name, value pairs. */
+    static JSONObject object(Object... pairs) {
         try {
             JSONObject o = new JSONObject();
             for (int i = 0; i < pairs.length; i += 2) o.put((String) pairs[i], pairs[i + 1]);
-            return bytes(o.toString());
+            return o;
         } catch (JSONException e) {
             throw new IllegalArgumentException(e);
         }
+    }
+
+    /** A JSON parameter for an op, or an update for the screen. */
+    static byte[] about(Object... pairs) {
+        return bytes(object(pairs).toString());
     }
 
     // The account's addons and what they serve, from the last refresh: it holds addon URLs, so it

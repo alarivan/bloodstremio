@@ -10,7 +10,6 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -27,7 +26,6 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
-import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Util;
 import androidx.media3.common.Player;
@@ -55,9 +53,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -66,16 +62,14 @@ import java.util.concurrent.Executors;
  * the {@code app.bloodstremio.tv.CONTROL} broadcast. {@code player.json} reports what it is doing:
  * {@code adb shell cat /sdcard/Android/data/app.bloodstremio.tv/files/player.json}.
  *
- * <p>Extras: {@code url}, {@code title}, {@code id} (the video), {@code position}, {@code subtitle} (a
- * file to add); with {@code meta} and {@code type} progress goes to the account and a series gets its
- * next episode, played from the source matching {@code addon} and {@code binge}. {@code next_url},
- * {@code next_title} and {@code next_id} queue the next video by hand; {@code skips}
- * ({@code intro:5-20,recap:25-40,credits:570-596}, seconds) replaces the looked-up segments.
+ * <p>Extras: {@code url}, {@code title}, {@code id} (the video), {@code position}; with {@code meta} and
+ * {@code type} progress goes to the account and a series gets its next episode, played from the source
+ * matching {@code addon} and {@code binge}.
  *
  * <p>Settings, as extras or as {@code cmd} with {@code --es value}: {@code sub_size}
  * small|medium|large|xlarge, {@code sub_style} outline|shadow|box, {@code sub_lang} off|auto|language,
  * {@code audio_lang} auto|language. The last two are remembered for this show. Other commands:
- * pause, resume, stop, seek and seekby ({@code --el ms}), next, previous, overlay, skip, cancelnext.
+ * pause, resume, stop, seekby ({@code --el ms}), next, previous, skip.
  *
  * <p>Remote with the controls away: OK presses the skip or next button if there is one, else pauses
  * and brings the controls; left/right seek; up subtitles, down audio. With the controls up the arrows
@@ -104,7 +98,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     boolean started;
     private Progress progress;
     private int sinceReport, sincePush;
-    private String queuedUrl = "", queuedTitle = "", queuedId = "";
     private boolean switching;
     private PlayerPrefs prefs;
     private PlayerSkips skips;
@@ -120,8 +113,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private long countLeft, countEnd;
     /** The remembered tracks are still to be picked out of this video's. */
     private boolean restore;
-    /** A subtitle file was added by name: no remembered subtitle track takes its place. */
-    private boolean addedSubtitle;
     private final Runnable countdownDone = () -> {
         countEnd = 0;
         counting = false;
@@ -168,19 +159,14 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             case "pause": player.pause(); break;
             case "resume": player.play(); break;
             case "stop": finish(); break;
-            case "seek": seekTo(ms); break;
             case "seekby": seekTo(player.getCurrentPosition() + ms); break;
             case "next": playEpisode(true); break;
             case "previous": playEpisode(false); break;
-            case "overlay": toggleOverlay(); break;
             case "skip": if (skipTo >= 0) act(); break;
-            // Also ahead of time: this episode then ends without going on.
-            case "cancelnext": cancelNext(); break;
             default:
                 boolean known = setting(cmd, value);
                 if (!known) Log.w(TAG, "unknown cmd or value " + cmd);
                 chooseTracks();
-                writeState();
                 return known;
         }
         return true;
@@ -333,7 +319,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         String[] option = overlay.option();
         if (option != null) {
             setting(option[0], option[1]);
-            writeState();
             return;
         }
         int kind = overlay.pickedType();
@@ -358,9 +343,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         type = text(intent, "type");
         addon = text(intent, "addon");
         binge = text(intent, "binge");
-        queuedUrl = text(intent, "next_url");
-        queuedTitle = text(intent, "next_title");
-        queuedId = text(intent, "next_id");
         error = null;
         switching = false;
         main.removeCallbacks(countdownDone);
@@ -371,28 +353,17 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         countEnd = 0;
         skipTo = -1;
         skips = new PlayerSkips();
-        overlay.reset(title, type.equals("series") || !queuedUrl.isEmpty());
+        overlay.reset(title, type.equals("series"));
         if (url.isEmpty()) {
             error = "no url";
             writeState();
             finish();
             return;
         }
-        MediaItem.Builder item = new MediaItem.Builder().setUri(url);
-        String subtitle = text(intent, "subtitle");
-        if (!subtitle.isEmpty()) {
-            item.setSubtitleConfigurations(Collections.singletonList(
-                    new MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle))
-                            .setMimeType(subtitleType(subtitle))
-                            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                            // Asked for by name, so it counts as the preferred language.
-                            .setLanguage("en")
-                            .build()));
-        }
         for (String name : new String[] {"sub_size", "sub_style", "sub_lang", "audio_lang"}) {
             if (intent.hasExtra(name) && !setting(name, text(intent, name))) Log.w(TAG, "bad " + name);
         }
-        player.setMediaItem(item.build(), intent.getLongExtra("position", 0));
+        player.setMediaItem(MediaItem.fromUri(url), intent.getLongExtra("position", 0));
         chooseTracks();
         player.prepare();
         player.play();
@@ -401,10 +372,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             if (!binge.isEmpty()) Account.choose(this, meta, addon, binge);
         }
         sinceReport = sincePush = 0;
-        String spec = text(intent, "skips");
         PlayerSkips wanted = skips;
-        if (!spec.isEmpty()) skips.set(spec);
-        else skips.fetch(id, net, () -> {
+        skips.fetch(id, net, () -> {
             if (wanted == skips) tick();
         });
         flash();
@@ -427,16 +396,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     private void tick() {
         long duration = duration(), position = player.getCurrentPosition();
-        Progress.Episode neighbour = progress == null ? null : progress.next;
-        String nextName = !queuedUrl.isEmpty() ? queuedTitle : neighbour != null ? neighbour.label : null;
+        String nextName = progress == null || progress.next == null ? null : progress.next.label;
         boolean due = false;
         if (nextName != null && duration > 0 && !switching && !cancelled) {
             long credits = skips.start(PlayerSkips.CREDITS, duration);
             long from = credits >= 0 ? credits : duration - NEAR_END_MS;
             due = from > 0 && position >= from;
         }
-        boolean wasCounting = counting, wasOffering = offering;
-        long wasSkipTo = skipTo;
         offering = due && !autoplay;
         if ((due && autoplay) != counting) {
             main.removeCallbacks(countdownDone);
@@ -461,9 +427,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         overlay.action(label, counting ? nextName : null);
         updateCountdown();
-        overlay.position(player, duration, !queuedUrl.isEmpty() || progress != null && progress.previous != null,
+        overlay.position(player, duration, progress != null && progress.previous != null,
                 nextName != null, progress == null || progress.current == null ? null : progress.current.label);
-        if (counting != wasCounting || offering != wasOffering || skipTo != wasSkipTo) writeState();
     }
 
     /** Runs only while the video does and no panel is being read. */
@@ -491,17 +456,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private void cancelNext() {
         cancelled = true;
         tick();
-        writeState();
     }
 
     /** The next or previous episode from the same release; without it, the title screen's sources. */
     private void playEpisode(boolean forward) {
         if (switching) return;
-        if (forward && !queuedUrl.isEmpty()) {
-            load(new Intent().putExtra("url", queuedUrl).putExtra("title", queuedTitle).putExtra("id", queuedId)
-                    .putExtra("meta", meta).putExtra("type", type));
-            return;
-        }
         Progress.Episode next = progress == null ? null : forward ? progress.next : progress.previous;
         if (next == null) return;
         switching = true;
@@ -559,14 +518,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         return value == null ? "" : value;
     }
 
-    private static String subtitleType(String url) {
-        String path = String.valueOf(Uri.parse(url).getPath()).toLowerCase(Locale.ROOT);
-        if (path.endsWith(".vtt")) return MimeTypes.TEXT_VTT;
-        if (path.endsWith(".ass") || path.endsWith(".ssa")) return MimeTypes.TEXT_SSA;
-        if (path.endsWith(".ttml") || path.endsWith(".xml")) return MimeTypes.APPLICATION_TTML;
-        return MimeTypes.APPLICATION_SUBRIP;
-    }
-
     private void seekTo(long ms) {
         long duration = duration();
         if (duration > 0) ms = Math.min(ms, duration);
@@ -603,17 +554,12 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private void chooseTracks() {
         String show = PlayerPrefs.show(meta, id);
         String text = prefs.track(C.TRACK_TYPE_TEXT, show), audio = prefs.track(C.TRACK_TYPE_AUDIO, show);
-        // A subtitle file asked for by name wins over what was remembered.
-        addedSubtitle = player.getCurrentMediaItem() != null && player.getCurrentMediaItem().localConfiguration != null
-                && !player.getCurrentMediaItem().localConfiguration.subtitleConfigurations.isEmpty();
         // What this show remembers, else the settings' languages.
         String written = Options.get(this, "subtitles"), spoken = Options.get(this, "audio");
-        boolean none = !addedSubtitle && PlayerPrefs.OFF.equals(text == null ? written : text);
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                 .clearOverrides()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, none)
-                // A file asked for by name is labelled English, to be picked whatever the settings say.
-                .setPreferredTextLanguages(addedSubtitle ? new String[] {"en"} : languages(text, written))
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, PlayerPrefs.OFF.equals(text == null ? written : text))
+                .setPreferredTextLanguages(languages(text, written))
                 .setPreferredAudioLanguages(languages(audio, spoken))
                 .build());
         restore = true;
@@ -638,7 +584,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         TrackSelectionParameters.Builder params = player.getTrackSelectionParameters().buildUpon();
         for (int kind : new int[] {C.TRACK_TYPE_TEXT, C.TRACK_TYPE_AUDIO}) {
             String remembered = prefs.track(kind, show);
-            if (remembered == null || remembered.equals(PlayerPrefs.OFF) || kind == C.TRACK_TYPE_TEXT && addedSubtitle) continue;
+            if (remembered == null || remembered.equals(PlayerPrefs.OFF)) continue;
             search:
             for (Tracks.Group group : tracks.getGroups()) {
                 if (group.getType() != kind) continue;
@@ -784,11 +730,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         else if (repeat % 5 == 0) seekTo(player.getCurrentPosition() + direction * 30_000L);
     }
 
-    private void toggleOverlay() {
-        if (overlay.controls()) overlay.hide();
-        else flash();
-    }
-
     private void toggle() {
         if (player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED) player.pause();
         else if (player.getPlaybackState() == Player.STATE_ENDED) { player.seekTo(0); player.play(); }
@@ -818,7 +759,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         // Ended while the next episode, already asked for, is still being looked up: wait for it.
         if (state == Player.STATE_ENDED && !switching) {
-            if (autoplay && !cancelled && (!queuedUrl.isEmpty() || progress != null && progress.next != null)) playEpisode(true);
+            if (autoplay && !cancelled && progress != null && progress.next != null) playEpisode(true);
             else finish();
         }
     }
@@ -885,8 +826,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 }
             }
             overlay.message(title + "\nThis TV cannot play the " + missing + " format");
+            writeState();
         }
-        writeState();
     }
 
     private void writeState() {
@@ -902,12 +843,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                     .put("duration", duration == C.TIME_UNSET ? 0 : duration)
                     .put("playing", player.isPlaying())
                     .put("ended", player.getPlaybackState() == Player.STATE_ENDED)
-                    .put("error", error == null ? JSONObject.NULL : error)
-                    .put("action", counting || offering ? "next" : skipTo >= 0 ? "skip" : JSONObject.NULL)
-                    .put("subtitle", selected(C.TRACK_TYPE_TEXT))
-                    .put("audio", selected(C.TRACK_TYPE_AUDIO))
-                    .put("sub_size", PlayerPrefs.SIZES[prefs.size()])
-                    .put("sub_style", PlayerPrefs.STYLES[prefs.style()]);
+                    .put("error", error == null ? JSONObject.NULL : error);
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
@@ -922,18 +858,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         if (!tmp.renameTo(new File(dir, "player.json"))) Log.w(TAG, "state not renamed");
     }
 
-    /** The language playing, "off" when there is none. */
-    private String selected(int kind) {
-        for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
-            for (int i = 0; group.getType() == kind && i < group.length; i++) {
-                if (!group.isTrackSelected(i)) continue;
-                String language = group.getTrackFormat(i).language;
-                return language == null ? "und" : language;
-            }
-        }
-        return "off";
-    }
-
     @Override protected void onStart() {
         super.onStart();
         started = true;
@@ -942,8 +866,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         Bundle now = new Bundle();
-        // A subtitle and skip times given by hand belong to the video they came with.
-        if (id.equals(text(getIntent(), "id")) && getIntent().getExtras() != null) now.putAll(getIntent().getExtras());
         now.putString("url", url);
         now.putString("title", title);
         now.putString("id", id);
@@ -951,9 +873,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         now.putString("type", type);
         now.putString("addon", addon);
         now.putString("binge", binge);
-        now.putString("next_url", queuedUrl);
-        now.putString("next_title", queuedTitle);
-        now.putString("next_id", queuedId);
         now.putLong("position", player.getCurrentPosition());
         out.putBundle("playing", now);
     }

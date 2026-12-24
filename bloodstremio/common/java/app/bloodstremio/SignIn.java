@@ -94,11 +94,6 @@ final class SignIn {
     }
 
     private void show(String code, String link, String qr, String note) {
-        try {
-            session.deliver(Stremio.bytes(new JSONObject().put("signin", new JSONObject().put("code", code)
-                    .put("link", link).put("qr", qr).put("note", note)).toString()));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        session.deliver(Stremio.about("signin", Stremio.object("code", code, "link", link, "qr", qr, "note", note)));
     }
 }

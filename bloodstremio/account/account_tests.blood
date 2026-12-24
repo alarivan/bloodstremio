@@ -93,13 +93,3 @@ test "absurd numbers from the account do not trap" {
     let _ = mark(bytes(item).view_of(), "", [], true, NOW)?
     let _ = progress(bytes(item).view_of(), play("tt1:1:1", 80000, false), NOW)?
 }
-
-test "episodes order by season and number, specials last" {
-    let ids = video_order([
-        Video { id: "s", season: 0, episode: 1 },
-        Video { id: "b", season: 2, episode: 1 },
-        Video { id: "a2", season: 1, episode: 2 },
-        Video { id: "a1", season: 1, episode: 1 },
-    ])
-    assert ids == ["a1", "a2", "b", "s"]
-}

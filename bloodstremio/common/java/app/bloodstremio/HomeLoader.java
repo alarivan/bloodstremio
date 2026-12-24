@@ -323,12 +323,8 @@ final class HomeLoader {
             return; // closed meanwhile
         }
         if (of != searches) return;
-        try {
-            session.deliver(bytes(new JSONObject().put("found", new JSONObject().put("query", query).put("done", true)
-                    .put("failed", broken || asked > 0 && failed == asked)).toString()));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        session.deliver(Stremio.about("found", Stremio.object("query", query, "done", true,
+                "failed", broken || asked > 0 && failed == asked)));
     }
 
     /** Fetches what the hero shows of a title. */

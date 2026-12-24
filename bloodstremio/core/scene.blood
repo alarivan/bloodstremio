@@ -700,7 +700,7 @@ fn first_row(at: u64, count: u64, visible: u64) -> u64 {
 
 fn title_screen(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
     let fixed = Group { id: FIXED }
-    let card = if t.page is .Some(p) { copy_card(p.card) } else { copy_card(t.card) }
+    let card = if t.page is .Some(p) { p.card.clone() } else { t.card.clone() }
     scene.backdrop = either(card.background, t.card.background)
     let y: f32 = 36.0
     let name = wrap(card.name, 384.0, 2) { word => measure(word, 28.0, BOLD) }

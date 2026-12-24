@@ -31,20 +31,6 @@ final class PlayerSkips {
     private final long[][] start = new long[SOURCES][3], end = new long[SOURCES][3];
     private boolean episode;
 
-    /** {@code intro:5-20,recap:25-40,credits:570-596} in seconds, instead of the sources. */
-    void set(String spec) {
-        for (String part : spec.split(",")) {
-            Matcher m = Pattern.compile("(intro|recap|credits):(\\d+)-(\\d+)").matcher(part.trim());
-            if (!m.matches()) {
-                Log.w(TAG, "segment not understood: " + part);
-                continue;
-            }
-            int kind = m.group(1).equals("intro") ? INTRO : m.group(1).equals("recap") ? RECAP : CREDITS;
-            start[0][kind] = Long.parseLong(m.group(2)) * 1000;
-            end[0][kind] = Long.parseLong(m.group(3)) * 1000;
-        }
-    }
-
     void fetch(String id, ExecutorService pool, Runnable arrived) {
         Matcher imdb = IMDB.matcher(id), anime = ANIME.matcher(id);
         if (imdb.matches()) {

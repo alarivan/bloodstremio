@@ -1,8 +1,5 @@
 package app.bloodstremio;
 
-import org.json.JSONException;
-import org.json.JSONObject;
-
 /** What the screen and the player share while the app runs: the account's loader, sign-in and updates. */
 final class Session {
     /** UI thread only. */
@@ -53,19 +50,11 @@ final class Session {
     }
 
     void showSettings() {
-        try {
-            deliver(Stremio.bytes(new JSONObject().put("settings", Options.json(host.activity())).toString()));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        deliver(Stremio.about("settings", Options.json(host.activity())));
     }
 
     void showAccent() {
-        try {
-            deliver(Stremio.bytes(new JSONObject().put("accent", Theme.accent(host.activity())).toString()));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        deliver(Stremio.about("accent", Theme.accent(host.activity())));
     }
 
     void accountChanged() {

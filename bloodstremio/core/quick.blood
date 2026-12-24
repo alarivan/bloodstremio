@@ -20,17 +20,17 @@ fn focused_card(s: App) -> Option<Card> {
     match s.screen {
         .Home => {
             if s.row >= s.rows.len() { return .None }
-            .Some(copy_card(s.rows[s.row].cards[s.col()]))
+            .Some(s.rows[s.row].cards[s.col()].clone())
         }
         .Library => {
             if s.chips || s.menu is .Some || s.pick >= s.order.len() { return .None }
-            if s.library is .Some(all) { return .Some(copy_card(all[s.order[s.pick]])) }
+            if s.library is .Some(all) { return .Some(all[s.order[s.pick]].clone()) }
             .None
         }
         .Search => {
             if !s.search.below || s.search.row >= s.search.rows.len() { return .None }
             let r = s.search.rows[s.search.row]
-            .Some(copy_card(r.cards[s.column(r)]))
+            .Some(r.cards[s.column(r)].clone())
         }
         .Title => .None
         .Settings => .None
@@ -52,7 +52,7 @@ pub fn App.open_quick(mut s: App) {
 }
 
 fn saved_card(s: App, id: str) -> Option<Card> {
-    if s.library is .Some(all) { for c in all { if c.id == id { return .Some(copy_card(c)) } } }
+    if s.library is .Some(all) { for c in all { if c.id == id { return .Some(c.clone()) } } }
     .None
 }
 
@@ -60,7 +60,7 @@ fn saved_card(s: App, id: str) -> Option<Card> {
 fn continuing(s: App, id: str) -> Option<Card> {
     for r in s.rows {
         if r.key != CONTINUE_KEY { continue }
-        for c in r.cards { if c.id == id { return .Some(copy_card(c)) } }
+        for c in r.cards { if c.id == id { return .Some(c.clone()) } }
     }
     .None
 }
@@ -105,7 +105,7 @@ pub fn act(mut s: App, action: Action) {
     match action {
         // Unlike a short OK on Continue Watching, the menu's Open never starts playing.
         .Open => {
-            let card = copy_card(s.held)
+            let card = s.held.clone()
             s.show_title(card, false, "")
         }
         .Watched => {
@@ -120,15 +120,14 @@ pub fn act(mut s: App, action: Action) {
         }
         .Add => {
             write(mut s, "add")
-            let card = copy_card(s.held)
-            let next: Vec<Card> = [move card]
-            if s.library is .Some(all) { for c in all { next.push(copy_card(c)) } }
+            let next: Vec<Card> = [s.held.clone()]
+            if s.library is .Some(all) { for c in all { next.push(c.clone()) } }
             take_library(mut s, move next)
         }
         .Remove => {
             write(mut s, "remove")
             let next: Vec<Card> = []
-            if s.library is .Some(all) { for c in all { if c.id != id { next.push(copy_card(c)) } } }
+            if s.library is .Some(all) { for c in all { if c.id != id { next.push(c.clone()) } } }
             take_library(mut s, move next)
         }
         .Dismiss => {
@@ -143,7 +142,7 @@ fn mark_library(mut s: App, id: str, times: u64) {
     let next: Vec<Card> = []
     if s.library is .Some(all) {
         for c in all {
-            let card = copy_card(c)
+            let card = c.clone()
             if card.id == id { card.times_watched = times }
             next.push(move card)
         }
@@ -163,7 +162,7 @@ fn drop_continuing(mut s: App, id: str) {
         if r.key != CONTINUE_KEY { continue }
         found = true
         kept.title = r.title.clone()
-        for c in r.cards { if c.id != id { kept.cards.push(copy_card(c)) } }
+        for c in r.cards { if c.id != id { kept.cards.push(c.clone()) } }
     }
     if !found { return }
     let focused = if s.row < s.rows.len() { s.rows[s.row].key.clone() } else { "" }

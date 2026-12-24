@@ -73,7 +73,7 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
         }
         9 => {
             let at = about(p)?
-            update_json(Update { sources: .Some(sources(a, at.addon, at.name, at.video, at.rank, at.total, at.links)?) })
+            update_json(Update { sources: .Some(sources(a, at.addon, at.name, at.video, at.rank, at.total, at.links, 60)?) })
         }
         // Account writes (`account/`): `a` is the library item.
         10 => account.add(a, now)?
@@ -89,12 +89,9 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             let split = text.find("\n") catch { std.NotFound { .. } => return "" }
             let report = std.json.decode<Report>(text[0..split].clone())?
             let u = std.json.decode<Update>(text[split + 1..text.len()].clone())?
-            let videos: Vec<account.Video> = []
-            if u.title is .Some(page) {
-                for e in page.videos { videos.push(account.Video { id: e.id.clone(), season: e.season, episode: e.number }) }
-            }
+            let videos = if u.title is .Some(page) { video_ids(page.videos.view_of()) } else { [] }
             account.progress(a, account.Play {
-                video_id: report.video.clone(), videos: account.video_order(videos.view_of())
+                video_id: report.video.clone(), videos: move videos
                 position_ms: report.position, duration_ms: report.duration, jumped: report.jumped
             }, now)?
         }
@@ -122,12 +119,9 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             let rest: Vec<str> = []
             for i in 2..parts.len() { rest.push(parts[i].clone()) }
             let u = std.json.decode<Update>(std.text.join(rest, "\n"))?
-            let videos: Vec<account.Video> = []
-            if u.title is .Some(page) {
-                for e in page.videos { videos.push(account.Video { id: e.id.clone(), season: e.season, episode: e.number }) }
-            }
+            let videos = if u.title is .Some(page) { video_ids(page.videos.view_of()) } else { [] }
             if videos.is_empty() { return "" }
-            account.mark(a, video, account.video_order(videos.view_of()), what == "watched", now)?
+            account.mark(a, video, videos.view_of(), what == "watched", now)?
         }
         // `p` is a JSON array of the calendar replies.
         22 => update_json(Update { rows: [upcoming_row(a, p, now)?] })

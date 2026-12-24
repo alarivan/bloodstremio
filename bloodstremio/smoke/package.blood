@@ -1,2 +1,0 @@
-/// Runtime smoke test for the armv7 port; see `main.blood`.
-Package { name: "smoke" }

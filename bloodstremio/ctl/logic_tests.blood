@@ -7,20 +7,18 @@ test "episode spellings" {
     assert parse_episode("five") == .None && parse_episode("S02") == .None
 }
 
+fn video(season: u64, number: u64) -> bloodstremio.core.Episode { bloodstremio.core.Episode { id: "v", season, number } }
+
 test "next episode crosses seasons and skips specials" {
-    let all = [
-        Episode { season: 0, number: 9 },
-        Episode { season: 2, number: 1 },
-        Episode { season: 1, number: 2 },
-        Episode { season: 1, number: 1 },
-    ]
+    // A title page's order: specials last.
+    let all = [video(1, 1), video(1, 2), video(2, 1), video(0, 9)]
     assert next_after(all, Episode { season: 1, number: 1 }) == .Some(Episode { season: 1, number: 2 })
     assert next_after(all, Episode { season: 1, number: 2 }) == .Some(Episode { season: 2, number: 1 })
     assert next_after(all, Episode { season: 2, number: 1 }) == .None
 }
 
-fn source(addon: str, binge: str) -> Source {
-    Source { addon: addon.clone(), binge: binge.clone(), name: "", detail: "", file: "", url: "u" }
+fn source(addon: str, binge: str) -> bloodstremio.core.Source {
+    bloodstremio.core.Source { addon: addon.clone(), binge: binge.clone(), name: "", detail: "", url: "u" }
 }
 
 test "a chosen source is kept by bingeGroup, never swapped silently" {
@@ -32,9 +30,7 @@ test "a chosen source is kept by bingeGroup, never swapped silently" {
     assert choose(found, "torbox", "") == .None
 }
 
-test "addon coverage and quoting" {
-    assert serves(["movie", "series"], ["tt"], "series", "tt1:1:1")
-    assert !serves(["movie"], ["tt"], "series", "tt1") && !serves(["movie"], ["kitsu"], "movie", "tt1")
+test "quoting" {
     assert shell_quote("a'b&c") == "'a'\\''b&c'"
     assert curl_quote("{\"a\":\"\\\\\"}") == "\"{\\\"a\\\":\\\"\\\\\\\\\\\"}\""
 }

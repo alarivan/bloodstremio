@@ -255,10 +255,10 @@ pub fn agent_reply(mut a: App, round: u64, status: str, body: str) {
     if status != "200" { fail_turn(mut a, refusal(status, body)); return }
     let message = first_message(body)
     if message.is_empty() { fail_turn(mut a, "The model service gave no answer."); return }
-    let calls = calls_of(message)
     let text = unmarked(text_of(message, "content")).trim().clone()
     // Keeping such a message would leave calls unanswered, which the service refuses from then on.
-    if calls.len() != calls_in(message) || (calls.len() == 0 && text.is_empty()) { fail_turn(mut a, "The model service gave no answer."); return }
+    let .Some(calls) = calls_of(message) else { fail_turn(mut a, "The model service gave no answer."); return }
+    if calls.len() == 0 && text.is_empty() { fail_turn(mut a, "The model service gave no answer."); return }
     a.agent.messages.push(message.clone())
     a.agent.calls = move calls
     a.agent.next = 0
@@ -322,37 +322,23 @@ fn error_message(body: str) -> str {
     if error.starts_with("{") { text_of(error, "message") } else { error }
 }
 
-fn calls_of(message: str) -> Vec<Call> {
+/// The calls the message asks for; `None` when one of them cannot be read.
+fn calls_of(message: str) -> Option<Vec<Call>> {
     let out: Vec<Call> = []
     let bytes = std.bytes.of_str(message)
     try {
-        let .Some(calls) = std.json.Cursor.new(bytes.view_of()).opt_field("tool_calls")? else { return out }
-        if !(calls.kind()? is .Array) { return out }
+        let .Some(calls) = std.json.Cursor.new(bytes.view_of()).opt_field("tool_calls")? else { return .Some(move out) }
+        if !(calls.kind()? is .Array) { return .Some(move out) }
         let list = calls
         while list.next_elem()? is .Some(call) {
             let id = call.str_or("id", "")?
-            let .Some(f) = call.opt_field("function")? else { continue }
+            let .Some(f) = call.opt_field("function")? else { return .None }
             out.push(Call { id: move id, name: f.str_or("name", "")?, args: f.str_or("arguments", "")? })
         }
     } catch {
-        std.json.Bad { .. } => return out
+        std.json.Bad { .. } => return .None
     }
-    out
-}
-
-/// How many calls the message asks for, readable or not.
-fn calls_in(message: str) -> u64 {
-    let bytes = std.bytes.of_str(message)
-    let found: u64 = 0
-    try {
-        let .Some(calls) = std.json.Cursor.new(bytes.view_of()).opt_field("tool_calls")? else { return 0 }
-        if !(calls.kind()? is .Array) { return 0 }
-        let list = calls
-        while list.next_elem()? is .Some(_) { found += 1 }
-    } catch {
-        std.json.Bad { .. } => return found + 1
-    }
-    found
+    .Some(move out)
 }
 
 /// Records the current call's result and moves to the next.
@@ -460,7 +446,7 @@ fn tool(mut a: App, name: str, json: str) -> str {
         "title" => start_title(mut a, g)
         "sources" => start_sources(mut a, g)
         "play" => start_play(mut a, g)
-        "control" => start_control(mut a, g)
+        "control" => ask_tv(mut a, bloodstremio.remote.Request { cmd: "control", action: g.action.clone(), seconds: g.seconds })
         "track" => start_track(mut a, g)
         "tv_status" => ask_tv(mut a, bloodstremio.remote.Request { cmd: "status" })
         "show" => start_show(mut a, g)
@@ -577,11 +563,11 @@ fn home_rows(a: App) -> str {
 /// The most that is known of a title: the library's entry, else a card from a row or search.
 fn card_named(a: App, id: str, kind: str) -> bloodstremio.core.Card {
     if a.tv.library is .Some(all) {
-        for c in all { if c.id == id { return bloodstremio.core.copy_card(c) } }
+        for c in all { if c.id == id { return c.clone() } }
     }
-    for r in a.tv.rows { for c in r.cards { if c.id == id { return bloodstremio.core.copy_card(c) } } }
-    for r in a.tv.search.rows { for c in r.cards { if c.id == id { return bloodstremio.core.copy_card(c) } } }
-    if a.agent.view.card.id == id { return bloodstremio.core.copy_card(a.agent.view.card) }
+    for r in a.tv.rows { for c in r.cards { if c.id == id { return c.clone() } } }
+    for r in a.tv.search.rows { for c in r.cards { if c.id == id { return c.clone() } } }
+    if a.agent.view.card.id == id { return a.agent.view.card.clone() }
     bloodstremio.core.Card { id: id.clone(), kind: kind.clone() }
 }
 
@@ -814,22 +800,6 @@ pub fn agent_played(mut a: App, id: str, label: str, request: u64) {
     }
 }
 
-fn start_control(mut a: App, g: Args) -> str {
-    let seconds = g.seconds
-    if g.action == "seek" && (seconds == 0 || seconds > 86400 || seconds < -86400) { return problem("How many seconds?") }
-    match g.action {
-        "pause" => {}
-        "resume" => {}
-        "stop" => {}
-        "next" => {}
-        "previous" => {}
-        "skip" => {}
-        "seek" => {}
-        _ => return problem("No such action.")
-    }
-    ask_tv(mut a, bloodstremio.remote.Request { cmd: "control", action: g.action.clone(), seconds })
-}
-
 fn start_track(mut a: App, g: Args) -> str {
     if g.track != "subtitles" && g.track != "audio" { return problem("kind is subtitles or audio.") }
     ask_tv(mut a, bloodstremio.remote.Request { cmd: g.track.clone(), language: g.language.lower() })
@@ -862,8 +832,6 @@ pub fn agent_tv_reply(mut a: App, good: bool, error: str, data: str) {
 }
 
 fn start_show(mut a: App, g: Args) -> str {
-    let refused = aim(mut a, "")
-    if !refused.is_empty() { return refused }
     let tv = g.target == "tv" || (g.target.is_empty() && a.on_tv())
     if !g.id.is_empty() {
         if g.kind.is_empty() { return problem("A type is needed.") }
@@ -960,7 +928,7 @@ pub fn agent_confirm(mut a: App, yes: bool) {
     a.agent.question = ""
     if !yes { done(mut a, problem("The viewer said no.")); return }
     if held is .Some(e) {
-        a.tv.effects.push(bloodstremio.core.Effect { op: e.op.clone(), kind: e.kind.clone(), id: e.id.clone(), video: e.video.clone(), label: e.label.clone(), poster: e.poster.clone() })
+        a.tv.effects.push(e.clone())
     }
     done(mut a, ok("Done."))
 }

@@ -22,21 +22,10 @@ pub struct Settings {
 
 pub const SETTINGS: u64 = 11
 
-pub fn setting_at(i: u64) -> Setting {
-    match i {
-        0 => .Autoplay
-        1 => .Skip
-        2 => .Audio
-        3 => .Subtitles
-        4 => .Accent
-        5 => .Upcoming
-        6 => .Rows
-        7 => .Links
-        8 => .Phones
-        9 => .Update
-        _ => .SignOut
-    }
-}
+const IN_LIST: [Setting; 11] = [.Autoplay, .Skip, .Audio, .Subtitles, .Accent, .Upcoming, .Rows, .Links, .Phones, .Update, .SignOut]
+
+/// The `i`th row; past the end is the last.
+pub fn setting_at(i: u64) -> Setting { IN_LIST[std.num.min(i, SETTINGS - 1)] }
 
 pub fn Setting.label(s: Setting) -> str {
     match s {
@@ -100,7 +89,7 @@ pub fn App.value(s: App, setting: Setting) -> str {
         }
         .Audio => language_name(s.settings.audio)
         .Subtitles => language_name(s.settings.subtitles)
-        .Accent => accent_label(s.accent)
+        .Accent => ACCENTS[accent_at(s.accent)].label.clone()
         .Upcoming => if s.hides(UPCOMING_KEY) { "Off" } else { "On" }
         .Links => if s.settings.links == "on" { "On" } else { "Off" }
         .Rows => {
@@ -120,10 +109,10 @@ pub fn App.value(s: App, setting: Setting) -> str {
     }
 }
 
-fn accent_label(color: u32) -> str {
-    let names = ["Blood", "Violet", "Blue", "Teal", "Amber", "Pink", "Silver"]
-    for i in 0..PRESETS { if accent_named(preset(i)) is .Some(c) && c == color { return names[i].clone() } }
-    "Blood"
+/// Where `color` is in the accents, the first when it is none of them.
+fn accent_at(color: u32) -> u64 {
+    for i in 0..ACCENTS.len() { if ACCENTS[i].color == color { return i } }
+    0
 }
 
 pub struct RowName {
@@ -181,36 +170,25 @@ pub fn toggle_row(mut s: App, key: str) {
     place_rows(mut s)
 }
 
+/// Sets `name` to the value after `current`.
+fn turn(mut s: App, name: str, values: [str], current: str, back: bool) {
+    let value = turned(values, current, back)
+    let _ = set_value(mut s, name, value)
+}
+
 pub fn change(mut s: App, setting: Setting, back: bool) {
     match setting {
-        .Autoplay => {
-            s.settings.autoplay = if s.settings.autoplay == "off" { "on" } else { "off" }
-            remember(mut s, "autoplay", s.settings.autoplay.clone())
-        }
-        .Skip => {
-            s.settings.skip = turned(["button", "auto", "off"], s.settings.skip, back)
-            remember(mut s, "skip", s.settings.skip.clone())
-        }
-        .Audio => {
-            s.settings.audio = turned(SPOKEN, s.settings.audio, back)
-            remember(mut s, "audio", s.settings.audio.clone())
-        }
-        .Subtitles => {
-            s.settings.subtitles = turned(WRITTEN, s.settings.subtitles, back)
-            remember(mut s, "subtitles", s.settings.subtitles.clone())
-        }
+        .Autoplay => turn(mut s, "autoplay", ["on", "off"], s.settings.autoplay.clone(), back)
+        .Skip => turn(mut s, "skip", ["button", "auto", "off"], s.settings.skip.clone(), back)
+        .Audio => turn(mut s, "audio", SPOKEN, s.settings.audio.clone(), back)
+        .Subtitles => turn(mut s, "subtitles", WRITTEN, s.settings.subtitles.clone(), back)
+        .Links => turn(mut s, "links", ["off", "on"], s.settings.links.clone(), back)
         .Accent => {
-            let at: u64 = 0
-            for i in 0..PRESETS { if accent_named(preset(i)) is .Some(c) && c == s.accent { at = i } }
-            let name = preset((at + if back { PRESETS - 1 } else { 1 }) % PRESETS)
-            s.accent = accent_named(name) ?? DEFAULT_ACCENT
-            s.effects.push(Effect { op: "accent", id: name.clone() })
+            let n = ACCENTS.len()
+            let next = (accent_at(s.accent) + if back { n - 1 } else { 1 }) % n
+            let _ = set_value(mut s, "accent", ACCENTS[next].name)
         }
         .Upcoming => toggle_row(mut s, UPCOMING_KEY)
-        .Links => {
-            s.settings.links = if s.settings.links == "on" { "off" } else { "on" }
-            remember(mut s, "links", s.settings.links.clone())
-        }
         .Rows => {}
         .Phones => {}
         .Update => {}

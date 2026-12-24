@@ -348,7 +348,7 @@ pub fn press_button(mut t: TitleView, button: Button, mut effects: Vec<Effect>) 
 
 /// Starts the screen for `card`; `resume` is a Continue Watching press.
 pub fn open_title(card: Card, resume: bool, video: str, mut effects: Vec<Effect>) -> TitleView {
-    let t = TitleView { card: copy_card(card), autoplay: resume, wanted: video.clone() }
+    let t = TitleView { card: card.clone(), autoplay: resume, wanted: video.clone() }
     effects.push(Effect { op: "title", kind: t.card.kind.clone(), id: t.card.id.clone() })
     if !t.is_series() { open_sources(mut t, card.id, mut effects) }
     t
@@ -360,13 +360,13 @@ pub fn TitleView.update(mut t: TitleView, u: Update, mut effects: Vec<Effect>) {
         if t.card.kind.is_empty() { t.card.kind = page.card.kind.clone() }
         if t.card.name.is_empty() { t.card.name = page.card.name.clone() }
         if t.card.poster.is_empty() { t.card.poster = page.card.poster.clone() }
-        t.page = .Some(copy_title(page))
+        t.page = .Some(page.clone())
         t.unloaded = false
         // Opened by an agent without a type: a film's sources are asked now.
         if !t.is_series() { open_sources(mut t, t.card.id.clone(), mut effects) }
     }
     if u.unloaded == t.card.id && t.page is .None { t.unloaded = true }
-    if u.mine is .Some(m) && m.id == t.card.id { t.mine = .Some(copy_mine(m)) }
+    if u.mine is .Some(m) && m.id == t.card.id { t.mine = .Some(m.clone()) }
     if u.sources is .Some(b) && b.video == t.sources_for { add_batch(mut t, b) }
     settle(mut t, mut effects)
 }
@@ -377,36 +377,11 @@ fn add_batch(mut t: TitleView, b: SourceBatch) {
     for old in t.batches {
         if old.rank == b.rank { continue }
         if !added && old.rank > b.rank {
-            out.push(copy_batch(b))
+            out.push(b.clone())
             added = true
         }
-        out.push(copy_batch(old))
+        out.push(old.clone())
     }
-    if !added { out.push(copy_batch(b)) }
+    if !added { out.push(b.clone()) }
     t.batches = move out
-}
-
-fn copy_batch(b: SourceBatch) -> SourceBatch {
-    let list: Vec<Source> = []
-    for s in b.list {
-        list.push(Source { addon: s.addon.clone(), provider: s.provider.clone(), name: s.name.clone(), detail: s.detail.clone(), url: s.url.clone(), binge: s.binge.clone(), external: s.external })
-    }
-    SourceBatch { video: b.video.clone(), rank: b.rank, total: b.total, list: move list, torrents: b.torrents, failed: b.failed }
-}
-
-fn copy_title(p: Title) -> Title {
-    let videos: Vec<Episode> = []
-    for e in p.videos {
-        videos.push(Episode { id: e.id.clone(), season: e.season, number: e.number, name: e.name.clone(), released: e.released.clone(), thumbnail: e.thumbnail.clone() })
-    }
-    Title { card: copy_card(p.card), videos: move videos }
-}
-
-fn copy_mine(m: Mine) -> Mine {
-    let watched: Vec<str> = []
-    for v in m.watched { watched.push(v.clone()) }
-    Mine {
-        id: m.id.clone(), in_library: m.in_library, video: m.video.clone(), time_offset: m.time_offset
-        duration: m.duration, watched: move watched, addon: m.addon.clone(), binge: m.binge.clone()
-    }
 }

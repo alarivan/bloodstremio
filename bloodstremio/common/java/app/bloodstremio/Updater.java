@@ -111,12 +111,7 @@ final class Updater {
     }
 
     private void say(String status) {
-        try {
-            JSONObject release = new JSONObject().put("installed", installed()).put("available", available)
-                    .put("status", status);
-            session.deliver(Stremio.bytes(new JSONObject().put("release", release).toString()));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        session.deliver(Stremio.about("release",
+                Stremio.object("installed", installed(), "available", available, "status", status)));
     }
 }

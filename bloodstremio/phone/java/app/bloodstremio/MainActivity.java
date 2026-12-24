@@ -57,14 +57,13 @@ import java.util.Set;
  * the tabs, and a text field with a microphone. What it shows and does is decided in Blood; the
  * account, sources and player are the TV app's own classes.
  */
-public final class MainActivity extends Activity implements Host, TvLink.Listener, Model.Listener, AgentClient.Listener, Voice.Listener {
+public final class MainActivity extends Activity implements Host, TvLink.Listener, AgentClient.Listener, Voice.Listener {
     private static final String TAG = "BloodstremioPhone";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private long app;
     private Session session;
     private TvLink link;
-    private Model model;
     private AgentClient agent;
     private Pictures pictures;
     private ScrollView scroll;
@@ -93,7 +92,6 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         float dp = getResources().getDisplayMetrics().density;
         app = Core.open();
         link = new TvLink(this, this);
-        model = new Model(this, main);
         agent = new AgentClient(this, this, main::post);
         voice = new Voice(this, this);
         voice.refresh();
@@ -137,37 +135,22 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         setContentView(root);
 
         float width = getResources().getDisplayMetrics().widthPixels / dp;
-        try {
-            event(new JSONObject().put("t", "start").put("width", width).put("text", name())
-                    .put("saved", preferences().getString("tv", "")).put("line", agent.setup())
-                    .put("status", agent.hasKey() ? "key" : "").put("now", now()));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        event("start", "width", width, "text", name(), "saved", preferences().getString("tv", ""),
+                "line", agent.setup(), "status", agent.hasKey() ? "key" : "", "now", now());
         session = new Session(this);
         session.start();
-        model.check();
         open(getIntent());
     }
 
     @Override public void onConfigurationChanged(Configuration now) {
         super.onConfigurationChanged(now);
-        try {
-            event(new JSONObject().put("t", "width")
-                    .put("width", now.screenWidthDp));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        event("width", "width", now.screenWidthDp);
     }
 
     private PaneView pane() {
         return new PaneView(this, pictures, (type, block, x, y) -> {
             putKeyboardAway();
-            try {
-                event(new JSONObject().put("t", type).put("block", block).put("x", x).put("y", y));
-            } catch (JSONException e) {
-                throw new IllegalStateException(e);
-            }
+            event(type, "block", block, "x", x, "y", y);
         });
     }
 
@@ -405,7 +388,6 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     @Override protected void onDestroy() {
         voice.cancel();
         agent.close();
-        model.close();
         link.close();
         pictures.close();
         session.close();
@@ -430,21 +412,15 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         Log.w(TAG, "unknown effect");
     }
 
-    private void event(String type, String... pairs) {
-        try {
-            JSONObject e = new JSONObject().put("t", type);
-            for (int i = 0; i + 1 < pairs.length; i += 2) e.put(pairs[i], pairs[i + 1]);
-            event(e);
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private void event(JSONObject e) {
+    /** Tells the brain what happened: the event's type, then its fields' names and values. */
+    private void event(String type, Object... pairs) {
         // A callback can still come in after the screen is gone.
         if (app == 0) return;
-        byte[] in = e.toString().getBytes(StandardCharsets.UTF_8);
-        byte[] out = Core.step(app, in);
+        Object[] fields = new Object[pairs.length + 2];
+        fields[0] = "t";
+        fields[1] = type;
+        System.arraycopy(pairs, 0, fields, 2, pairs.length);
+        byte[] out = Core.step(app, Stremio.about(fields));
         if (out == null) return;
         try {
             JSONObject frame = new JSONObject(new String(out, StandardCharsets.UTF_8));
@@ -481,8 +457,6 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             case "find": link.find(); break;
             case "save": preferences().edit().putString("tv", e.getString("text")).apply(); break;
             case "scan": scan(); break;
-            case "ask_model": model.ask(e.getString("text"), e.getLong("port")); break;
-            case "load_model": model.download(); break;
             case "agent_http": agent.post(e.getString("host"), e.getString("text"), e.getLong("port")); break;
             case "save_agent": agent.setSetup(e.getString("text")); break;
             case "agent_key": askKey(); break;
@@ -578,31 +552,10 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     }
 
     @Override public void found(String host, int port) {
-        try {
-            event(new JSONObject().put("t", "found").put("host", host).put("port", port));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        event("found", "host", host, "port", port);
     }
 
     @Override public void answered(long round, int status, String body) {
-        try {
-            event(new JSONObject().put("t", "agent").put("port", round).put("status", String.valueOf(status)).put("text", body));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    @Override public void status(String status) {
-        event("model", "status", status);
-    }
-
-    @Override public void said(long round, String answer) {
-        try {
-            JSONObject e = new JSONObject().put("t", answer == null ? "said_failed" : "said").put("port", round);
-            event(e.putOpt("text", answer));
-        } catch (JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        event("agent", "port", round, "status", String.valueOf(status), "text", body);
     }
 }

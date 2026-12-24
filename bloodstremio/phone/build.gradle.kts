@@ -1,5 +1,5 @@
 // The phone app: the Blood cdylib that `../build.sh` puts in `build/blood`, and the Java host
-// that draws what it describes. arm64 only: every phone with Gemini Nano is.
+// that draws what it describes. arm64 only, as `../build.sh` builds the library.
 plugins { id("com.android.application") }
 
 android {
@@ -47,7 +47,6 @@ dependencies {
     // The player, as in the TV app.
     implementation("androidx.media3:media3-exoplayer:1.11.2")
     implementation("androidx.media3:media3-ui:1.11.2")
-    // Google's own QR scanner screen (no camera permission) and Gemini Nano.
+    // Google's own QR scanner screen (no camera permission).
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
-    implementation("com.google.mlkit:genai-prompt:1.0.0")
 }

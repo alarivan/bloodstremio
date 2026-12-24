@@ -21,8 +21,7 @@ pub struct Saved {
 /// `start` (width, saved, text: the phone's name, line: the agent's setup, status: `key` when one is
 /// kept, now), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen), `tap`
 /// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost`,
-/// `found` (host, port), `model` (status), `said` (port: the question, text), `said_failed` (port),
-/// `agent` (port: the request, status: the HTTP status, text: the body), `agent_key` (status: `key`
+/// `found` (host, port), `agent` (port: the request, status: the HTTP status, text: the body), `agent_key` (status: `key`
 /// when one is kept), `typed`
 /// (block: `url` or `model`, text), `handoff` (line: what the player was playing), `back`.
 @derive(std.Json)
@@ -45,8 +44,8 @@ pub struct Event {
 
 /// What the host is to do: `loader` (`text` is a TV effect for the shared loader), `browse`
 /// (open `text`), `target` (connect to host, port, accepting only that certificate), `send` (a
-/// line to the TV), `find` (look the TV up), `save` (keep `text`), `scan`, `ask_model` (`text`,
-/// answered as `said` with `port`), `load_model`, `agent_http` (POST `text` to `host` with the key, answer as `agent` with `port`),
+/// line to the TV), `find` (look the TV up), `save` (keep `text`), `scan`,
+/// `agent_http` (POST `text` to `host` with the key, answer as `agent` with `port`),
 /// `agent_key` (ask for the key), `forget_key`, `ask_text` (`line`: which, `text`: now),
 /// `save_agent` (keep `text`).
 @derive(std.Json)
@@ -73,7 +72,7 @@ struct Handoff {
 @derive(Copy, Eq) pub enum Tab { Home, Search, Library, Settings }
 
 /// What lies over the tabs, other than a title.
-@derive(Copy, Eq) pub enum Page { None, Confirm, Choose, Rows, Trial }
+@derive(Copy, Eq) pub enum Page { None, Confirm, Choose, Rows }
 
 struct Hit {
     block: str
@@ -110,13 +109,6 @@ pub struct App {
     wanted: Option<Command> = .None
     /// The outcome of the last thing asked.
     pub note: str = ""
-    pub model: str = "missing"
-    /// The sentence the model is reading.
-    asked: str = ""
-    /// Counts questions to the phone's model; an answer to an older one is dropped.
-    model_round: u64 = 0
-    pub marks: Vec<str> = []
-    pub trying: bool = false
     pub agent: Agent = Agent {}
     pub effects: Vec<Effect> = []
     /// Posters drawn this frame, by the index a tap gives.
@@ -165,11 +157,6 @@ fn drop_pairing(mut a: App) {
     if a.paired() { target(mut a, a.saved.host, a.saved.port, a.saved.fingerprint) }
 }
 
-fn ask_model(mut a: App, text: str) {
-    a.model_round += 1
-    a.effects.push(Effect { op: "ask_model", text: text.clone(), port: a.model_round })
-}
-
 fn save(mut a: App) { a.effects.push(Effect { op: "save", text: std.json.encode(a.saved) }) }
 
 fn target(mut a: App, host: str, port: u64, fingerprint: str) {
@@ -200,11 +187,10 @@ pub fn App.in_title(a: App) -> bool { a.tv.screen is .Title }
 
 pub fn App.open(mut a: App, card: bloodstremio.core.Card, resume: bool) {
     a.wanted = .None
-    a.asked = ""
     a.page = .None
     a.holding = false
     a.note = ""
-    a.tv.show_title(bloodstremio.core.copy_card(card), resume, "")
+    a.tv.show_title(card.clone(), resume, "")
 }
 
 pub fn go_tab(mut a: App, tab: Tab) {
@@ -215,7 +201,6 @@ pub fn go_tab(mut a: App, tab: Tab) {
     a.holding = false
     a.leaving = false
     a.wanted = .None
-    a.asked = ""
     a.note = ""
     if tab is .Settings { a.tv.effects.push(bloodstremio.core.Effect { op: "check", id: "" }) }
 }
@@ -226,7 +211,6 @@ pub fn App.wants_back(a: App) -> bool {
 
 pub fn back(mut a: App) {
     a.note = ""
-    a.asked = ""
     // The topmost first: the pairing question covers the sheet, and a held or sort sheet the agent.
     if !(a.page is .Confirm) {
         if a.holding { a.holding = false; return }
@@ -313,16 +297,12 @@ pub fn App.event(mut a: App, e: Event) {
             save(mut a)
             target(mut a, a.saved.host, a.saved.port, a.saved.fingerprint)
         }
-        "model" => a.model = e.status.clone()
-        "said" => if e.port == a.model_round { said(mut a, read_answer(e.text)) }
-        "said_failed" => if e.port == a.model_round { said(mut a, .None) }
         "handoff" => handoff(mut a, e.line)
         "back" => back(mut a)
         _ => {}
     }
     deliver(mut a)
-    // What only a page was doing ends with it.
-    if a.page != .Trial { a.trying = false }
+    // A pairing ends with the page asking about it.
     if a.page != .Confirm { drop_pairing(mut a) }
 }
 
@@ -399,7 +379,7 @@ fn searched(mut a: App) {
     for row in a.tv.search.rows {
         for card in row.cards {
             if score(card.name, c.title) >= 95 {
-                let chosen = bloodstremio.core.copy_card(card)
+                let chosen = card.clone()
                 act(mut a, chosen, c)
                 return
             }
@@ -441,25 +421,17 @@ fn known(a: App) -> Vec<bloodstremio.core.Card> {
     let seen = Set.new<str>()
     for r in a.tv.rows {
         if r.key != bloodstremio.core.CONTINUE_KEY { continue }
-        for c in r.cards { if seen.insert(c.id.clone()) { out.push(bloodstremio.core.copy_card(c)) } }
+        for c in r.cards { if seen.insert(c.id.clone()) { out.push(c.clone()) } }
     }
-    if a.tv.library is .Some(all) { for c in all { if seen.insert(c.id.clone()) { out.push(bloodstremio.core.copy_card(c)) } } }
+    if a.tv.library is .Some(all) { for c in all { if seen.insert(c.id.clone()) { out.push(c.clone()) } } }
     out
 }
 
-fn knows(a: App, title: str) -> bool {
-    for c in known(a) { if score(c.name, title) >= 70 { return true } }
-    false
-}
-
-/// A sentence. A plain command runs at once; one naming a title nobody here knows ("that hospital
-/// show") and anything unread goes to the model; without one, to the rules or a search.
+/// A sentence: the plain command it says runs, and anything unread is searched.
 pub fn App.ask(mut a: App, text: str) {
     let said = text.trim().clone()
     // The field takes 200 characters, up to four bytes each.
     if said.is_empty() || said.len() > 800 { return }
-    // A new sentence replaces one the model still reads.
-    a.asked = ""
     // With the agent on, only commands that name nothing ("pause", "back 30") stay instant.
     if a.smart() {
         if understand(said) is .Some(c) && c.title.is_empty() && c.season == 0 && c.episode == 0 && c.do != "open" && !a.agent.busy() {
@@ -470,40 +442,7 @@ pub fn App.ask(mut a: App, text: str) {
         }
         return
     }
-    let model = a.model == "ready"
-    if understand(said) is .Some(c) {
-        let vague = (c.do == "play" || c.do == "open") && !c.title.is_empty() && !knows(a, c.title)
-        if !(model && vague) {
-            run(mut a, move c)
-            return
-        }
-    }
-    if model {
-        a.asked = said.clone()
-        a.note = "Thinking…"
-        let titles: Vec<str> = []
-        for r in a.tv.rows {
-            if r.key == bloodstremio.core.CONTINUE_KEY { for c in r.cards { titles.push(c.name.clone()) } }
-        }
-        ask_model(mut a, prompt(said, titles.view_of()))
-        return
-    }
-    search(mut a, said)
-}
-
-fn said(mut a: App, move answer: Option<Command>) {
-    if a.trying { mark(mut a, answer); return }
-    let text = a.asked.clone()
-    if text.is_empty() { return }
-    a.asked = ""
-    a.note = ""
-    let got = move answer
-    if got is .None { got = understand(text) }
-    if std.mem.take(mut got) is .Some(c) {
-        run(mut a, move c)
-    } else {
-        search(mut a, text)
-    }
+    if understand(said) is .Some(c) { run(mut a, move c) } else { search(mut a, said) }
 }
 
 /// Playback controls act on the TV; a phone playing is not on this screen.
@@ -552,9 +491,9 @@ fn resolve(mut a: App, move c: Command) {
     for card in known(a) {
         let s = score(card.name, c.title)
         if s > best { best = s; top = [] }
-        if s == best && s >= 70 { top.push(bloodstremio.core.copy_card(card)) }
+        if s == best && s >= 70 { top.push(card.clone()) }
     }
-    if top.len() == 1 { act(mut a, bloodstremio.core.copy_card(top[0]), c); return }
+    if top.len() == 1 { act(mut a, top[0].clone(), c); return }
     if top.len() > 1 {
         a.choices = move top
         a.wanted = .Some(move c)
@@ -673,27 +612,4 @@ fn typed(mut a: App, which: str, text: str) {
         _ => return
     }
     save_setup(mut a)
-}
-
-fn start_trials(mut a: App) {
-    a.asked = ""
-    a.note = ""
-    a.page = .Trial
-    a.trying = true
-    a.marks = []
-    next_trial(mut a)
-}
-
-fn next_trial(mut a: App) {
-    let all = trials()
-    if a.marks.len() >= all.len() { a.trying = false; return }
-    ask_model(mut a, prompt(all[a.marks.len()].said, TRIAL_TITLES))
-}
-
-fn mark(mut a: App, answer: Option<Command>) {
-    let all = trials()
-    if a.marks.len() >= all.len() { return }
-    let got = if answer is .Some(c) { summary(c) } else { "nothing" }
-    a.marks.push(if got == all[a.marks.len()].want { "" } else { move got })
-    next_trial(mut a)
 }

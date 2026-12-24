@@ -179,10 +179,8 @@ struct Resource {
 
 fn service_of(addon: Addon, found: Resource) -> Option<Service> {
     if !found.present { return .None }
-    let types: Vec<str> = []
-    for t in if found.types.len() > 0 { found.types.view_of() } else { addon.types.view_of() } { types.push(t.clone()) }
-    let prefixes: Vec<str> = []
-    for p in if found.prefixes.len() > 0 { found.prefixes.view_of() } else { addon.prefixes.view_of() } { prefixes.push(p.clone()) }
+    let types = if found.types.len() > 0 { found.types.clone() } else { addon.types.clone() }
+    let prefixes = if found.prefixes.len() > 0 { found.prefixes.clone() } else { addon.prefixes.clone() }
     .Some(Service { id: addon.id.clone(), name: addon.name.clone(), base: addon.base.clone(), types: move types, prefixes: move prefixes })
 }
 
@@ -367,18 +365,10 @@ fn plan_from(addons: Vec<Addon>, library: Vec<LibItem>) -> Plan {
                 if count > 0 { plan.calendar.push("${addon.base}/catalog/${spec.kind}/${spec.id}/calendarVideosIds=$ids.json") }
             }
         }
-        if addon.meta is .Some(m) { plan.meta.push(copy_service(m)) }
-        if addon.stream is .Some(m) { plan.stream.push(copy_service(m)) }
+        if addon.meta is .Some(m) { plan.meta.push(m.clone()) }
+        if addon.stream is .Some(m) { plan.stream.push(m.clone()) }
     }
     plan
-}
-
-fn copy_service(s: Service) -> Service {
-    let types: Vec<str> = []
-    for t in s.types { types.push(t.clone()) }
-    let prefixes: Vec<str> = []
-    for p in s.prefixes { prefixes.push(p.clone()) }
-    Service { id: s.id.clone(), name: s.name.clone(), base: s.base.clone(), types: move types, prefixes: move prefixes }
 }
 
 pub fn plan(addons_reply: [u8], library_reply: [u8]) -> Plan fails { std.json.Bad } {
@@ -713,16 +703,16 @@ pub fn title_page(reply: [u8], id: str) -> Option<Title> fails { std.json.Bad } 
     }
     let order: Vec<str> = []
     for i in 0..found.len() {
-        // Padded, so text order is numeric order; `i` keeps ties in the addon's order.
-        order.push("${pad(season_rank(found[i].season))}${pad(found[i].number)}\t$i")
+        // Padded, so text order is numeric order, ties as the addon lists them: Stremio's order,
+        // which the account's watched marks are stored in.
+        order.push("${pad(season_rank(found[i].season))}${pad(found[i].number)}\t${pad(i)}")
     }
     order.sort()
     let videos: Vec<Episode> = []
     for entry in order {
         let tab = entry.find("\t") catch { std.NotFound { .. } => continue }
         let i = std.num.parse_u64(entry[tab + 1..entry.len()]) catch { std.Malformed => continue, std.Overflow => continue }
-        let e = found[i]
-        videos.push(Episode { id: e.id.clone(), season: e.season, number: e.number, name: e.name.clone(), released: e.released.clone(), thumbnail: e.thumbnail.clone() })
+        videos.push(found[i].clone())
     }
     .Some(Title { card: move card, videos: move videos })
 }
@@ -736,11 +726,11 @@ fn pad(n: u64) -> str {
     out
 }
 
-/// The ids watched marks are kept in.
-fn video_ids(videos: [Episode]) -> Vec<str> {
-    let list: Vec<account.Video> = []
-    for e in videos { list.push(account.Video { id: e.id.clone(), season: e.season, episode: e.number }) }
-    account.video_order(list.view_of())
+/// The ids watched marks are kept in: a title page's videos, in its (Stremio's) order.
+pub fn video_ids(videos: [Episode]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in videos { out.push(e.id.clone()) }
+    out
 }
 
 /// The account's state of `title` from a `datastoreGet` reply for its id, with the source this TV
@@ -787,7 +777,7 @@ pub fn stream_addons(addons: Vec<Service>, kind: str, video: str) -> Vec<Service
         if a.base.contains("://watchhub.strem.io") { continue }
         let kind_ok = a.types.len() == 0 || a.types.contains(kind)
         if !kind_ok || !accepts(a.prefixes, video) { continue }
-        let service = copy_service(a)
+        let service = a.clone()
         service.base = "${a.base}/stream/$kind/$video.json"
         out.push(move service)
     }
@@ -831,11 +821,11 @@ pub fn fallback_binge(name: str, detail: str) -> str {
 
 /// An addon's streams: those a player can open by URL and, with `links`, pages to watch on another
 /// service.
-pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u64, total: u64, links: bool) -> SourceBatch fails { std.json.Bad } {
+pub fn sources(reply: [u8], addon_id: str, addon_name: str, video: str, rank: u64, total: u64, links: bool, most: u64) -> SourceBatch fails { std.json.Bad } {
     let out = SourceBatch { video: video.clone(), rank, total }
     let .Some(list) = std.json.Cursor.new(reply).opt_field("streams")? else { out.failed = true; return out }
     let streams = list
-    while out.list.len() < 60 && streams.next_elem()? is .Some(s) {
+    while out.list.len() < most && streams.next_elem()? is .Some(s) {
         let url = s.opt_str("url")? ?? ""
         if !url.starts_with("http") {
             if s.opt_field("infoHash")? is .Some(_) { out.torrents += 1 }

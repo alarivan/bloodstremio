@@ -101,7 +101,7 @@ pub fn press_search(mut s: App, key: Key) {
             .Up => if q > 0 { s.search.row = q - 1 } else { s.search.below = false }
             .Down => if q + 1 < s.search.rows.len() { s.search.row = q + 1 }
             .Ok => {
-                let card = copy_card(s.search.rows[q].cards[col])
+                let card = s.search.rows[q].cards[col].clone()
                 s.show_title(card, false, "")
             }
             .Back => s.search.below = false

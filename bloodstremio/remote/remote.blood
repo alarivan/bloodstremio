@@ -8,7 +8,6 @@ namespace bloodstremio.remote
 pub const PORT: u64 = 47400
 /// A request is one line no longer than this.
 pub const MAX_LINE: u64 = 4096
-pub const SERVICE: str = "_bloodstremio._tcp"
 const MAX_SECONDS: i64 = 86400
 
 /// `title` is a title's id, `video` an episode's; `addon` and `binge` name the source picked on the

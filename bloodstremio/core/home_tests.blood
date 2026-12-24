@@ -319,6 +319,27 @@ test "a title page lists episodes in season order, specials last" {
     assert std.text.join(out, ",") == "tt1:1:1 One,tt1:1:2 Two,tt1:2:1 Later,tt1:0:1 Special"
 }
 
+test "watched marks' order: season, number, specials last, unnumbered first, ties as listed" {
+    // No season counts as a special; a video without an id is left out; a repeated id stays.
+    let meta = r#"{"meta":{"id":"tt1","type":"series","name":"Show","videos":[
+        {"id":"s2","season":0,"episode":2},{"id":"none","episode":1},{"id":"b","season":2,"episode":1},
+        {"id":"a10","season":1,"episode":10},{"id":"a2","season":1,"number":2},{"id":"a0","season":1},
+        {"season":1,"episode":1},{"id":"a2","season":1,"episode":2},{"id":"a1","season":1,"episode":1}]}}"#
+    let .Some(page) = title_page(bytes(meta), "tt1")? else { assert false; return }
+    let ids = video_ids(page.videos.view_of())
+    assert std.text.join(ids, ",") == "a0,a1,a2,a2,a10,b,none,s2"
+}
+
+test "episodes sharing a number keep the addon's order past the tenth" {
+    let meta = r#"{"meta":{"id":"tt1","type":"series","name":"Show","videos":[
+        {"id":"v0","season":1,"episode":9},{"id":"v1","season":1,"episode":9},{"id":"tie2","season":1,"episode":1},
+        {"id":"v3","season":1,"episode":9},{"id":"v4","season":1,"episode":9},{"id":"v5","season":1,"episode":9},
+        {"id":"v6","season":1,"episode":9},{"id":"v7","season":1,"episode":9},{"id":"v8","season":1,"episode":9},
+        {"id":"v9","season":1,"episode":9},{"id":"tie10","season":1,"episode":1}]}}"#
+    let .Some(page) = title_page(bytes(meta), "tt1")? else { assert false; return }
+    assert std.text.join(video_ids(page.videos.view_of()), ",").starts_with("tie2,tie10,v0,v1,v3")
+}
+
 test "the account's marks and position come from its library item" {
     let .Some(page) = title_page(bytes(META), "tt1")? else { assert false; return }
     let item = r#"{"result":[{"_id":"tt1","removed":false,"state":{"video_id":"tt1:1:2","timeOffset":5000,"duration":100000,"watched":null,"timesWatched":0}}]}"#
@@ -477,7 +498,7 @@ test "cards keep the poster the addon serves, and only recent films are in cinem
 
 fn tag_of(name: str) -> str fails { std.json.Bad } {
     let reply = "{\"streams\":[{\"url\":\"https://x/1\",\"behaviorHints\":{\"filename\":\"$name\"}}]}"
-    sources(bytes(reply), "a", "A", "v", 0, 1, false)?.list[0].binge.clone()
+    sources(bytes(reply), "a", "A", "v", 0, 1, false, 60)?.list[0].binge.clone()
 }
 
 test "the same release is found again in the next episode, whatever its checksum" {
