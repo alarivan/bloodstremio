@@ -42,6 +42,8 @@ pub struct TitleView {
     pub asked_addon: str = ""
     pub asked_binge: str = ""
     pub asked_position: u64 = 0
+    /// Only the asked source will do: with none like it, the list is left for the viewer.
+    pub asked_only: bool = false
 }
 
 pub fn TitleView.is_series(t: TitleView) -> bool {
@@ -134,7 +136,24 @@ pub fn open_sources(mut t: TitleView, video: str, mut effects: Vec<Effect>) {
     effects.push(Effect { op: "sources", kind: t.card.kind.clone(), id: t.card.id.clone(), video: video.clone(), label })
 }
 
+/// Starts `video` from the source and place another device is playing it at, once an addon offers
+/// that source.
+pub fn play_from(mut t: TitleView, video: str, addon: str, binge: str, position: u64, mut effects: Vec<Effect>) {
+    t.asked_addon = addon.clone()
+    t.asked_binge = binge.clone()
+    t.asked_position = position
+    t.asked_only = true
+    t.play_now = true
+    open_sources(mut t, video, mut effects)
+    settle(mut t, mut effects)
+}
+
 pub fn close_sources(mut t: TitleView) {
+    // What another device asked for was for that video alone.
+    t.asked_position = 0
+    t.asked_binge = ""
+    t.asked_addon = ""
+    t.asked_only = false
     t.sources_for = ""
     t.batches = []
     t.source = 0
@@ -218,7 +237,7 @@ fn play_asked(mut t: TitleView, mut effects: Vec<Effect>) {
     // Nor another release in place of one this device leaves out for being a torrent.
     let skipped = false
     for batch in t.batches { if batch.torrents > 0 { skipped = true } }
-    if pick is .None && asked && skipped { t.pane = .List; return }
+    if pick is .None && asked && (skipped || t.asked_only) { t.pane = .List; return }
     let at = pick ?? (first_playable(t) ?? list.len())
     if at < list.len() {
         t.source = at

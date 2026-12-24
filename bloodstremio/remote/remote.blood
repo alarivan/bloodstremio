@@ -52,6 +52,10 @@ pub struct Playing {
     pub paused: bool = false
     /// `skip` while an intro or recap can be skipped, `next` while the next episode is offered.
     pub action: str = ""
+    /// The title and the source it plays from, so the phone can carry on with the same one.
+    pub meta: str = ""
+    pub addon: str = ""
+    pub binge: str = ""
 }
 
 @derive(std.Json)

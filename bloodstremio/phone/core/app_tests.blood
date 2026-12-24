@@ -102,6 +102,27 @@ test "a title picked on the phone plays on the phone, or on the TV with the same
     }
 }
 
+test "an episode the TV is playing carries on here from the same source and place, and the TV pauses" {
+    for (binge, starts) in [("1080p", true), ("2160p", false)] {
+        let a = with_home(true)
+        press(mut a, "target", 0)
+        a.effects = []
+        a.event(Event { t: "tick" })
+        assert sent(a).contains("\"status\"")
+        a.effects = []
+        a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"tt1:1:1\",\"title\":\"The Pitt S1E1\",\"position\":60000,\"duration\":3000000,\"paused\":false,\"action\":\"\",\"meta\":\"tt1\",\"addon\":\"a\",\"binge\":\"$binge\"}}}" })
+        assert a.effects[0].op == "choose" && a.effects[0].line == "tt1" && a.effects[0].text == "a\n$binge"
+        press(mut a, "resume", 0)
+        update(mut a, PITT)
+        press(mut a, "episode", 0)
+        a.effects = []
+        // The phone's addons offer 1080p only.
+        answers(mut a, "tt1:1:1", "1080p")
+        assert asked(a).contains("\"position\":60000") == starts
+        assert sent(a).contains("\"action\":\"pause\"") == starts
+    }
+}
+
 test "a sentence about a watched title plays it once its sources are in; a numbered episode plays that one" {
     let a = with_home(true)
     a.ask("play the pitt")

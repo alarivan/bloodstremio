@@ -757,7 +757,11 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
         }
         "play" => {
             a.tv.title.moved = true
-            bloodstremio.core.press_button(mut a.tv.title, .Play, mut a.tv.effects)
+            if tv_playback(a) is .Some(p) && p.meta == a.tv.title.card.id {
+                bloodstremio.core.play_from(mut a.tv.title, p.id, p.addon, p.binge, p.position, mut a.tv.effects)
+            } else {
+                bloodstremio.core.press_button(mut a.tv.title, .Play, mut a.tv.effects)
+            }
         }
         "save" => {
             a.tv.title.moved = true
@@ -776,7 +780,11 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
                 // A manual pick replaces a Play still waiting for addons.
                 a.tv.title.play_now = false
                 a.tv.title.episode = n.to_u64()
-                bloodstremio.core.open_sources(mut a.tv.title, video, mut a.tv.effects)
+                if tv_playback(a) is .Some(tv) && tv.id == video {
+                    bloodstremio.core.play_from(mut a.tv.title, video, tv.addon, tv.binge, tv.position, mut a.tv.effects)
+                } else {
+                    bloodstremio.core.open_sources(mut a.tv.title, video, mut a.tv.effects)
+                }
             }
         }
         "source" => if n >= 0 {

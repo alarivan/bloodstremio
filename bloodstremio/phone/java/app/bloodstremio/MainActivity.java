@@ -459,6 +459,11 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             case "send": link.send(e.getString("line")); break;
             case "find": link.find(); break;
             case "save": preferences().edit().putString("tv", e.getString("text")).apply(); break;
+            case "choose": {
+                String[] source = e.getString("text").split("\n", 2);
+                Account.choose(this, e.getString("line"), source[0], source[1]);
+                break;
+            }
             case "scan": scan(); break;
             case "agent_http": agent.post(e.getString("host"), e.getString("text"), e.getLong("port")); break;
             case "save_agent": agent.setSetup(e.getString("text")); break;
