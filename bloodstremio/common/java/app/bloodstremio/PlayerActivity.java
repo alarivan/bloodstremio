@@ -157,6 +157,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     /** What `adb` and a paired phone ask of the player; false for a command or value it has not. UI thread. */
     boolean control(String cmd, long ms, String value) {
+        leaving = false;
         Log.i(TAG, "control " + cmd + " " + ms);
         // Behind another screen there is no surface: what starts a video comes back to the front first.
         if (!started && (cmd.equals("resume") || cmd.equals("next") || cmd.equals("previous"))) {
@@ -256,6 +257,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             }
 
             @Override public void seek(float fraction) {
+                leaving = false;
                 if (duration() > 0) seekTo((long) (fraction * duration()));
             }
         };
@@ -268,6 +270,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     }
 
     private void tap(int what, float across) {
+        leaving = false;
         if (overlay.picking()) {
             int[] tabs = {C.TRACK_TYPE_TEXT, C.TRACK_TYPE_AUDIO, PlayerOverlay.OPTIONS};
             if (what >= PlayerOverlay.PANEL_ROW) {
@@ -343,9 +346,12 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     /** A torrent that could not start: tried again, progress and all, when the screen comes back. */
     private Intent refused;
+    /** Play was asked for: the controls leave once the video moves. */
+    private boolean leaving;
 
     private void load(Intent intent) {
         refused = null;
+        leaving = true;
         closeProgress();
         closeTorrent();
         url = text(intent, "url");
@@ -688,6 +694,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         int key = event.getKeyCode();
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         boolean first = down && event.getRepeatCount() == 0;
+        // The viewer is using the controls: they stay. A Play among the presses asks again.
+        if (first) leaving = false;
         switch (key) {
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                 if (first) toggle();
@@ -738,7 +746,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             return true;
         }
         boolean shown = overlay.controls();
-        if (down && shown) overlay.refresh();
+        // OK held a moment on Play must not restart the timer its own press set short.
+        if (down && shown && (first || key != KeyEvent.KEYCODE_DPAD_CENTER && key != KeyEvent.KEYCODE_ENTER)) overlay.refresh();
         switch (key) {
             case KeyEvent.KEYCODE_BACK:
                 if (!counting && !shown) return super.dispatchKeyEvent(event);
@@ -816,6 +825,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     // --- state ---
 
     @Override public void onIsPlayingChanged(boolean playing) {
+        if (playing && leaving) {
+            leaving = false;
+            // After the press that asked has finished: it restarts the controls' own timer.
+            main.post(overlay::leave);
+        }
         updateCountdown();
         writeState();
     }
@@ -836,6 +850,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     @Override public void onPlayWhenReadyChanged(boolean play, int reason) {
         writeState();
+        leaving = play;
         if (started) flash();
         if (!play && progress != null) {
             report(false);

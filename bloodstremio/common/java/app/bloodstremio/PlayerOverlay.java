@@ -215,6 +215,13 @@ final class PlayerOverlay extends View {
         refresh();
     }
 
+    /** Play was pressed and the video is moving: out of the way, unless something else is done first. */
+    void leave() {
+        if (!visible || panel || sliding) return;
+        removeCallbacks(timeout);
+        postDelayed(timeout, 500);
+    }
+
     void refresh() {
         removeCallbacks(timeout);
         if (visible && playing && !panel && !sliding) postDelayed(timeout, 6000);
@@ -652,7 +659,7 @@ final class PlayerOverlay extends View {
                 downY = lastY = y;
                 scrolling = false;
                 sliding = visible && !panel && Math.abs(y - (BASE - 106)) < 30 && x > MARGIN - 24 && x < W - MARGIN + 24;
-                if (sliding) removeCallbacks(timeout);
+                refresh();
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (panel && downX <= PANEL) {
