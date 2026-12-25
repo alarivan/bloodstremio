@@ -1562,7 +1562,8 @@ static int blood_android_handle_key(BloodAndroidHost *host, const AInputEvent *e
             } else if (host->ok_state == 1u && (AKeyEvent_getFlags(ev) & AKEY_EVENT_FLAG_LONG_PRESS) != 0) {
                 host->ok_state = 2u;
                 wire_key = BLOODSTREMIO_KEY_HOLD;
-            } else if (host->ok_state != 0u) {
+            } else if (host->ok_state != 0u || host->wants_hold) {
+                // Also a repeat whose press began elsewhere (in another window): not a press here.
                 return 1;
             }
         } else if (host->ok_state != 0u) {
