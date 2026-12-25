@@ -88,7 +88,7 @@ Both must be on the same home network. Keep the TV on with Bloodstremio open: mo
 phone open it. While the switch says TV, what you pick on the phone plays on the TV, with play, pause,
 seek, next and volume on the phone; while the TV plays, the phone's volume buttons change the TV's volume. The phone's player also has **Watch on (your TV)**. The other way round: switch the phone to
 This phone and play what the TV is playing, and it carries on there from the same source and place
-while the TV pauses.
+and the TV stops.
 
 ## Smarter mode
 

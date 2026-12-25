@@ -303,7 +303,7 @@ fn title_page(mut a: App, mut f: Frame) {
     for button_kind in t.buttons() {
         match button_kind {
             .Play => {
-                let tv = tv_episode(a, t.card.id)
+                let tv = tv_video(a, t.card.id)
                 let video = if tv.is_empty() { t.resume_video() } else { tv.clone() }
                 let tag = t.episode_tag(video)
                 let resumes = !tv.is_empty() || (t.mine is .Some(m) && m.time_offset > 1 && m.video == video)
@@ -734,12 +734,8 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
         "resume" => if shown_card(a, n) is .Some(card) {
             a.open(card, true)
             // The TV may be further on than the account says.
-            let tv = tv_episode(a, a.tv.title.card.id)
-            if !tv.is_empty() {
-                a.tv.title.autoplay = false
-                a.tv.title.wanted = move tv
-                a.tv.title.play_now = true
-            }
+            let video = tv_video(a, a.tv.title.card.id)
+            let _ = carry_on(mut a, video, false, false)
         }
         "choice" => choose(mut a, n)
         "action" => if n >= 0 {
@@ -767,17 +763,9 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
         }
         "play" => {
             a.tv.title.moved = true
-            let tv = tv_episode(a, a.tv.title.card.id)
-            let resume = a.tv.title.resume_video()
-            let video = if tv.is_empty() { resume.clone() } else { move tv }
-            let source = carried(a, video)
-            // Play would miss the TV's episode, or its source before the account has answered.
-            if source is .Some(p) && !p.binge.is_empty() && (video != resume || a.tv.title.mine is .None) {
-                bloodstremio.core.play_from(mut a.tv.title, video, p.addon, p.binge, mut a.tv.effects)
-            } else {
-                if source is .Some(p) { adopt_source(mut a, p) }
-                bloodstremio.core.press_button(mut a.tv.title, .Play, mut a.tv.effects)
-            }
+            let tv = tv_video(a, a.tv.title.card.id)
+            let video = if tv.is_empty() { a.tv.title.resume_video() } else { move tv }
+            if !carry_on(mut a, video, false, false) { bloodstremio.core.press_button(mut a.tv.title, .Play, mut a.tv.effects) }
         }
         "save" => {
             a.tv.title.moved = true
@@ -796,11 +784,7 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
                 // A manual pick replaces a Play still waiting for addons.
                 a.tv.title.play_now = false
                 a.tv.title.episode = n.to_u64()
-                if carried(a, video) is .Some(tv) && !tv.binge.is_empty() {
-                    bloodstremio.core.play_from(mut a.tv.title, video, tv.addon, tv.binge, mut a.tv.effects)
-                } else {
-                    bloodstremio.core.open_sources(mut a.tv.title, video, mut a.tv.effects)
-                }
+                if !carry_on(mut a, video, true, false) { bloodstremio.core.open_sources(mut a.tv.title, video, mut a.tv.effects) }
             }
         }
         "source" => if n >= 0 {

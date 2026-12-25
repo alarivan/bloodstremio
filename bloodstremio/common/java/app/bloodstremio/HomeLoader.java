@@ -20,7 +20,9 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -343,11 +345,15 @@ final class HomeLoader {
         });
     }
 
+    private final Map<String, Integer> asked = new ConcurrentHashMap<>();
+
     /** The title page (cached one first) and the account's state of it. */
     private void title(String kind, String id) {
         String key = Account.key(screen);
         if (key == null || closed) return;
         int of = account;
+        // Asked again while still waiting (back from the player), an older answer must not come last.
+        int turn = asked.merge(id, 1, Integer::sum);
         net.execute(() -> {
             File cached = new File(cache, "title-" + Http.name(id));
             byte[] shown = null;
@@ -373,7 +379,7 @@ final class HomeLoader {
             if (fresh != null) keep(cached.getName(), fresh, of);
             byte[] page = fresh != null ? fresh : shown;
             if (page == null) session.deliver(Stremio.about("unloaded", id));
-            if (page != null && item != null) mine(item, page, id, of);
+            if (page != null && item != null && asked.get(id) == turn) mine(item, page, id, of);
         });
     }
 

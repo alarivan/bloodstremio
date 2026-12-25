@@ -142,7 +142,8 @@ final class Progress {
 
     private void apply(long position, long duration, boolean jumped) {
         // A player left paused must not write its old place over what was watched elsewhere since.
-        if (item == null || duration <= 0 || (position == applied && !jumped)) return;
+        // The player's own count shifts by a few milliseconds as it stops.
+        if (item == null || duration <= 0 || (!jumped && applied >= 0 && Math.abs(position - applied) < 500)) return;
         try {
             JSONObject report = new JSONObject().put("video", video).put("position", Math.max(0, position))
                     .put("duration", duration).put("jumped", jumped || first);

@@ -102,79 +102,143 @@ test "a title picked on the phone plays on the phone, or on the TV with the same
     }
 }
 
-test "an episode the TV is playing carries on here from the same source and place, and the TV pauses" {
-    for (binge, starts) in [("1080p", true), ("2160p", false)] {
-        let a = with_home(true)
-        press(mut a, "target", 0)
-        press(mut a, "resume", 0)
-        update(mut a, PITT)
-        a.effects = []
-        a.event(Event { t: "tick" })
-        assert sent(a).contains("\"status\"")
-        a.effects = []
-        a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"tt1:1:1\",\"title\":\"The Pitt S1E1\",\"position\":60000,\"duration\":3000000,\"paused\":false,\"action\":\"\",\"meta\":\"tt1\",\"addon\":\"a\",\"binge\":\"$binge\"}}}" })
-        assert a.effects[0].op == "choose" && a.effects[0].line == "tt1" && a.effects[0].text == "a\n$binge"
-        press(mut a, "episode", 0)
-        a.effects = []
-        // The phone's addons offer 1080p only.
-        answers(mut a, "tt1:1:1", "1080p")
-        assert asked(a).contains("\"position\":60000") == starts
-        assert sent(a).contains("\"action\":\"pause\"") == starts
-    }
+/// One source of `video`, with nothing from the account.
+fn source_only(mut a: App, video: str, binge: str) {
+    update(mut a, "{\"sources\":{\"video\":\"$video\",\"rank\":0,\"total\":1,\"list\":[{\"addon\":\"a\",\"name\":\"n\",\"detail\":\"\",\"url\":\"https://x/v\",\"binge\":\"$binge\"}]}}")
 }
 
-fn status_reply(id: u64, paused: bool, video: str, position: u64) -> str {
-    "{\"id\":$id,\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"$video\",\"title\":\"The Pitt\",\"position\":$position,\"duration\":3000000,\"paused\":$paused,\"action\":\"\",\"meta\":\"tt1\",\"addon\":\"a\",\"binge\":\"1080p\"}}}"
+/// The next status reply: the TV has `video` of The Pitt, from the source "a" / "1080p".
+fn tv_says(mut a: App, paused: bool, video: str, position: u64) {
+    a.event(Event { t: "tick" })
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"$video\",\"title\":\"The Pitt\",\"position\":$position,\"duration\":3000000,\"paused\":$paused,\"action\":\"\",\"meta\":\"tt1\",\"addon\":\"a\",\"binge\":\"1080p\"}}}" })
 }
 
-test "the TV's place follows a source picked by hand, and a TV left paused never takes the viewer back" {
+/// A paired phone that plays here, with The Pitt's page open.
+fn pitt_here() -> App {
     let a = with_home(true)
     press(mut a, "target", 0)
     press(mut a, "resume", 0)
     update(mut a, PITT)
-    a.event(Event { t: "tick" })
-    a.event(Event { t: "reply", line: status_reply(a.next_id - 1, false, "tt1:1:1", 60000) })
+    a.effects = []
+    a
+}
+
+fn stops(a: App) -> bool { sent(a).contains("\"action\":\"stop\"") }
+
+test "an episode the TV is playing carries on here from its source and place, and the TV stops" {
+    let a = pitt_here()
+    tv_says(mut a, false, "tt1:1:1", 60000)
+    assert a.effects[a.effects.len() - 1].op == "choose" && a.effects[a.effects.len() - 1].text == "a\n1080p"
+    press(mut a, "episode", 0)
+    a.effects = []
+    answers(mut a, "tt1:1:1", "1080p")
+    assert asked(a).contains("\"position\":60000") && stops(a) && a.playing is .None
+}
+
+test "without the TV's source the list stays; one picked by hand starts at the TV's place" {
+    let a = pitt_here()
+    tv_says(mut a, false, "tt1:1:1", 60000)
     press(mut a, "episode", 0)
     a.effects = []
     answers(mut a, "tt1:1:1", "2160p")
-    // The phone has no such source: the list shows, and one picked by hand starts at the TV's place.
+    assert !asked(a).contains("\"op\":\"play\"") && !stops(a)
     press(mut a, "source", 0)
-    assert asked(a).contains("\"position\":60000") && sent(a).contains("\"action\":\"pause\"")
-    // The TV now reports paused there. What was taken over is not taken again.
-    a.event(Event { t: "tick" })
-    a.event(Event { t: "reply", line: status_reply(a.next_id - 1, true, "tt1:1:1", 60000) })
-    a.effects = []
-    press(mut a, "source", 0)
-    assert asked(a).contains("\"op\":\"play\"") && !asked(a).contains("\"position\":60000")
-    // Watched on the TV again and paused further on: that place counts again.
-    a.tv.title.mine = .None
-    a.event(Event { t: "tick" })
-    a.event(Event { t: "reply", line: status_reply(a.next_id - 1, false, "tt1:2:1", 90000) })
-    // The TV has moved to the next episode: Play means that one, from its source.
-    a.effects = []
-    a.event(Event { t: "back" })
-    a.effects = []
-    press(mut a, "play", 0)
-    assert a.tv.title.sources_for == "tt1:2:1"
-    answers(mut a, "tt1:2:1", "1080p")
-    assert asked(a).contains("\"position\":90000")
-    // Off screen, what the TV was doing is forgotten.
-    a.event(Event { t: "hidden" })
-    assert a.playing is .None
+    assert asked(a).contains("\"position\":60000") && stops(a)
 }
 
-test "a Continue Watching tap carries on with what the TV is playing" {
-    let a = with_home(true)
-    press(mut a, "target", 0)
-    a.event(Event { t: "tick" })
-    a.event(Event { t: "reply", line: status_reply(a.next_id - 1, false, "tt1:2:1", 60000) })
+test "a TV only seen paused gives its source, not its place; seen playing first, both" {
+    for seen_playing in [false, true] {
+        let a = pitt_here()
+        if seen_playing { tv_says(mut a, false, "tt1:1:1", 60000) }
+        tv_says(mut a, true, "tt1:1:1", 60000)
+        update(mut a, "{\"mine\":{\"id\":\"tt1\",\"video\":\"tt1:1:1\",\"time_offset\":30000}}")
+        // Progress in an episode opens its sources: back to the list.
+        a.event(Event { t: "back" })
+        press(mut a, "episode", 0)
+        a.effects = []
+        source_only(mut a, "tt1:1:1", "1080p")
+        assert asked(a).contains("\"op\":\"play\"") && stops(a)
+        assert asked(a).contains(if seen_playing { "\"position\":60000" } else { "\"position\":30000" })
+    }
+}
+
+test "a TV only seen paused leaves an episode the account has moved past alone" {
+    let a = pitt_here()
+    tv_says(mut a, true, "tt1:1:1", 60000)
+    update(mut a, "{\"mine\":{\"id\":\"tt1\",\"video\":\"tt1:2:1\",\"time_offset\":30000}}")
+    // Progress in an episode opens its sources: back to the list.
+    a.event(Event { t: "back" })
+    press(mut a, "episode", 0)
     a.effects = []
+    source_only(mut a, "tt1:1:1", "1080p")
+    assert !asked(a).contains("\"op\":\"play\"") && !stops(a)
+}
+
+test "a source that answers before the account does not start at 0 over it" {
+    let a = pitt_here()
+    tv_says(mut a, true, "tt1:1:1", 60000)
+    press(mut a, "episode", 0)
+    a.effects = []
+    source_only(mut a, "tt1:1:1", "1080p")
+    assert !asked(a).contains("\"op\":\"play\"")
+}
+
+test "from the beginning waits for the account to know the episode" {
+    let a = with_home(false)
     press(mut a, "resume", 0)
-    update(mut a, PITT)
-    assert a.tv.title.sources_for == "tt1:2:1"
+    a.tv.title.asked_position = 1000
+    a.tv.title.play_now = true
     a.effects = []
-    answers(mut a, "tt1:2:1", "1080p")
-    assert asked(a).contains("\"position\":60000") && sent(a).contains("\"action\":\"pause\"")
+    update(mut a, PITT)
+    assert a.tv.title.sources_for.is_empty()
+}
+
+test "a glance away while the addons answer calls the start off, as the TV could not be stopped" {
+    let a = pitt_here()
+    tv_says(mut a, false, "tt1:1:1", 60000)
+    press(mut a, "episode", 0)
+    a.event(Event { t: "hidden" })
+    a.effects = []
+    answers(mut a, "tt1:1:1", "1080p")
+    assert !asked(a).contains("\"op\":\"play\"")
+}
+
+test "the place asked for stands when the TV stops while the addons answer" {
+    let a = pitt_here()
+    tv_says(mut a, false, "tt1:1:1", 60000)
+    press(mut a, "episode", 0)
+    a.event(Event { t: "tick" })
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{\"awake\":true}}" })
+    a.effects = []
+    answers(mut a, "tt1:1:1", "1080p")
+    assert asked(a).contains("\"position\":60000") && !stops(a)
+}
+
+test "Play and Continue Watching mean the episode the TV has moved on to" {
+    for act in ["play", "resume"] {
+        let a = with_home(true)
+        press(mut a, "target", 0)
+        if act == "play" { press(mut a, "resume", 0); update(mut a, PITT) }
+        tv_says(mut a, false, "tt1:2:1", 90000)
+        if act == "play" { press(mut a, "play", 0) } else { press(mut a, "resume", 0); update(mut a, PITT) }
+        assert a.tv.title.sources_for == "tt1:2:1"
+        a.effects = []
+        answers(mut a, "tt1:2:1", "1080p")
+        assert asked(a).contains("\"position\":90000") && stops(a)
+    }
+}
+
+test "off screen the TV's place is forgotten, and a TV too old to name the title is left alone" {
+    let a = pitt_here()
+    tv_says(mut a, false, "tt1:1:1", 60000)
+    a.event(Event { t: "hidden" })
+    assert a.playing is .None
+    a.event(Event { t: "tick" })
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"tt1:1:1\",\"title\":\"The Pitt\",\"position\":60000,\"duration\":3000000,\"paused\":false,\"action\":\"\"}}}" })
+    press(mut a, "episode", 0)
+    a.effects = []
+    answers(mut a, "tt1:1:1", "1080p")
+    assert !asked(a).contains("\"op\":\"play\"") && !stops(a)
 }
 
 test "a sentence about a watched title plays it once its sources are in; a numbered episode plays that one" {

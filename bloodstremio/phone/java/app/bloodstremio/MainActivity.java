@@ -374,6 +374,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         button();
         // A reply that came in after the screen left says nothing about the TV now.
         event("hidden");
+        // The open title may have been watched elsewhere since.
+        event("update", "line", "{\"resumed\":true}");
         // "Watch on TV" was tapped in the player.
         JSONObject handoff = PlayerActivity.handoff;
         PlayerActivity.handoff = null;

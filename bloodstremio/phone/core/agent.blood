@@ -780,7 +780,9 @@ fn start_play(mut a: App, g: Args) -> str {
         return ask_tv(mut a, bloodstremio.remote.Request { cmd: "play", title: move title, kind: card.kind.clone(), video: move video, seconds: start })
     }
     a.open(card, false)
-    a.tv.title.wanted = if video.is_empty() { tv_episode(a, g.id) } else { video.clone() }
+    let tv = if video.is_empty() { tv_video(a, g.id) } else { video.clone() }
+    if carry_on(mut a, tv, false, g.from_start) { return waits(mut a, "play", g.id) }
+    a.tv.title.wanted = video.clone()
     a.tv.title.asked_position = start.to_u64() * 1000
     a.tv.title.play_now = true
     waits(mut a, "play", g.id)
