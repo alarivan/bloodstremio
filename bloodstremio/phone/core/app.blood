@@ -19,7 +19,7 @@ pub struct Saved {
 }
 
 /// `start` (width, saved, text: the phone's name, line: the agent's setup, status: `key` when one is
-/// kept, now), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen), `volume` (line: `volume_up` or `volume_down`, from the phone's
+/// kept, now), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen), `hidden` (it left the screen), `volume` (line: `volume_up` or `volume_down`, from the phone's
 /// buttons), `tap`
 /// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost`,
 /// `found` (host, port), `agent` (port: the request, status: the HTTP status, text: the body), `agent_key` (status: `key`
@@ -102,6 +102,9 @@ pub struct App {
     pub playing: Option<bloodstremio.remote.Playing> = .None
     /// The TV's source last handed to the host to remember.
     chosen: str = ""
+    /// The video this phone last carried on from the TV.
+    taken: str = ""
+    taken_at: u64 = 0
     /// The sort list, the held poster's actions.
     pub sorting: bool = false
     pub holding: bool = false
@@ -301,6 +304,8 @@ pub fn App.event(mut a: App, e: Event) {
         }
         "handoff" => handoff(mut a, e.line)
         "back" => back(mut a)
+        // Off screen nothing is asked of the TV: what it was playing is not to be trusted after.
+        "hidden" => if !a.on_tv() { a.playing = .None }
         // The phone's volume buttons. A held one repeats faster than the TV answers: don't queue.
         "volume" => if !waiting(a, "control") { control(mut a, e.line, 0) }
         _ => {}
@@ -317,9 +322,10 @@ fn deliver(mut a: App) {
     let label = ""
     let request: u64 = 0
     let out = a.tv.take_effects()
-    for e in out {
+    for asked in out {
         // The TV's home shows details of the focused poster; the phone has no such place.
-        if e.op == "meta" { continue }
+        if asked.op == "meta" { continue }
+        let e = asked
         let starts = e.op == "play" || e.op == "open"
         if starts {
             played = e.id.clone()
@@ -334,9 +340,14 @@ fn deliver(mut a: App) {
             })
             continue
         }
-        // Moved to the phone: the TV waits, so the two don't both write the progress.
-        let moved = e.op == "play" && !a.on_tv() && a.playing is .Some(p) && p.id == e.video && !p.paused
-        if moved { send(mut a, bloodstremio.remote.Request { cmd: "control", action: "pause" }) }
+        if e.op == "play" && carried(a, e.video) is .Some(tv) {
+            // A start from the beginning is asked for as one second in, and stays one.
+            if e.position != 1000 { e.position = tv.position }
+            a.taken = e.video.clone()
+            a.taken_at = tv.position
+            // Moved to the phone: the TV waits, so the two don't both write the progress.
+            if !tv.paused { send(mut a, bloodstremio.remote.Request { cmd: "control", action: "pause" }) }
+        }
         a.effects.push(Effect { op: "loader", text: std.json.encode(e) })
     }
     agent_poll(mut a)
@@ -354,6 +365,18 @@ fn loaded(mut a: App, line: str) {
         a.wanted = .None
         a.holding = false
         close_agent(mut a)
+    }
+    // With the TV paused nothing was stored: the arriving title takes its source all the same.
+    if u.mine is .Some && !a.on_tv() && a.playing is .Some(p) && !p.binge.is_empty() {
+        if std.mem.take(mut u.mine) is .Some(m) {
+            let next = m
+            let current = next.video == p.id && next.time_offset <= p.position + 15000 && a.taken != p.id
+            if next.id == p.meta && (!p.paused || current) {
+                next.addon = p.addon.clone()
+                next.binge = p.binge.clone()
+            }
+            u.mine = .Some(move next)
+        }
     }
     agent_update(mut a, u)
     a.tv.update(move u)
@@ -526,6 +549,7 @@ fn act(mut a: App, card: bloodstremio.core.Card, c: Command) {
         a.wanted = .Some(Command { do: "play", season: c.season, episode: c.episode })
         return
     }
+    a.tv.title.wanted = tv_episode(a, a.tv.title.card.id)
     a.tv.title.play_now = true
 }
 
@@ -587,15 +611,24 @@ fn reply(mut a: App, line: str) {
 /// A TV in standby plays nothing: no controls, and the phone keeps its volume keys.
 fn show_playing(mut a: App, move status: bloodstremio.remote.Status) {
     a.playing = if status.awake { std.mem.take(mut status.playing) } else { .None }
-    // The TV's source becomes this phone's too, so Resume finds it after the TV has stopped.
     let .Some(p) = a.playing else { return }
-    if p.binge.is_empty() || !bloodstremio.remote.is_id(p.meta) { return }
+    // Playing again, or something else: what this phone took over is past. A pause still on its way
+    // says nothing yet.
+    if p.id != a.taken || (!p.paused && !waiting(a, "control")) || p.position > a.taken_at + 15000 { a.taken = "" }
+    // The TV's source becomes this phone's too, so Resume finds it after the TV has stopped. A TV
+    // left paused does not undo a later choice made here.
+    if p.paused || p.binge.is_empty() || !bloodstremio.remote.is_id(p.meta) { return }
     let choice = "${p.addon}\n${p.binge}"
     let key = "${p.meta}\n$choice"
     if key == a.chosen { return }
     a.chosen = key
     a.effects.push(Effect { op: "choose", line: p.meta.clone(), text: move choice })
-    if a.tv.title.card.id == p.meta && a.tv.title.mine is .Some {
+    adopt_source(mut a, p)
+}
+
+/// The open title remembers the source the TV plays it from.
+pub fn adopt_source(mut a: App, p: bloodstremio.remote.Playing) {
+    if a.tv.title.card.id == p.meta && !p.binge.is_empty() && a.tv.title.mine is .Some {
         let mine = std.mem.take(mut a.tv.title.mine)
         if mine is .Some(m) {
             let next = m
@@ -606,11 +639,20 @@ fn show_playing(mut a: App, move status: bloodstremio.remote.Status) {
     }
 }
 
-/// What the TV plays, when this phone is where to play: its episode carries on from the same source.
-pub fn tv_playback(a: App) -> Option<bloodstremio.remote.Playing> {
+/// The episode the TV is playing of `meta`, when this phone is where to play: what Play means then.
+pub fn tv_episode(a: App, meta: str) -> str {
+    if !a.on_tv() && a.playing is .Some(p) && !p.paused && p.meta == meta { p.id.clone() } else { "" }
+}
+
+/// The TV's playback of `video`, when this phone is to carry on from it: playing, or paused and not
+/// yet taken over, with the account no further on. A TV left paused never takes the viewer back.
+pub fn carried(a: App, video: str) -> Option<bloodstremio.remote.Playing> {
     if a.on_tv() { return .None }
     let .Some(p) = a.playing else { return .None }
-    if p.binge.is_empty() { .None } else { .Some(p.clone()) }
+    if p.id != video { return .None }
+    let current = a.tv.title.mine is .Some(m) && m.video == video && m.time_offset <= p.position + 15000
+    if p.paused && (a.taken == video || !current) { return .None }
+    .Some(p.clone())
 }
 
 fn oldest(a: App) -> u64 {

@@ -136,12 +136,11 @@ pub fn open_sources(mut t: TitleView, video: str, mut effects: Vec<Effect>) {
     effects.push(Effect { op: "sources", kind: t.card.kind.clone(), id: t.card.id.clone(), video: video.clone(), label })
 }
 
-/// Starts `video` from the source and place another device is playing it at, once an addon offers
-/// that source.
-pub fn play_from(mut t: TitleView, video: str, addon: str, binge: str, position: u64, mut effects: Vec<Effect>) {
+/// Starts `video` from the source another device is playing it from, once an addon offers that
+/// source.
+pub fn play_from(mut t: TitleView, video: str, addon: str, binge: str, mut effects: Vec<Effect>) {
     t.asked_addon = addon.clone()
     t.asked_binge = binge.clone()
-    t.asked_position = position
     t.asked_only = true
     t.play_now = true
     open_sources(mut t, video, mut effects)
@@ -213,7 +212,8 @@ fn find_source(t: TitleView, addon: str, binge: str) -> Option<u64> {
 /// Starts what a phone asked for: the source this TV played last when an addon offers it, else the
 /// first one, once no addon that comes before it is still to answer.
 fn play_asked(mut t: TitleView, mut effects: Vec<Effect>) {
-    if t.mine is .None { return }
+    // Another device's source and place are known without the account.
+    if t.mine is .None && !t.asked_only { return }
     if t.sources_for.is_empty() {
         if !t.is_series() || t.page is .None { return }
         let video = if t.wanted.is_empty() { t.resume_video() } else { t.wanted.clone() }

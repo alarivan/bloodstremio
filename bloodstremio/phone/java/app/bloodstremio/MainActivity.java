@@ -372,6 +372,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         session.resume();
         voice.refresh();
         button();
+        // A reply that came in after the screen left says nothing about the TV now.
+        event("hidden");
         // "Watch on TV" was tapped in the player.
         JSONObject handoff = PlayerActivity.handoff;
         PlayerActivity.handoff = null;
@@ -382,6 +384,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     @Override protected void onPause() {
         stopVoice();
         main.removeCallbacks(tick);
+        event("hidden");
         link.pause();
         session.pause();
         super.onPause();
