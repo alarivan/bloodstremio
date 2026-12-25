@@ -165,7 +165,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         switch (cmd) {
             case "pause": player.pause(); break;
-            case "resume": player.play(); break;
+            case "resume": leaving = !player.isPlaying(); player.play(); break;
             case "stop": finish(); break;
             case "seekby": seekTo(player.getCurrentPosition() + ms); break;
             case "next": playEpisode(true); break;
@@ -259,6 +259,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             @Override public void seek(float fraction) {
                 leaving = false;
                 if (duration() > 0) seekTo((long) (fraction * duration()));
+                // The finger stopped the timer; nothing to seek in yet must not leave it stopped.
+                else overlay.refresh();
             }
         };
         if (Build.VERSION.SDK_INT >= 30) {
@@ -694,14 +696,18 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         int key = event.getKeyCode();
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         boolean first = down && event.getRepeatCount() == 0;
-        // The viewer is using the controls: they stay. A Play among the presses asks again.
+        // The viewer is using the controls: they stay, unless this press asks to play.
         if (first) leaving = false;
         switch (key) {
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                 if (first) toggle();
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY:
-                if (first) player.play();
+                if (first) {
+                    // Already asked to play but still loading: no change of state would ask again.
+                    leaving = !player.isPlaying();
+                    player.play();
+                }
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
                 if (first) player.pause();
