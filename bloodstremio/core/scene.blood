@@ -318,7 +318,7 @@ fn settings_screen(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32
         let first = if at < LIST_SHOWN / 2 || n <= LIST_SHOWN { 0 } else { std.num.min(at - LIST_SHOWN / 2, n - LIST_SHOWN) }
         let list = Group { id: SETTING_ROWS, dy: -float(first) * LIST_ROW, top: LIST_Y - 8.0, bottom: LIST_Y + float(LIST_SHOWN) * LIST_ROW + 4.0 }
         for i in 0..n {
-            if i + 1 < first || i > first + LIST_SHOWN { continue }
+            // All of them: going round slides the list from one end to the other.
             let value = if s.hides(rows[i].key) { "Hidden" } else { "Shown" }
             setting_row(mut list, LIST_Y + float(i) * LIST_ROW, rows[i].title, value, i == at, a, measure)
         }

@@ -135,6 +135,7 @@ typedef struct BloodAndroidHost {
     bool                        wants_hold; // bloodstremio: holding OK means something on this screen
     uint8_t                     ok_state;   // bloodstremio: 1 OK is down and not yet sent, 2 sent as a hold
     bool                        row_start;  // bloodstremio: the focus is on a looping row's first title
+    bool                        column_start; // bloodstremio: and on a looping column's first row
     int64_t                     rest_until; // bloodstremio: held arrows are ignored before this event time
     bool                        keyboard_open;
     bool                        keyboard_dismissed;
@@ -714,6 +715,7 @@ static bool blood_android_dispatch_pinned(
     host->wants_back = (req & 8u) != 0u; // bloodstremio: REQ_WANTS_BACK
     host->wants_hold = (req & 16u) != 0u; // bloodstremio: REQ_WANTS_HOLD
     host->row_start = (req & 32u) != 0u;  // bloodstremio: REQ_ROW_START
+    host->column_start = (req & 64u) != 0u; // bloodstremio: REQ_COLUMN_START
     bool new_wants_keyboard = (req & BLOOD_ANDROID_REQ_WANTS_KEYBOARD) != 0u;
     host->wants_keyboard = new_wants_keyboard;
     if (!new_wants_keyboard) {
@@ -1571,10 +1573,11 @@ static int blood_android_handle_key(BloodAndroidHost *host, const AInputEvent *e
         }
     }
 
-    // bloodstremio: a held arrow rests a moment each time its row comes back to the beginning.
+    // bloodstremio: a held arrow rests a moment each time its row or column comes back to the beginning.
     bool sideways = kind == BLOOD_ANDROID_EV_KEY && (wire_key == UI_KEY_LEFT || wire_key == UI_KEY_RIGHT);
-    bool held = sideways && AKeyEvent_getRepeatCount(ev) > 0;
-    if (sideways && !held) host->rest_until = 0;
+    bool upright = kind == BLOOD_ANDROID_EV_KEY && (wire_key == UI_KEY_UP || wire_key == UI_KEY_DOWN);
+    bool held = (sideways || upright) && AKeyEvent_getRepeatCount(ev) > 0;
+    if ((sideways || upright) && !held) host->rest_until = 0;
     if (held && AKeyEvent_getEventTime(ev) < host->rest_until) return 1;
 
     uint32_t mods = blood_android_map_mods(AKeyEvent_getMetaState(ev));
@@ -1582,7 +1585,7 @@ static int blood_android_handle_key(BloodAndroidHost *host, const AInputEvent *e
     uint64_t now_ns = blood_android_event_ns(AKeyEvent_getEventTime(ev));
     if (kind == BLOOD_ANDROID_EV_KEY) bloodstremio_gl_mark_input(AKeyEvent_getEventTime(ev));
     if (blood_android_dispatch_pinned(host, kind, mods, wire_key, scan_code, now_ns, NULL, 0, false) &&
-        held && host->row_start) {
+        held && (sideways ? host->row_start : host->column_start)) {
         host->rest_until = AKeyEvent_getEventTime(ev) + 500000000ll;
     }
     return 1;

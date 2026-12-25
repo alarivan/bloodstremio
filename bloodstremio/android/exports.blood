@@ -12,6 +12,8 @@ const REQ_WANTS_BACK: u32 = 8
 const REQ_WANTS_HOLD: u32 = 16
 /// The focus is on the first title of a row that goes round: a held arrow rests there.
 const REQ_ROW_START: u32 = 32
+/// And the focus is on a looping column's first row.
+const REQ_COLUMN_START: u32 = 64
 
 extern service Screen {
     fn begin(backdrop: [u8]) = "bloodstremio_scene_begin";
@@ -106,6 +108,7 @@ pub fn android_event(
     }
     (if app.wants_back() { REQ_WANTS_BACK } else { 0 }) | (if app.wants_hold() { REQ_WANTS_HOLD } else { 0 })
         | (if app.at_row_start() { REQ_ROW_START } else { 0 })
+        | (if app.at_column_start() { REQ_COLUMN_START } else { 0 })
 }
 
 /// Nothing to persist in the host's saved state; the loader caches the home itself.

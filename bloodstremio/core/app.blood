@@ -483,6 +483,14 @@ pub fn App.at_row_start(s: App) -> bool {
     s.screen is .Search && s.search.below && s.search.row < s.search.rows.len() && s.column(s.search.rows[s.search.row]) == 0
 }
 
+/// The same for Up and Down, which only the settings loop: on the menu and on a list's first row.
+pub fn App.at_column_start(s: App) -> bool {
+    if !(s.screen is .Settings) { return false }
+    if s.bar is .Some(at) { return at is .Settings }
+    if s.listing is .Some(at) { return at == 0 }
+    s.setting == 0
+}
+
 pub fn App.wants_back(s: App) -> bool {
     s.quick is .Some || s.bar is .Some || !(s.screen is .Home) || s.row > 0 || s.col() > 0
 }

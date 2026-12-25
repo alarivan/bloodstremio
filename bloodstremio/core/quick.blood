@@ -40,7 +40,11 @@ fn focused_card(s: App) -> Option<Card> {
 
 /// Whether OK has a second meaning here when held, so a short press acts on release.
 pub fn App.wants_hold(s: App) -> bool {
-    !s.signed_out && s.quick is .None && s.bar is .None && focused_card(s) is .Some
+    if s.signed_out || !(s.quick is .None && s.bar is .None) { return false }
+    // Signing out and unpairing ask for a second press, which a held OK's repeats must not be.
+    if s.screen is .Phone { return true }
+    if s.screen is .Settings { return s.listing is .None && setting_at(s.setting) is .SignOut | .Phones }
+    focused_card(s) is .Some
 }
 
 pub fn App.open_quick(mut s: App) {

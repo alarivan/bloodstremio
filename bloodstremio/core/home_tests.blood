@@ -323,8 +323,17 @@ test "the settings change values, hide Home rows and ask the TV to remember them
     assert texts(shown(s)).contains("Install version 4")
     assert s.press(.Ok) && ops(s.take_effects()) == "update:"
     // Down past the last row is the first; Up from there is the menu, and Up again the last row.
-    assert s.press(.Down) && s.press(.Down) && s.setting == 0 && s.bar is .None
-    assert s.press(.Up) && s.bar is .Some(.Settings) && s.press(.Up) && s.bar is .None && s.setting == SETTINGS - 1
+    assert s.press(.Down) && s.press(.Down) && s.setting == 0 && s.bar is .None && s.at_column_start()
+    assert s.press(.Up) && s.bar is .Some(.Settings) && s.at_column_start()
+    // On Sign out a held OK is one Hold, which does nothing: its repeats cannot confirm.
+    assert s.press(.Up) && s.bar is .None && s.setting == SETTINGS - 1 && !s.at_column_start() && s.wants_hold()
+    let _ = s.take_effects()
+    let _ = s.press(.Hold)
+    assert s.take_effects().is_empty() && !s.leaving
+    // Nor can they unpair: the hold starts on the Phone remote row, or on its page.
+    s.setting = 9
+    assert setting_at(s.setting) is .Phones && s.wants_hold()
+    assert s.press(.Ok) && s.screen is .Phone && s.wants_hold() && s.press(.Back) && s.screen is .Settings
     // The Home rows list loops both ways.
     s.setting = 6
     assert s.press(.Ok) && s.press(.Up) && s.listing == .Some(s.home_rows().len() - 1)
