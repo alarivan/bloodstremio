@@ -308,7 +308,7 @@ pub fn App.event(mut a: App, e: Event) {
         "hidden" => {
             a.live = false
             // A start carried from the TV is off: it could no longer stop the TV.
-            if !a.tv.title.asked_binge.is_empty() { a.tv.title.play_now = false }
+            if !a.tv.title.asked_binge.is_empty() || a.tv.title.asked_position > 1000 { a.tv.title.play_now = false }
             if !a.tv.title.play_now { a.tv.title.asked_position = 0 }
             if !a.on_tv() { a.playing = .None }
         }
@@ -612,6 +612,13 @@ fn reply(mut a: App, line: str) {
 fn show_playing(mut a: App, move status: bloodstremio.remote.Status) {
     let was = if a.live && a.playing is .Some(q) { q.id.clone() } else { "" }
     a.playing = if status.awake { std.mem.take(mut status.playing) } else { .None }
+    // Another account's place and source are not this viewer's: without the title they count for
+    // nothing, and the controls still work.
+    if std.mem.take(mut a.playing) is .Some(got) {
+        let theirs = got
+        if a.tv.settings.email.is_empty() || theirs.account != bloodstremio.remote.account_tag(a.tv.settings.email) { theirs.meta = "" }
+        a.playing = .Some(move theirs)
+    }
     let .Some(p) = a.playing else { a.live = false; return }
     a.live = !p.paused || p.id == was
     // A place carried to an open source list moves with the TV; 1000 is "from the start".
@@ -655,6 +662,8 @@ pub fn carry_on(mut a: App, video: str, only: bool, from_start: bool) -> bool {
     // One only seen paused may be hours old: it counts where the account is still on that video.
     let latest = a.tv.title.mine is .Some(m) && m.video == video
     if !a.live && !latest { return false }
+    // With no tag to tell the TV's source by, an episode tap lists them.
+    if only && p.binge.is_empty() { return false }
     // Fixed now: the TV may stop or move on while the addons answer.
     a.tv.title.asked_position = if from_start { 1000 } else if a.live { p.position } else { 0 }
     a.tv.title.autoplay = false

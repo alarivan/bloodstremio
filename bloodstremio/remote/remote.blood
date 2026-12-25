@@ -56,6 +56,16 @@ pub struct Playing {
     pub meta: str = ""
     pub addon: str = ""
     pub binge: str = ""
+    /// Which account the TV is on ([[account_tag]]): a phone carries on only from its own.
+    pub account: str = ""
+}
+
+/// A fingerprint of a signed-in email, to tell accounts apart without sending the address.
+pub fn account_tag(email: str) -> str {
+    let hash = std.crypto.sha1(std.bytes.of_str(email).view_of())
+    let out: Vec<u8> = []
+    for b in hash { out.push(b) }
+    std.text.to_hex(out)
 }
 
 @derive(std.Json)

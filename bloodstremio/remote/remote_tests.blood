@@ -61,3 +61,8 @@ test "a pairing address goes round and only a home address is accepted" {
     assert parse_pairing(url.replace("v=1", "v=2")).is_none()
     assert parse_pairing("$url&x=1").is_none()
 }
+
+// The TV makes the same tag in Java (`Account.tag`): a plain SHA-1 in hex.
+test "an account's tag is the SHA-1 of its email" {
+    assert account_tag("me@example.com") == "7197f75b9213873c4679bfcb982a00943fc0ffb3"
+}

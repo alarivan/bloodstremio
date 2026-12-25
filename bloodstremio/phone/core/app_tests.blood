@@ -36,6 +36,7 @@ fn with_home(tv: bool) -> App {
     let a = App {}
     a.event(Event { t: "start", width: 411.0, saved: if tv { SAVED } else { "" }, text: "Galaxy" })
     update(mut a, HOME)
+    a.tv.settings.email = "me@example.com"
     a.effects = []
     a
 }
@@ -110,7 +111,7 @@ fn source_only(mut a: App, video: str, binge: str) {
 /// The next status reply: the TV has `video` of The Pitt, from the source "a" / "1080p".
 fn tv_says(mut a: App, paused: bool, video: str, position: u64) {
     a.event(Event { t: "tick" })
-    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"$video\",\"title\":\"The Pitt\",\"position\":$position,\"duration\":3000000,\"paused\":$paused,\"action\":\"\",\"meta\":\"tt1\",\"addon\":\"a\",\"binge\":\"1080p\"}}}" })
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"$video\",\"title\":\"The Pitt\",\"position\":$position,\"duration\":3000000,\"paused\":$paused,\"action\":\"\",\"meta\":\"tt1\",\"addon\":\"a\",\"binge\":\"1080p\",\"account\":\"${bloodstremio.remote.account_tag("me@example.com")}\"}}}" })
 }
 
 /// A paired phone that plays here, with The Pitt's page open.
@@ -124,6 +125,17 @@ fn pitt_here() -> App {
 }
 
 fn stops(a: App) -> bool { sent(a).contains("\"action\":\"stop\"") }
+
+test "a TV on someone else's account is left alone, but still shows its controls" {
+    let a = pitt_here()
+    a.tv.settings.email = "other@example.com"
+    tv_says(mut a, false, "tt1:1:1", 60000)
+    assert a.playing is .Some && a.effects.len() == 1
+    press(mut a, "episode", 0)
+    a.effects = []
+    answers(mut a, "tt1:1:1", "1080p")
+    assert !asked(a).contains("\"op\":\"play\"") && !stops(a)
+}
 
 test "an episode the TV is playing carries on here from its source and place, and the TV stops" {
     let a = pitt_here()
