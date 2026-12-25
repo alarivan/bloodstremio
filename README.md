@@ -86,7 +86,7 @@ Addons are managed in Stremio itself (phone or web).
 
 Both must be on the same home network. Keep the TV on with Bloodstremio open: most TVs do not let a
 phone open it. While the switch says TV, what you pick on the phone plays on the TV, with play, pause,
-seek, next and volume on the phone; while the TV plays, the phone's volume buttons change the TV's volume. The phone's player also has **Watch on (your TV)**. The other way round: switch the phone to
+seek, next and volume on the phone; while the TV plays, the phone's volume buttons change the TV's volume. Lock the phone with the app open and the lock screen gets Play and Pause for the TV. The phone's player also has **Watch on (your TV)**. The other way round: switch the phone to
 This phone and play what the TV is playing, and it carries on there from the same source and place
 and the TV stops. The phone and the TV must be signed in to the same Stremio account.
 

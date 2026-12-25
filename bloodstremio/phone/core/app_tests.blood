@@ -346,19 +346,22 @@ test "the TV's controls show while it plays, and the player can hand over to it"
     a.playing = .Some(bloodstremio.remote.Playing { id: "tt1:1:1", title: "The Pitt S1E1", position: 60000, duration: 3000000, paused: true, action: "" })
     press(mut a, "resume_tv", 0)
     assert sent(a).contains("\"action\":\"resume\"")
+    // The lock screen is told what the TV plays, and whether to offer Play or Pause.
+    let locked = a.frame()
+    assert locked.tv_title == "The Pitt S1E1" && locked.tv_paused
     // The volume: a button on screen, and the phone's own keys, which don't queue behind a slow TV.
     assert a.frame().volume
     a.pending = Map.new<u64, str>()
     a.effects = []
-    a.event(Event { t: "volume", line: "volume_up" })
-    a.event(Event { t: "volume", line: "volume_up" })
+    a.event(Event { t: "control", line: "volume_up" })
+    a.event(Event { t: "control", line: "volume_up" })
     assert sent(a).split("volume_up").len() == 2
     press(mut a, "volume_down", 0)
     assert sent(a).contains("\"action\":\"volume_down\"")
     // A TV gone leaves no stale controls, and says so.
     a.event(Event { t: "lost" })
     assert a.playing is .None && a.note.contains("Couldn't reach BRAVIA")
-    assert !a.frame().volume
+    assert !a.frame().volume && a.frame().tv_title.is_empty()
 
     let b = with_home(true)
     b.saved.on_tv = false
@@ -370,7 +373,7 @@ test "a refusal with no id answers the oldest request: an older TV is named and 
     let a = with_home(true)
     a.event(Event { t: "tick" })
     a.event(Event { t: "reply", line: "{\"id\":1,\"ok\":true,\"data\":{\"awake\":true,\"playing\":{\"id\":\"tt1\",\"title\":\"The Pitt\"}}}" })
-    a.event(Event { t: "volume", line: "volume_up" })
+    a.event(Event { t: "control", line: "volume_up" })
     a.event(Event { t: "reply", line: "{\"id\":0,\"ok\":false,\"error\":\"unknown control\",\"close\":true}" })
     assert a.note.contains("older than this") && a.playing is .Some && a.pending.len() == 0
     a.event(Event { t: "tick" })

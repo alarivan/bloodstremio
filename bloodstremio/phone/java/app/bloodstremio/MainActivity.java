@@ -3,10 +3,13 @@ package app.bloodstremio;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
-import android.content.res.Configuration;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
@@ -15,13 +18,15 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.InputFilter;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.text.Editable;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Log;
-import android.view.KeyEvent;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -81,13 +86,52 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private String screen = "";
     private boolean back;
     private boolean volume;
+    /** What the TV plays while this phone is its remote; empty when it is not. */
+    private String tvTitle = "";
+    private boolean tvPaused;
+    /** The screen locked over the app: the TV's controls are on the lock screen. */
+    private boolean locked;
+    /** The screen was already off when the app paused: a lock, not leaving the app and then pressing power. */
+    private boolean screenOff;
+    /** When the TV stopped playing, while locked. */
+    private long quiet;
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             event("tick");
-            main.postDelayed(this, 1000);
+            // A moment's nothing (the next episode, a lost reply) keeps the controls.
+            if (locked && quiet != 0 && SystemClock.uptimeMillis() - quiet > 10_000) unlock();
+            else main.postDelayed(this, 1000);
         }
     };
+
+    /** Unlocking into another app resumes nothing here, and the controls are for the lock screen only. */
+    private final BroadcastReceiver unlocked = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            unlock();
+        }
+    };
+
+    private void unlock() {
+        if (!locked) return;
+        locked = false;
+        LockControls.press = null;
+        LockControls.stopped = null;
+        unregisterReceiver(unlocked);
+        LockControls.hide();
+        main.removeCallbacks(tick);
+        link.pause();
+    }
+
+    /** Puts what the TV is doing on the lock screen. */
+    private void onLockScreen() {
+        if (tvTitle.isEmpty()) {
+            if (quiet == 0) quiet = SystemClock.uptimeMillis();
+            return;
+        }
+        quiet = 0;
+        LockControls.show(this, tvTitle, PlayerActivity.castTo, tvPaused);
+    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -367,7 +411,20 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         open(intent);
     }
 
+    @Override protected void onStop() {
+        super.onStop();
+        // Only a lock: switching to another app is not one, and leaves no notification.
+        if (locked || tvTitle.isEmpty() || !screenOff || isFinishing()) return;
+        locked = true;
+        LockControls.press = action -> event("control", "line", action);
+        LockControls.stopped = this::unlock;
+        registerReceiver(unlocked, new IntentFilter(Intent.ACTION_USER_PRESENT));
+        onLockScreen();
+        main.post(tick);
+    }
+
     @Override protected void onResume() {
+        unlock();
         super.onResume();
         session.resume();
         voice.refresh();
@@ -384,6 +441,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     }
 
     @Override protected void onPause() {
+        screenOff = !getSystemService(PowerManager.class).isInteractive();
         stopVoice();
         main.removeCallbacks(tick);
         event("hidden");
@@ -393,6 +451,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     }
 
     @Override protected void onDestroy() {
+        unlock();
         voice.cancel();
         agent.close();
         link.close();
@@ -449,6 +508,12 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             PlayerActivity.castTo = frame.getString("cast");
             back = frame.getBoolean("back");
             volume = frame.getBoolean("volume");
+            String playing = frame.getString("tv_title");
+            boolean paused = frame.getBoolean("tv_paused");
+            boolean changed = !playing.equals(tvTitle) || paused != tvPaused;
+            tvTitle = playing;
+            tvPaused = paused;
+            if (locked && changed) onLockScreen();
             JSONArray effects = frame.getJSONArray("effects");
             for (int i = 0; i < effects.length(); i++) perform(effects.getJSONObject(i));
         } catch (JSONException bad) {
@@ -552,7 +617,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     /** While the TV plays, the volume buttons are its volume, not the phone's. */
     @Override public boolean onKeyDown(int key, KeyEvent event) {
         if (volume && (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN)) {
-            event("volume", "line", key == KeyEvent.KEYCODE_VOLUME_UP ? "volume_up" : "volume_down");
+            event("control", "line", key == KeyEvent.KEYCODE_VOLUME_UP ? "volume_up" : "volume_down");
             return true;
         }
         return super.onKeyDown(key, event);

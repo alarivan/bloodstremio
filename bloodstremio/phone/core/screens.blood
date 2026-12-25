@@ -47,6 +47,9 @@ pub struct Frame {
     pub back: bool = false
     /// The phone's volume buttons change the TV's volume: it is playing.
     pub volume: bool = false
+    /// What the TV plays, for the lock screen's controls; empty when the phone is not its remote.
+    pub tv_title: str = ""
+    pub tv_paused: bool = false
     /// The paired TV's name, for the player's "Watch on TV"; empty without one.
     pub cast: str = ""
     /// Which screen this is, so the host scrolls to the top when it changes.
@@ -642,6 +645,10 @@ pub fn App.frame(mut a: App) -> Frame {
     a.shown = []
     let f = Frame {}
     f.volume = a.on_tv() && a.playing is .Some
+    if a.on_tv() && a.playing is .Some(now) {
+        f.tv_title = now.title.clone()
+        f.tv_paused = now.paused
+    }
     f.screen = "signin"
     if a.page is .Confirm {
         f.screen = "confirm"
