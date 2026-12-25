@@ -220,8 +220,8 @@ fn press_settings(mut s: App, key: Key) {
     if s.listing is .Some(at) {
         let rows = s.home_rows()
         match key {
-            .Up => if at > 0 { s.listing = .Some(at - 1) }
-            .Down => if at + 1 < rows.len() { s.listing = .Some(at + 1) }
+            .Up => if rows.len() > 0 { s.listing = .Some((at + rows.len() - 1) % rows.len()) }
+            .Down => if rows.len() > 0 { s.listing = .Some((at + 1) % rows.len()) }
             .Ok => if at < rows.len() { toggle_row(mut s, rows[at].key.clone()) }
             .Left => if at < rows.len() { toggle_row(mut s, rows[at].key.clone()) }
             .Right => if at < rows.len() { toggle_row(mut s, rows[at].key.clone()) }
@@ -233,7 +233,7 @@ fn press_settings(mut s: App, key: Key) {
     if !(key is .Ok) { s.leaving = false }
     match key {
         .Up => if s.setting > 0 { s.setting -= 1 } else { s.bar = .Some(.Settings) }
-        .Down => if s.setting + 1 < SETTINGS { s.setting += 1 }
+        .Down => s.setting = (s.setting + 1) % SETTINGS
         .Left => change(mut s, setting_at(s.setting), true)
         .Right => change(mut s, setting_at(s.setting), false)
         .Ok => match setting_at(s.setting) {

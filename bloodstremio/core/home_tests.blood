@@ -322,6 +322,13 @@ test "the settings change values, hide Home rows and ask the TV to remember them
     for _ in 0..10 { assert s.press(.Down) }
     assert texts(shown(s)).contains("Install version 4")
     assert s.press(.Ok) && ops(s.take_effects()) == "update:"
+    // Down past the last row is the first; Up from there is the menu, and Up again the last row.
+    assert s.press(.Down) && s.press(.Down) && s.setting == 0 && s.bar is .None
+    assert s.press(.Up) && s.bar is .Some(.Settings) && s.press(.Up) && s.bar is .None && s.setting == SETTINGS - 1
+    // The Home rows list loops both ways.
+    s.setting = 6
+    assert s.press(.Ok) && s.press(.Up) && s.listing == .Some(s.home_rows().len() - 1)
+    assert s.press(.Down) && s.listing == .Some(0)
 }
 
 test "the library lists what is saved, newest watched first, and Back walks out of it" {

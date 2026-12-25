@@ -146,7 +146,8 @@ fn press_bar(mut s: App, at: Screen, key: Key) {
     match key {
         .Left => turn_bar(mut s, at, 3)
         .Right => turn_bar(mut s, at, 1)
-        .Up => {}
+        // The settings loop: up past the menu lands on the last row.
+        .Up => if at is .Settings && s.screen is .Settings { s.setting = SETTINGS - 1; s.bar = .None }
         .Hold => {}
         .Down => s.bar = .None
         .Back => s.bar = .None
