@@ -12,8 +12,13 @@ namespace bloodstremio.phone.core
 pub const WATCH_PORT: u64 = 47401
 /// How long the TV gets, in milliseconds: the watch is told by then.
 pub const WATCH_LIMIT: u64 = 8000
-/// A request older than this, in seconds, came out of a queue: acting on it now would be a surprise.
-const STALE: u64 = 15
+/// A request older than this, in seconds, is refused, and so is one from further ahead than the two
+/// clocks may differ. With the TV's time these stay under [[WATCH_GIVES_UP]]: nothing is done after the
+/// watch has said there was no answer, when a second press would undo it.
+const STALE: u64 = 6
+const AHEAD: u64 = 3
+/// Milliseconds until the watch app stops waiting (`LIMIT_MS` in watch/source/Remote.mc).
+const WATCH_GIVES_UP: u64 = 20000
 
 /// `asked` (conn, line: the request up to its blank line, saved: what [[App]] keeps, key: the watch's,
 /// empty before its first request, clock), `reply`
@@ -40,13 +45,19 @@ struct WatchAnswer { ok: bool, text: str, ms: u64 }
 
 @derive(Copy, Eq) enum Waiting { Nothing, Status, Control }
 
+/// When a request was made on the watch, in seconds, and its number there.
+@derive(Copy) struct Stamp { at: u64 = 0, number: u64 = 0 }
+
+fn Stamp.after(s: Stamp, other: Stamp) -> bool { s.at > other.at || (s.at == other.at && s.number > other.number) }
+
 pub struct Watch {
     saved: Saved = Saved {}
     /// Where the TV was found when it was not at the saved address.
     moved: Option<(str, u64)> = .None
     waiting: Waiting = .Nothing
-    /// The request being worked on, its connection, and when it came.
+    /// The newest request taken, its connection, and when it came.
     asked: str = ""
+    newest: Stamp = Stamp {}
     conn: u64 = 0
     since: u64 = 0
     pausing: bool = false
@@ -86,15 +97,15 @@ fn read_request(head: str) -> Option<(str, str)> {
         if name.eq_ignore_ascii_case("bloodstremio") { key = move value }
     }
     let id = first[1]["/play-pause?id=".len()..first[1].len()].clone()
-    if here && bloodstremio.remote.is_key(key, 32, 64) && id.len() <= 32 && asked_at(id) is .Some { .Some((move id, move key)) } else { .None }
+    if here && bloodstremio.remote.is_key(key, 32, 64) && id.len() <= 32 && stamp_of(id) is .Some { .Some((move id, move key)) } else { .None }
 }
 
-fn asked_at(id: str) -> Option<u64> {
+fn stamp_of(id: str) -> Option<Stamp> {
     let parts = id.split("-")
     if parts.len() != 2 { return .None }
-    let _ = std.num.parse_u64(parts[1]) catch { std.Malformed => return .None, std.Overflow => return .None }
+    let number = std.num.parse_u64(parts[1]) catch { std.Malformed => return .None, std.Overflow => return .None }
     let at = std.num.parse_u64(parts[0]) catch { std.Malformed => return .None, std.Overflow => return .None }
-    .Some(at)
+    .Some(Stamp { at, number })
 }
 
 fn tell_tv(mut w: Watch, move r: bloodstremio.remote.Request) {
@@ -104,14 +115,13 @@ fn tell_tv(mut w: Watch, move r: bloodstremio.remote.Request) {
     w.effects.push(Effect { op: "send", line: std.json.encode(r) })
 }
 
+fn refuse(mut w: Watch, conn: u64, text: str) { respond(mut w, conn, http("200 OK", std.json.encode(WatchAnswer { ok: false, text: text.clone(), ms: 0 }))) }
+
 fn take_request(mut w: Watch, e: WatchEvent) {
     let .Some(request) = read_request(e.line) else { respond(mut w, e.conn, http("403 Forbidden", "{}")); return }
     let (id, key) = request
-    if e.key.is_empty() { w.effects.push(Effect { op: "keep", text: key.clone() }) }
-    else if key != e.key {
-        respond(mut w, e.conn, http("200 OK", std.json.encode(WatchAnswer { ok: false, text: "On the phone, turn Garmin watch off and on", ms: 0 })))
-        return
-    }
+    let stamp = stamp_of(id) ?? Stamp {}
+    if !e.key.is_empty() && key != e.key { refuse(mut w, e.conn, "On the phone, turn Garmin watch off and on"); return }
     // Garmin Connect may send one request twice: it is done once.
     if id == w.asked {
         if w.waiting is .Nothing { let again = w.done.clone(); respond(mut w, e.conn, again); return }
@@ -119,11 +129,15 @@ fn take_request(mut w: Watch, e: WatchEvent) {
         w.conn = e.conn
         return
     }
+    // One left behind by a newer one would undo it.
+    if (stamp.at < e.clock && e.clock - stamp.at > STALE) || !stamp.after(w.newest) { refuse(mut w, e.conn, "Came too late"); return }
+    if stamp.at > e.clock && stamp.at - e.clock > AHEAD { refuse(mut w, e.conn, "The watch's clock is ahead of the phone's"); return }
+    if e.key.is_empty() { w.effects.push(Effect { op: "keep", text: move key }) }
     if !(w.waiting is .Nothing) { finish(mut w, false, "Asked again", e.ms) }
-    w.asked = id.clone()
+    w.asked = move id
+    w.newest = stamp
     w.conn = e.conn
     w.since = e.ms
-    if (asked_at(id) ?? 0) + STALE < e.clock { finish(mut w, false, "Came too late", e.ms); return }
     let saved = std.json.decode<Saved>(e.saved) catch { std.json.Bad { .. } => Saved {} }
     if saved.host != w.saved.host || saved.port != w.saved.port || saved.fingerprint != w.saved.fingerprint { w.moved = .None }
     w.saved = move saved
@@ -144,19 +158,28 @@ fn answered(mut w: Watch, e: WatchEvent) {
     let r = std.json.decode<bloodstremio.remote.Reply>(e.line) catch { std.json.Bad { .. } => return }
     // A refusal the TV could not tie to a request has no id. Any other is an earlier request's.
     if r.id != w.request && !(r.id == 0 && !r.ok) { return }
-    // The phone may have slept through the limit.
-    if e.ms - std.num.min(w.since, e.ms) >= WATCH_LIMIT { finish(mut w, false, "The TV didn't answer", e.ms); return }
     if !r.ok {
         finish(mut w, false, if r.error == "not paired" { "The TV doesn't know this phone" } else { r.error }, e.ms)
         return
     }
     if w.waiting is .Control { finish(mut w, true, if w.pausing { "Paused" } else { "Playing" }, e.ms); return }
+    // The phone may have slept through the limit.
+    if e.ms - std.num.min(w.since, e.ms) >= WATCH_LIMIT { unanswered(mut w, "The TV didn't answer", e.ms); return }
     let status = std.json.decode<bloodstremio.remote.Status>(data_of(e.line)) catch { std.json.Bad { .. } => bloodstremio.remote.Status {} }
     if !status.awake { finish(mut w, false, "The TV is off", e.ms); return }
     let .Some(playing) = status.playing else { finish(mut w, false, "Nothing is playing", e.ms); return }
     w.pausing = !playing.paused
     w.waiting = .Control
     tell_tv(mut w, bloodstremio.remote.Request { cmd: "control", action: if w.pausing { "pause" } else { "resume" } })
+}
+
+/// Gives up on the TV: `why`, unless Play or Pause was sent already and may have worked.
+fn unanswered(mut w: Watch, why: str, now: u64) {
+    match w.waiting {
+        .Nothing => {}
+        .Status => finish(mut w, false, why, now)
+        .Control => finish(mut w, false, "Lost the TV: look at it", now)
+    }
 }
 
 /// Applies the event; what the host is to do (`target`, `send`, `find` as for [[App]], `answer`:
@@ -166,15 +189,13 @@ pub fn Watch.event(mut w: Watch, e: WatchEvent) -> Vec<Effect> {
         "asked" => take_request(mut w, e)
         "reply" => answered(mut w, e)
         "lost" => {
-            if w.waiting is .Status { finish(mut w, false, "The TV can't be reached", e.ms) }
-            // Sent, and no word back.
-            if w.waiting is .Control { finish(mut w, false, "Lost the TV: look at it", e.ms) }
+            unanswered(mut w, "The TV can't be reached", e.ms)
             w.effects.push(Effect { op: "find" })
         }
         "found" => if bloodstremio.remote.is_home_address(e.host) && e.port > 0 && e.port < 65536 {
             w.moved = .Some((e.host.clone(), e.port))
         }
-        "late" => if !(w.waiting is .Nothing) && w.conn == e.conn { finish(mut w, false, "The TV didn't answer", e.ms) }
+        "late" => if w.conn == e.conn { unanswered(mut w, "The TV didn't answer", e.ms) }
         _ => {}
     }
     std.mem.take(mut w.effects)

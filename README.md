@@ -93,10 +93,14 @@ and the TV stops. The phone and the TV must be signed in to the same Stremio acc
 ## Play and pause from a Garmin watch (a test)
 
 With Garmin Connect on the phone and a TV paired, turn on **Settings → Garmin watch** on the phone. A
-notification stays while it is on, and it works with the phone locked. The watch app is not in Garmin's
-store: [build it](#for-developers) and copy it to `GARMIN/APPS` on the watch over USB. Open it and press the
-watch's action button, or tap its screen: it shows what the TV did and how long it took. The first watch
-used after turning the setting on is the only one it listens to.
+notification stays while it is on. It works with the phone locked, and starts again by itself after the phone
+restarts or the app is updated. The watch app is not in Garmin's store: [build it](#for-developers) and copy it to
+`GARMIN/Apps` on the watch over USB. Open it and press the watch's action button, or tap its screen: it shows
+what the TV did and how long it took.
+
+After you turn the setting on, the phone keeps to the first sender it hears from, so press the button on your
+watch right away. If the watch then says to turn the setting off and on, another watch or an app on the phone was
+first.
 
 ## Smarter mode
 

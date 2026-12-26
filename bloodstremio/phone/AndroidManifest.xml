@@ -16,6 +16,7 @@
          and only then is anyone asked about notifications. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <queries>
         <!-- Whether to offer the Garmin watch setting. -->
@@ -52,6 +53,12 @@
             android:exported="false" />
         <service android:name="app.bloodstremio.WatchService" android:foregroundServiceType="connectedDevice"
             android:exported="false" />
+        <receiver android:name="app.bloodstremio.BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- Started by a computer over adb: only DUMP holders (shell, system) and this app. -->
         <activity android:name="app.bloodstremio.PlayerActivity" android:exported="true"
             android:permission="android.permission.DUMP" android:launchMode="singleTask"

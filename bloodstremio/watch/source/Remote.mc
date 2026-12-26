@@ -11,8 +11,8 @@ import Toybox.WatchUi;
 class Remote {
     // `WATCH_PORT` in phone/core/watch.blood.
     private const URL = "http://127.0.0.1:47401/play-pause";
-    // Longer than the phone gives the TV (`WATCH_LIMIT`), so its own answer comes first.
-    private const LIMIT_MS = 15000;
+    // `WATCH_GIVES_UP` there: longer than a request can still be acted on.
+    private const LIMIT_MS = 20000;
 
     var presses as Number = 0;
     //! Gestures sent since the app opened: more than he made are false ones.

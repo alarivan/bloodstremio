@@ -101,7 +101,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            event("tick");
+            event("tick", "status", WatchService.blocked ? "blocked" : "");
             // A moment's nothing (the next episode, a lost reply) keeps the controls.
             if (locked && quiet != 0 && SystemClock.uptimeMillis() - quiet > 10_000) unlock();
             else main.postDelayed(this, 1000);

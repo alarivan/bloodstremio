@@ -69,10 +69,37 @@ test "one request is one command, however often and however late it arrives" {
     assert did(ask(mut w, 5, "1000-3", 6)).starts_with("4: {\"ok\":false")
     assert did(told(mut w, status(3, ",\"playing\":{\"id\":\"tt1\",\"paused\":true}"), 7)) == ""
     assert did(told(mut w, status(4, ",\"playing\":{\"id\":\"tt1\",\"paused\":true}"), 8)) == "resume"
-    // Held up on the way for longer than anyone waits.
-    let late = Watch {}
-    assert did(ask(mut late, 1, "984-1", 0)) == "1: {\"ok\":false,\"text\":\"Came too late\",\"ms\":0}"
-    assert did(ask(mut late, 2, "985-2", 0)) == "target status"
+    // The first ones once more, held up on the way: not done, and the newest is not called off.
+    let _ = ask(mut w, 6, "1000-4", 9)
+    for old in ["1000-1", "1000-3", "999-9"] { assert did(ask(mut w, 7, old, 10)) == "7: {\"ok\":false,\"text\":\"Came too late\",\"ms\":0}" }
+    assert did(told(mut w, status(6, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 11)) == "pause"
+    // The watch app opened again counts from one, later.
+    assert did(ask(mut w, 8, "1001-1", 12)).ends_with("target status")
+}
+
+test "a request from too long ago or ahead is refused before anything is kept, whatever its number" {
+    for (id, want) in [("993-1", "Came too late"), ("0-0", "Came too late"), ("1004-1", "The watch's clock is ahead of the phone's"), ("18446744073709551615-1", "The watch's clock is ahead of the phone's")] {
+        let w = Watch {}
+        assert did(w.event(WatchEvent { t: "asked", conn: 1, line: from_watch(id), saved: SAVED, clock: 1000 })) == "1: {\"ok\":false,\"text\":\"$want\",\"ms\":0}"
+        // And it does not stand in the way of the next.
+        assert did(ask(mut w, 2, "1000-1", 0)) == "target status"
+    }
+    for id in ["994-1", "1003-18446744073709551615"] { let w = Watch {}; assert did(ask(mut w, 1, id, 0)) == "target status" }
+    // The oldest taken, on a watch as far ahead as allowed, with all of the TV's time.
+    assert (STALE + 1 + AHEAD) * 1000 + WATCH_LIMIT < WATCH_GIVES_UP
+}
+
+test "once Pause is sent, no answer is not called undone" {
+    for how in ["late", "lost"] {
+        let w = Watch {}
+        let _ = ask(mut w, 1, "1000-1", 0)
+        let _ = told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 7000)
+        assert did(w.event(WatchEvent { t: how.clone(), conn: 1, ms: 8000 })).starts_with("1: {\"ok\":false,\"text\":\"Lost the TV: look at it\"")
+    }
+    // The phone slept: a status that comes after the limit starts nothing.
+    let w = Watch {}
+    let _ = ask(mut w, 1, "1000-1", 0)
+    assert did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 8000)) == "1: {\"ok\":false,\"text\":\"The TV didn't answer\",\"ms\":8000}"
 }
 
 test "only the watch app's own request counts, not a web page's" {
@@ -103,6 +130,12 @@ test "the Garmin row is only there with Garmin Connect and a TV, and what the la
     let shown = std.json.encode(a.frame())
     assert !shown.contains("Garmin")
     a.garmin = true
+    press(mut a, "watch", 0)
+    a.event(Event { t: "tick", status: "blocked" })
+    assert std.json.encode(a.frame()).contains("On, but blocked")
+    a.event(Event { t: "tick" })
+    assert !std.json.encode(a.frame()).contains("blocked")
+    press(mut a, "watch", 0)
     press(mut a, "watch", 0)
     let kept = ""
     for e in a.frame().effects { if e.op == "save" { kept = e.text.clone() } }

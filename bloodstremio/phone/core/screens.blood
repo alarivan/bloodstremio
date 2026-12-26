@@ -453,7 +453,7 @@ fn settings_tab(mut a: App, mut f: Frame) {
     row(mut a, mut b, y, "TV", if a.paired() { "Forget ${a.saved.name}" } else { "Scan its code" }, if a.paired() { "forget" } else { "scan" }, 0)
     y += 52.0
     if a.garmin && a.paired() {
-        row(mut a, mut b, y, "Garmin watch", if a.saved.watch { "On" } else { "Off" }, "watch", 0)
+        row(mut a, mut b, y, "Garmin watch", if !a.saved.watch { "Off" } else if a.watch_blocked { "On, but blocked" } else { "On" }, "watch", 0)
         y += 52.0
     }
     row(mut a, mut b, y, "Smarter mode", if a.smart() { "On" } else { "Off" }, "smart", 0)

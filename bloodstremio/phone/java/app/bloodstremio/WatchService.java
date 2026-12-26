@@ -48,7 +48,10 @@ public final class WatchService extends Service implements TvLink.Listener {
     private static final String TAG = "BloodstremioWatch", GARMIN_CONNECT = "com.garmin.android.apps.connectmobile";
     /** {@code WATCH_PORT} and {@code WATCH_LIMIT} in Blood; the watch app has the port too. */
     private static final int PORT = 47401, LIMIT_MS = 8_000;
-    private static final int MAX_HEAD = 4096;
+    private static final int MAX_HEAD = 4096, READ_MS = 3_000;
+
+    /** Another app has the port. UI thread. */
+    static boolean blocked;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ThreadPoolExecutor readers = new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS, new SynchronousQueue<>());
@@ -60,6 +63,9 @@ public final class WatchService extends Service implements TvLink.Listener {
     private TvLink link;
     private PowerManager.WakeLock awake;
     private ServerSocket server;
+    private boolean opening;
+    /** Requests taken and not yet closed: the phone stays awake for them. Guarded by {@link #awake}. */
+    private int open;
 
     static boolean hasGarmin(Context context) {
         try {
@@ -110,28 +116,51 @@ public final class WatchService extends Service implements TvLink.Listener {
         link = new TvLink(this, this);
         awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bloodstremio:watch");
         awake.setReferenceCounted(false);
-        new Thread(this::listen, "watch-accept").start();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        Notification n = new Notification.Builder(this, "watch")
-                .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("Your Garmin watch can play and pause the TV")
-                .setContentText("Turn it off in Bloodstremio's Settings")
-                .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
-                .setOngoing(true)
-                .build();
         try {
-            startForeground(2, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            startForeground(2, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         } catch (IllegalStateException e) {
             // Android restarted the service after ending it, and does not let it back from here.
             Log.w(TAG, "not in the foreground: " + e.getClass().getSimpleName());
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (wanted(this)) return START_STICKY;
-        stopSelf();
-        return START_NOT_STICKY;
+        if (!wanted(this)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        // Tried again whenever the app is opened, if the port was taken.
+        if (server == null && !opening) {
+            opening = true;
+            new Thread(this::listen, "watch-accept").start();
+        }
+        return START_STICKY;
+    }
+
+    private Notification notification() {
+        return new Notification.Builder(this, "watch")
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle(blocked ? "Your Garmin watch can't reach Bloodstremio" : "Your Garmin watch can play and pause the TV")
+                .setContentText(blocked ? "Another app on this phone uses port " + PORT + ". Close it, then open Bloodstremio."
+                        : "Turn it off in Bloodstremio's Settings")
+                .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
+                .setOngoing(true)
+                .build();
+    }
+
+    /** The port is ours, or not ({@code null}). UI thread. */
+    private void listening(ServerSocket s) {
+        opening = false;
+        if (watch == 0) {
+            if (s != null) close(s);
+            return;
+        }
+        server = s;
+        if (blocked == (s == null)) return;
+        blocked = s == null;
+        getSystemService(NotificationManager.class).notify(2, notification());
     }
 
     /** Takes requests until the service ends. */
@@ -139,34 +168,38 @@ public final class WatchService extends Service implements TvLink.Listener {
         try (ServerSocket s = new ServerSocket()) {
             s.setReuseAddress(true);
             s.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), PORT));
-            main.post(() -> {
-                if (watch == 0) close(s);
-                else server = s;
-            });
+            main.post(() -> listening(s));
             while (true) {
                 Socket socket = s.accept();
+                // The phone may be asleep but for what Garmin Connect is doing.
+                synchronized (awake) {
+                    open++;
+                    awake.acquire(READ_MS + LIMIT_MS + 2_000);
+                }
                 try {
                     readers.execute(() -> read(socket));
                 } catch (RejectedExecutionException busy) {
-                    close(socket);
+                    end(socket);
                 }
             }
         } catch (IOException e) {
             Log.i(TAG, "not listening: " + e.getMessage());
-            main.post(this::stopSelf);
+            main.post(() -> listening(null));
         }
     }
 
     /** A request up to its blank line; it has no body. */
     private void read(Socket socket) {
-        // The phone may be asleep but for what Garmin Connect is doing.
-        awake.acquire(LIMIT_MS + 5_000);
+        long until = SystemClock.elapsedRealtime() + READ_MS;
         try {
-            socket.setSoTimeout(3_000);
             InputStream in = socket.getInputStream();
             ByteArrayOutputStream head = new ByteArrayOutputStream();
             int end = 0, b;
             while (end < 4) {
+                // For all of it, however slowly it trickles in.
+                long left = until - SystemClock.elapsedRealtime();
+                if (left <= 0) throw new IOException("too slow");
+                socket.setSoTimeout((int) left);
                 if ((b = in.read()) == -1 || head.size() == MAX_HEAD) throw new IOException("not a request");
                 head.write(b);
                 end = b == (end % 2 == 0 ? '\r' : '\n') ? end + 1 : b == '\r' ? 1 : 0;
@@ -174,13 +207,21 @@ public final class WatchService extends Service implements TvLink.Listener {
             String text = head.toString(StandardCharsets.ISO_8859_1.name()).trim();
             main.post(() -> asked(socket, text));
         } catch (IOException e) {
-            close(socket);
+            end(socket);
+        }
+    }
+
+    /** Done with a request; the last one lets the phone sleep. */
+    private void end(Socket socket) {
+        close(socket);
+        synchronized (awake) {
+            if (--open == 0) awake.release();
         }
     }
 
     private void asked(Socket socket, String head) {
         if (watch == 0) {
-            close(socket);
+            end(socket);
             return;
         }
         long number = ++connections;
@@ -234,15 +275,13 @@ public final class WatchService extends Service implements TvLink.Listener {
 
     private void answer(Socket socket, String text) {
         if (socket == null) return;
-        boolean last = asking.isEmpty();
         writer.execute(() -> {
             try {
                 socket.getOutputStream().write(text.getBytes(StandardCharsets.UTF_8));
             } catch (IOException e) {
                 Log.i(TAG, "gone before its answer");
             }
-            close(socket);
-            if (last) awake.release();
+            end(socket);
         });
     }
 
@@ -256,14 +295,14 @@ public final class WatchService extends Service implements TvLink.Listener {
 
     @Override public void onDestroy() {
         if (server != null) close(server);
-        for (Socket socket : asking.values()) close(socket);
+        for (Socket socket : asking.values()) end(socket);
         asking.clear();
         readers.shutdown();
         writer.shutdown();
         link.close();
         Core.watchClose(watch);
         watch = 0;
-        awake.release();
+        blocked = false;
         super.onDestroy();
     }
 }
