@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds ../build/bloodstremio-watch.prg for one watch model: ./build.sh fenix7
 # Needs Garmin's Connect IQ SDK and that model's files (both from its SDK Manager) and a developer key.
-# Copy the .prg to GARMIN/APPS on the watch over USB, or run it in the simulator: monkeydo FILE MODEL
+# Copy the .prg to GARMIN/Apps on the watch over USB, or run it in the simulator: monkeydo FILE MODEL
+# (there, turn off Settings, Use Device HTTPS Requirements: it knows no exception for 127.0.0.1).
 set -eu
 cd "$(dirname "$0")"
 model=${1:?name the watch model, as in ~/.Garmin/ConnectIQ/Devices}

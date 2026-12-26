@@ -18,7 +18,7 @@ class RemoteView extends WatchUi.View {
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
         dc.clear();
         dc.drawText(width / 2, height * 0.18, Graphics.FONT_XTINY,
-            _remote.gestures + " gestures, " + _remote.presses + " presses", middle);
+            "Gestures " + _remote.gestures + "   Presses " + _remote.presses, middle);
         var took = _remote.took;
         if (took != null) {
             dc.drawText(width / 2, height * 0.7, Graphics.FONT_MEDIUM, took + " ms", middle);
