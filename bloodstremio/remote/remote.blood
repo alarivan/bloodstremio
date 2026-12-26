@@ -58,6 +58,8 @@ pub struct Playing {
     pub binge: str = ""
     /// Which account the TV is on ([[account_tag]]): a phone carries on only from its own.
     pub account: str = ""
+    /// Whether the player is what the TV shows. A TV up to version 17 does not say.
+    pub shown: Option<bool> = .None
 }
 
 /// A fingerprint of a signed-in email, to tell accounts apart without sending the address.

@@ -31,7 +31,7 @@ test "the watch pauses what plays and plays what is paused, and says how long th
     assert did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 60)) == "pause"
     assert did(told(mut w, "{\"id\":2,\"ok\":true,\"data\":{}}", 90)) == "1: {\"ok\":true,\"text\":\"Paused\",\"ms\":40}"
     assert did(ask(mut w, 2, "1000-2", 100)) == "target status"
-    assert did(told(mut w, status(3, ",\"playing\":{\"id\":\"tt1\",\"paused\":true}"), 110)) == "resume"
+    assert did(told(mut w, status(3, ",\"playing\":{\"id\":\"tt1\",\"paused\":true,\"shown\":true}"), 110)) == "resume"
     assert did(told(mut w, "{\"id\":4,\"ok\":true,\"data\":{}}", 120)) == "2: {\"ok\":true,\"text\":\"Playing\",\"ms\":20}"
 }
 
@@ -56,6 +56,18 @@ test "nothing playing, a TV in standby, away, silent or refusing: said, and noth
     assert did(alone.event(WatchEvent { t: "asked", conn: 1, line: from_watch("1000-1"), key: KEY, clock: 1000 })) == "1: {\"ok\":false,\"text\":\"Pair the phone with the TV\",\"ms\":0}"
 }
 
+test "only a film on the TV's screen is touched; a TV that does not say can be paused, not resumed" {
+    for (film, want) in [("\"paused\":true,\"shown\":true", "resume"), ("\"paused\":false,\"shown\":true", "pause"),
+        ("\"paused\":true,\"shown\":false", "The film isn't on the TV's screen"), ("\"paused\":false,\"shown\":false", "The film isn't on the TV's screen"),
+        // Version 17.
+        ("\"paused\":false", "pause"), ("\"paused\":true", "Update Bloodstremio on the TV")] {
+        let w = Watch {}
+        let _ = ask(mut w, 1, "1000-1", 0)
+        let out = did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",$film}"), 5))
+        assert out == want || out == "1: {\"ok\":false,\"text\":\"$want\",\"ms\":5}"
+    }
+}
+
 test "one request is one command, however often and however late it arrives" {
     let w = Watch {}
     let _ = ask(mut w, 1, "1000-1", 0)
@@ -68,7 +80,7 @@ test "one request is one command, however often and however late it arrives" {
     let _ = ask(mut w, 4, "1000-2", 5)
     assert did(ask(mut w, 5, "1000-3", 6)).starts_with("4: {\"ok\":false")
     assert did(told(mut w, status(3, ",\"playing\":{\"id\":\"tt1\",\"paused\":true}"), 7)) == ""
-    assert did(told(mut w, status(4, ",\"playing\":{\"id\":\"tt1\",\"paused\":true}"), 8)) == "resume"
+    assert did(told(mut w, status(4, ",\"playing\":{\"id\":\"tt1\",\"paused\":true,\"shown\":true}"), 8)) == "resume"
     // The first ones once more, held up on the way: not done, and the newest is not called off.
     let _ = ask(mut w, 6, "1000-4", 9)
     for old in ["1000-1", "1000-3", "999-9"] { assert did(ask(mut w, 7, old, 10)) == "7: {\"ok\":false,\"text\":\"Came too late\",\"ms\":0}" }

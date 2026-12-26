@@ -96,7 +96,8 @@ With Garmin Connect on the phone and a TV paired, turn on **Settings → Garmin 
 notification stays while it is on. It works with the phone locked, and starts again by itself after the phone
 restarts or the app is updated. The watch app is not in Garmin's store: [build it](#for-developers) and copy it to
 `GARMIN/Apps` on the watch over USB. Open it and press the watch's action button, or tap its screen: it shows
-what the TV did and how long it took.
+what the TV did and how long it took. It only pauses or resumes a film that is on the TV's screen; to resume, the
+TV's app has to be newer than version 17.
 
 After you turn the setting on, the phone keeps to the first sender it hears from, so press the button on your
 watch right away. If the watch then says to turn the setting off and on, another watch or an app on the phone was

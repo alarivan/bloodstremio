@@ -1,6 +1,7 @@
 /// Play and Pause from a Garmin watch. The watch asks Garmin Connect, on this phone, for an address
 /// of this phone's own; the host hands the request here and the answer goes back the same way. Which
-/// of the two it is comes from what the TV is doing, so a request can never start something.
+/// of the two it is comes from what the TV is doing, so a request can never start something, and only a
+/// film on the TV's screen is touched: a paused one never comes back over what is watched instead.
 ///
 /// Every app and web page on this phone can reach that address. So the watch app sends a key it made
 /// up, the first one to come after the setting is turned on is kept, and only that one counts.
@@ -168,6 +169,12 @@ fn answered(mut w: Watch, e: WatchEvent) {
     let status = std.json.decode<bloodstremio.remote.Status>(data_of(e.line)) catch { std.json.Bad { .. } => bloodstremio.remote.Status {} }
     if !status.awake { finish(mut w, false, "The TV is off", e.ms); return }
     let .Some(playing) = status.playing else { finish(mut w, false, "Nothing is playing", e.ms); return }
+    let unseen = match playing.shown {
+        .Some(shown) => if shown { "" } else { "The film isn't on the TV's screen" }
+        // Leaving the player pauses it, so one that plays is on screen.
+        .None => if playing.paused { "Update Bloodstremio on the TV" } else { "" }
+    }
+    if !unseen.is_empty() { finish(mut w, false, unseen, e.ms); return }
     w.pausing = !playing.paused
     w.waiting = .Control
     tell_tv(mut w, bloodstremio.remote.Request { cmd: "control", action: if w.pausing { "pause" } else { "resume" } })

@@ -188,7 +188,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 .put("duration", duration == C.TIME_UNSET ? 0 : duration)
                 .put("paused", !player.getPlayWhenReady())
                 .put("action", counting || offering ? "next" : skipTo >= 0 ? "skip" : "")
-                .put("meta", meta).put("addon", addon).put("binge", binge).put("account", Account.tag(this));
+                .put("meta", meta).put("addon", addon).put("binge", binge).put("account", Account.tag(this))
+                .put("shown", started);
     }
 
     @Override protected void onCreate(Bundle saved) {
