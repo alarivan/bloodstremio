@@ -101,6 +101,17 @@ test "a request from too long ago or ahead is refused before anything is kept, w
     assert (STALE + 1 + AHEAD) * 1000 + WATCH_LIMIT < WATCH_GIVES_UP
 }
 
+test "a clock put back does not shut the watch out" {
+    let w = Watch {}
+    let _ = w.event(WatchEvent { t: "asked", conn: 1, line: from_watch("5000-1"), saved: SAVED, key: KEY, clock: 5000 })
+    let _ = told(mut w, status(1, ""), 1)
+    assert did(ask(mut w, 2, "1000-2", 2)) == "target status"
+    // Within what the clocks may differ, the order still counts.
+    let near = Watch {}
+    let _ = ask(mut near, 1, "1003-1", 0)
+    assert did(ask(mut near, 2, "1000-2", 1)).contains("Came too late")
+}
+
 test "once Pause is sent, no answer is not called undone" {
     for how in ["late", "lost"] {
         let w = Watch {}

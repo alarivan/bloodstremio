@@ -130,6 +130,8 @@ fn take_request(mut w: Watch, e: WatchEvent) {
         w.conn = e.conn
         return
     }
+    // The clock ran fast when that one was taken and has been put right since.
+    if w.newest.at > e.clock + AHEAD { w.newest = Stamp {} }
     // One left behind by a newer one would undo it.
     if (stamp.at < e.clock && e.clock - stamp.at > STALE) || !stamp.after(w.newest) { refuse(mut w, e.conn, "Came too late"); return }
     if stamp.at > e.clock && stamp.at - e.clock > AHEAD { refuse(mut w, e.conn, "The watch's clock is ahead of the phone's"); return }
