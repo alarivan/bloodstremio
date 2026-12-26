@@ -12,8 +12,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- One of those Android asks of a service that talks to a device on the network. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- The Garmin watch's requests come while the phone sleeps in a pocket. Off unless turned on in Settings,
+         and only then is anyone asked about notifications. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <queries>
+        <!-- Whether to offer the Garmin watch setting. -->
+        <package android:name="com.garmin.android.apps.connectmobile" />
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
@@ -43,6 +49,8 @@
         </activity>
         <receiver android:name="app.bloodstremio.UpdateReceiver" android:exported="false" />
         <service android:name="app.bloodstremio.LockControls" android:foregroundServiceType="connectedDevice"
+            android:exported="false" />
+        <service android:name="app.bloodstremio.WatchService" android:foregroundServiceType="connectedDevice"
             android:exported="false" />
         <!-- Started by a computer over adb: only DUMP holders (shell, system) and this app. -->
         <activity android:name="app.bloodstremio.PlayerActivity" android:exported="true"

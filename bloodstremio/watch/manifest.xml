@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!-- build.sh puts the watch's model in for DEVICE. -->
+<iq:manifest version="3" xmlns:iq="http://www.garmin.com/xml/connectiq">
+    <iq:application id="5e1c0a7b94d84f0c8a6f3b27d1e95c40" type="watch-app" name="@Strings.AppName" entry="WatchApp"
+        launcherIcon="@Drawables.LauncherIcon" minApiLevel="3.1.0" version="0.1.0">
+        <iq:products>
+            <iq:product id="DEVICE" />
+        </iq:products>
+        <iq:permissions>
+            <iq:uses-permission id="Communications" />
+        </iq:permissions>
+        <iq:languages>
+            <iq:language>eng</iq:language>
+        </iq:languages>
+        <iq:barrels />
+    </iq:application>
+</iq:manifest>

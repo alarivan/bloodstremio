@@ -452,6 +452,10 @@ fn settings_tab(mut a: App, mut f: Frame) {
     y += 52.0
     row(mut a, mut b, y, "TV", if a.paired() { "Forget ${a.saved.name}" } else { "Scan its code" }, if a.paired() { "forget" } else { "scan" }, 0)
     y += 52.0
+    if a.garmin && a.paired() {
+        row(mut a, mut b, y, "Garmin watch", if a.saved.watch { "On" } else { "Off" }, "watch", 0)
+        y += 52.0
+    }
     row(mut a, mut b, y, "Smarter mode", if a.smart() { "On" } else { "Off" }, "smart", 0)
     y += 52.0
     let url = a.agent.setup.url.clone()
@@ -820,6 +824,11 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
         "togglerow" => if n >= 0 {
             let rows = a.tv.home_rows()
             if n.to_u64() < rows.len() { bloodstremio.core.toggle_row(mut a.tv, rows[n.to_u64()].key.clone()) }
+        }
+        "watch" => {
+            a.saved.watch = !a.saved.watch
+            save(mut a)
+            if a.saved.watch { effect(mut a, "ask_notify") }
         }
         "smart" => if a.smart() {
             a.agent.setup.on = false

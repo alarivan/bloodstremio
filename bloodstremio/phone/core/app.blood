@@ -16,10 +16,12 @@ pub struct Saved {
     pub on_tv: bool = false
     /// The speak-and-type bar is put away, except where it is the search field.
     pub hide_ask: bool = false
+    /// A Garmin watch may play and pause the TV: [[Watch]]'s service runs.
+    pub watch: bool = false
 }
 
 /// `start` (width, saved, text: the phone's name, line: the agent's setup, status: `key` when one is
-/// kept, now), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen, or locked with the TV's controls up), `hidden` (it left the screen), `control` (line: `volume_up` or
+/// kept, now, garmin: Garmin Connect is on this phone), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen, or locked with the TV's controls up), `hidden` (it left the screen), `control` (line: `volume_up` or
 /// `volume_down` from the phone's buttons, `pause` or `resume` from the lock screen), `tap`
 /// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost`,
 /// `found` (host, port), `agent` (port: the request, status: the HTTP status, text: the body), `agent_key` (status: `key`
@@ -41,6 +43,7 @@ pub struct Event {
     pub status: str = ""
     /// The local date and time.
     pub now: str = ""
+    pub garmin: bool = false
 }
 
 /// What the host is to do: `loader` (`text` is a TV effect for the shared loader), `browse`
@@ -48,7 +51,7 @@ pub struct Event {
 /// line to the TV), `find` (look the TV up), `save` (keep `text`), `scan`,
 /// `agent_http` (POST `text` to `host` with the key, answer as `agent` with `port`),
 /// `agent_key` (ask for the key), `forget_key`, `ask_text` (`line`: which, `text`: now),
-/// `save_agent` (keep `text`).
+/// `save_agent` (keep `text`), `ask_notify` (ask to be allowed notifications).
 @derive(std.Json)
 pub struct Effect {
     pub op: str
@@ -91,6 +94,8 @@ pub struct App {
     pub tab: Tab = .Home
     pub page: Page = .None
     pub saved: Saved = Saved {}
+    /// Garmin Connect is on this phone, so there may be a watch.
+    pub garmin: bool = false
     /// What this phone calls itself to the TV.
     device: str = "Phone"
     /// The pairing scanned and not yet confirmed or answered.
@@ -246,6 +251,7 @@ pub fn App.event(mut a: App, e: Event) {
         "start" => {
             if e.width > 200.0 { a.width = e.width }
             if bloodstremio.remote.is_name(e.text) { a.device = e.text.clone() }
+            a.garmin = e.garmin
             if !e.saved.is_empty() {
                 let s = std.json.decode<Saved>(e.saved) catch { std.json.Bad { .. } => Saved {} }
                 if bloodstremio.remote.is_home_address(s.host) && !s.token.is_empty() {
@@ -593,7 +599,7 @@ fn reply(mut a: App, line: str) {
     a.online = true
     if cmd == "pair" {
         let .Some(o) = a.offer else { return }
-        a.saved = Saved { host: o.host.clone(), port: o.port, fingerprint: o.fingerprint.clone(), token: r.token.clone(), name: o.name.clone(), on_tv: true, hide_ask: a.saved.hide_ask }
+        a.saved = Saved { host: o.host.clone(), port: o.port, fingerprint: o.fingerprint.clone(), token: r.token.clone(), name: o.name.clone(), on_tv: true, hide_ask: a.saved.hide_ask, watch: a.saved.watch }
         a.offer = .None
         a.page = .None
         save(mut a)

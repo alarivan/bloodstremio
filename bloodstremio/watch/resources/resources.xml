@@ -1,0 +1,8 @@
+<resources>
+    <strings>
+        <string id="AppName">Bloodstremio</string>
+    </strings>
+    <drawables>
+        <bitmap id="LauncherIcon" filename="icon.png" />
+    </drawables>
+</resources>

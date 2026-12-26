@@ -1,0 +1,115 @@
+namespace bloodstremio.phone.core
+
+const KEY: str = "0123456789abcdef0123456789abcdef"
+
+fn from_watch(id: str) -> str { "GET /play-pause?id=$id HTTP/1.1\r\nBloodstremio: $KEY\r\nHost: 127.0.0.1:47401" }
+
+fn ask(mut w: Watch, conn: u64, id: str, ms: u64) -> Vec<Effect> {
+    w.event(WatchEvent { t: "asked", conn, line: from_watch(id), saved: SAVED, key: KEY, ms, clock: 1000 })
+}
+
+fn told(mut w: Watch, line: str, ms: u64) -> Vec<Effect> { w.event(WatchEvent { t: "reply", line: line.clone(), ms }) }
+
+/// What each effect is for, in one line to compare.
+fn did(all: Vec<Effect>) -> str {
+    let out: Vec<str> = []
+    for e in all {
+        out.push(match e.op {
+            "send" => if e.line.contains("\"status\"") { "status" } else if e.line.contains("\"pause\"") { "pause" } else if e.line.contains("\"resume\"") { "resume" } else { e.line.clone() }
+            "answer" => "${e.port}: ${e.text[e.text.find("\r\n\r\n") ?? 0 ..e.text.len()].trim()}"
+            _ => e.op.clone()
+        })
+    }
+    std.text.join(out, " ")
+}
+
+fn status(id: u64, rest: str) -> str { "{\"id\":$id,\"ok\":true,\"data\":{\"awake\":true$rest}}" }
+
+test "the watch pauses what plays and plays what is paused, and says how long the TV took" {
+    let w = Watch {}
+    assert did(ask(mut w, 1, "1000-1", 50)) == "target status"
+    assert did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 60)) == "pause"
+    assert did(told(mut w, "{\"id\":2,\"ok\":true,\"data\":{}}", 90)) == "1: {\"ok\":true,\"text\":\"Paused\",\"ms\":40}"
+    assert did(ask(mut w, 2, "1000-2", 100)) == "target status"
+    assert did(told(mut w, status(3, ",\"playing\":{\"id\":\"tt1\",\"paused\":true}"), 110)) == "resume"
+    assert did(told(mut w, "{\"id\":4,\"ok\":true,\"data\":{}}", 120)) == "2: {\"ok\":true,\"text\":\"Playing\",\"ms\":20}"
+}
+
+test "nothing playing, a TV in standby, away, silent or refusing: said, and nothing is sent" {
+    for (line, want) in [(status(1, ""), "Nothing is playing"), ("{\"id\":1,\"ok\":true,\"data\":{\"awake\":false,\"playing\":{\"id\":\"tt1\",\"paused\":true}}}", "The TV is off"),
+        ("{\"id\":0,\"ok\":false,\"error\":\"not paired\",\"close\":true}", "The TV doesn't know this phone"), ("{\"id\":1,\"ok\":false,\"error\":\"The TV is busy.\"}", "The TV is busy.")] {
+        let w = Watch {}
+        let _ = ask(mut w, 1, "1000-1", 0)
+        assert did(told(mut w, line, 5)) == "1: {\"ok\":false,\"text\":\"$want\",\"ms\":5}"
+    }
+    let w = Watch {}
+    let _ = ask(mut w, 1, "1000-1", 0)
+    assert did(w.event(WatchEvent { t: "lost", ms: 5 })) == "1: {\"ok\":false,\"text\":\"The TV can't be reached\",\"ms\":5} find"
+    // Found elsewhere: the next request goes there.
+    let _ = w.event(WatchEvent { t: "found", host: "192.168.1.9", port: 47400 })
+    assert ask(mut w, 2, "1000-2", 10)[0].host == "192.168.1.9"
+    assert did(w.event(WatchEvent { t: "late", conn: 1, ms: 11 })) == ""
+    assert did(w.event(WatchEvent { t: "late", conn: 2, ms: 8010 })) == "2: {\"ok\":false,\"text\":\"The TV didn't answer\",\"ms\":8000}"
+    // Its answer, once it comes, does nothing any more.
+    assert did(told(mut w, status(2, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 9000)) == ""
+    let alone = Watch {}
+    assert did(alone.event(WatchEvent { t: "asked", conn: 1, line: from_watch("1000-1"), key: KEY, clock: 1000 })) == "1: {\"ok\":false,\"text\":\"Pair the phone with the TV\",\"ms\":0}"
+}
+
+test "one request is one command, however often and however late it arrives" {
+    let w = Watch {}
+    let _ = ask(mut w, 1, "1000-1", 0)
+    // Repeated while the TV is asked, then after it is done: answered, not done again.
+    assert did(ask(mut w, 2, "1000-1", 1)) == "1: {}"
+    let _ = told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 2)
+    assert did(told(mut w, "{\"id\":2,\"ok\":true}", 3)) == "2: {\"ok\":true,\"text\":\"Paused\",\"ms\":3}"
+    assert did(ask(mut w, 3, "1000-1", 4)) == "3: {\"ok\":true,\"text\":\"Paused\",\"ms\":3}"
+    // A new one while the first still waits takes its place: one command, not two.
+    let _ = ask(mut w, 4, "1000-2", 5)
+    assert did(ask(mut w, 5, "1000-3", 6)).starts_with("4: {\"ok\":false")
+    assert did(told(mut w, status(3, ",\"playing\":{\"id\":\"tt1\",\"paused\":true}"), 7)) == ""
+    assert did(told(mut w, status(4, ",\"playing\":{\"id\":\"tt1\",\"paused\":true}"), 8)) == "resume"
+    // Held up on the way for longer than anyone waits.
+    let late = Watch {}
+    assert did(ask(mut late, 1, "984-1", 0)) == "1: {\"ok\":false,\"text\":\"Came too late\",\"ms\":0}"
+    assert did(ask(mut late, 2, "985-2", 0)) == "target status"
+}
+
+test "only the watch app's own request counts, not a web page's" {
+    let good = from_watch("1000-1")
+    for bad in [good.replace("Bloodstremio: $KEY\r\n", ""), good.replace(KEY, "short"), good.replace("GET", "POST"), good.replace("127.0.0.1", "evil.example"), good.replace("play-pause", "stop"),
+        good.replace("1000-1", "x"), good.replace("1000-1", "1000-1&a=b"), good.replace("1000-1", "1000"), "", "\r\n"] {
+        let w = Watch {}
+        let out = w.event(WatchEvent { t: "asked", conn: 1, line: bad.clone(), saved: SAVED, clock: 1000 })
+        assert out.len() == 1 && out[0].text.starts_with("HTTP/1.1 403")
+    }
+}
+
+test "the first watch after the setting is turned on is the only one listened to" {
+    let w = Watch {}
+    let first = w.event(WatchEvent { t: "asked", conn: 1, line: from_watch("1000-1"), saved: SAVED, clock: 1000 })
+    assert did(first) == "keep target status" && first[0].text == KEY
+    let other = from_watch("1000-2").replace(KEY, "ffffffffffffffffffffffffffffffff")
+    let out = w.event(WatchEvent { t: "asked", conn: 2, line: other, saved: SAVED, key: KEY, clock: 1000 })
+    assert did(out).starts_with("2: {\"ok\":false")
+    // The one being answered goes on.
+    assert did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 7)) == "pause"
+}
+
+test "the Garmin row is only there with Garmin Connect and a TV, and what the last release saved still reads" {
+    let a = with_home(true)
+    let _ = a.frame()
+    go_tab(mut a, .Settings)
+    let shown = std.json.encode(a.frame())
+    assert !shown.contains("Garmin")
+    a.garmin = true
+    press(mut a, "watch", 0)
+    let kept = ""
+    for e in a.frame().effects { if e.op == "save" { kept = e.text.clone() } }
+    let b = with_home(false)
+    b.event(Event { t: "start", saved: move kept, garmin: true })
+    assert b.saved.watch && b.saved.host == a.saved.host
+    let c = App {}
+    c.event(Event { t: "start", saved: SAVED })
+    assert !c.saved.watch && c.paired()
+}

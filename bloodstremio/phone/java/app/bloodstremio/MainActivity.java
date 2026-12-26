@@ -1,5 +1,6 @@
 package app.bloodstremio;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
@@ -65,6 +66,8 @@ import java.util.Set;
  */
 public final class MainActivity extends Activity implements Host, TvLink.Listener, AgentClient.Listener, Voice.Listener {
     private static final String TAG = "BloodstremioPhone";
+    /** A permission request's code, beside {@link Voice#MICROPHONE}. */
+    private static final int NOTIFY = 21;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private long app;
@@ -182,7 +185,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
 
         float width = getResources().getDisplayMetrics().widthPixels / dp;
         event("start", "width", width, "text", name(), "saved", preferences().getString("tv", ""),
-                "line", agent.setup(), "status", agent.hasKey() ? "key" : "", "now", now());
+                "line", agent.setup(), "status", agent.hasKey() ? "key" : "", "now", now(),
+                "garmin", WatchService.hasGarmin(this));
         session = new Session(this);
         session.start();
         open(getIntent());
@@ -376,6 +380,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         // An interrupted request comes back empty: nothing was refused.
+        if (code == NOTIFY) WatchService.sync(this);
         if (code == Voice.MICROPHONE && results.length > 0) voice.permission(results[0] == PackageManager.PERMISSION_GRANTED);
     }
 
@@ -438,6 +443,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         PlayerActivity.handoff = null;
         if (handoff != null) event("handoff", "line", handoff.toString());
         main.post(tick);
+        WatchService.sync(this);
     }
 
     @Override protected void onPause() {
@@ -528,7 +534,13 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             case "target": link.target(e.getString("host"), e.getInt("port"), e.getString("fingerprint")); break;
             case "send": link.send(e.getString("line")); break;
             case "find": link.find(); break;
-            case "save": preferences().edit().putString("tv", e.getString("text")).apply(); break;
+            case "save":
+                preferences().edit().putString("tv", e.getString("text")).apply();
+                WatchService.sync(this);
+                break;
+            case "ask_notify":
+                if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
+                break;
             case "choose": {
                 String[] source = e.getString("text").split("\n", 2);
                 Account.choose(this, e.getString("line"), source[0], source[1]);
