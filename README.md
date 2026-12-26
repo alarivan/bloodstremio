@@ -90,6 +90,14 @@ seek, next and volume on the phone; while the TV plays, the phone's volume butto
 This phone and play what the TV is playing, and it carries on there from the same source and place
 and the TV stops. The phone and the TV must be signed in to the same Stremio account.
 
+## Play and pause from a Garmin watch (a test)
+
+With Garmin Connect on the phone and a TV paired, turn on **Settings → Garmin watch** on the phone. A
+notification stays while it is on, and it works with the phone locked. The watch app is not in Garmin's
+store: [build it](#for-developers) and copy it to `GARMIN/APPS` on the watch over USB. Open it and press the
+watch's action button, or tap its screen: it shows what the TV did and how long it took. The first watch
+used after turning the setting on is the only one it listens to.
+
 ## Smarter mode
 
 Optional, and off until you turn it on. A language model reads what you type or say and works the
@@ -199,7 +207,11 @@ It reaches the TV over ADB and expects `adb` at `~/Android/Sdk/platform-tools/ad
 <summary><b>Build and release</b></summary>
 
 In `bloodstremio/`: `core/` is both apps' logic, `android/` the TV app, `phone/` the phone app, `common/` what both compile,
-`remote/` the phone-to-TV protocol.
+`remote/` the phone-to-TV protocol, `watch/` the Garmin watch app.
+
+The watch app needs Garmin's Connect IQ SDK and your watch model's files, both from Garmin's SDK Manager, and a
+developer key (`openssl genrsa 4096 | openssl pkcs8 -topk8 -outform DER -nocrypt -out KEY`):
+`GARMIN_KEY=KEY bloodstremio/watch/build.sh fenix7` makes `build/bloodstremio-watch.prg`.
 
 The 32-bit ARM Android target is not in Blood yet, so build a patched compiler first. You need
 [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), the Android SDK and NDK, and JDK 21.

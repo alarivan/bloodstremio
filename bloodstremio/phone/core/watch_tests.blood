@@ -112,4 +112,8 @@ test "the Garmin row is only there with Garmin Connect and a TV, and what the la
     let c = App {}
     c.event(Event { t: "start", saved: SAVED })
     assert !c.saved.watch && c.paired()
+    // What a release does not know in it is passed over, so going back to the last one keeps the TV.
+    let d = App {}
+    d.event(Event { t: "start", saved: SAVED.replace("\"on_tv\"", "\"later\":true,\"on_tv\"") })
+    assert d.paired() && d.on_tv()
 }
