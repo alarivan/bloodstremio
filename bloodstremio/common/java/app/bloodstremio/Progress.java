@@ -188,6 +188,11 @@ final class Progress {
         return page == null ? "{}" : Stremio.text(page);
     }
 
+    /** The item after a close, by that page's episode list; null when it cannot say what follows. */
+    private byte[] stopped(String page) {
+        return Brain.digest(Brain.STOPPED, item, Stremio.bytes(video + "\n" + page), Stremio.bytes(Stremio.now()));
+    }
+
     private Episode neighbour(int op) {
         if (title == null) return null;
         byte[] id = Brain.digest(op, title, Stremio.bytes(video), Stremio.bytes(Stremio.now()));
@@ -287,8 +292,13 @@ final class Progress {
             apply(position, duration, false);
             // A video that never played says nothing about where the viewer is.
             if (item != null && !first) {
-                byte[] changed = Brain.digest(Brain.STOPPED, item, Stremio.bytes(video + "\n" + titleUpdate()),
-                        Stremio.bytes(Stremio.now()));
+                byte[] changed = stopped(titleUpdate());
+                // Past the credits of an episode (moved, or the page there is cannot say): what follows
+                // comes from the page the marks go by. A film has nothing after it to wait for.
+                if (!(type.equals("movie") || video.equals(meta))
+                        && (changed == null || !state(changed).equals(state(item)))) {
+                    changed = stopped(markUpdate());
+                }
                 // Only a finish moves the state; the write's own time alone is nothing to send.
                 if (changed != null && !state(changed).equals(state(item))) {
                     item = changed;
