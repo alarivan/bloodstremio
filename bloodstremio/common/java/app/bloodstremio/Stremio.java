@@ -148,6 +148,8 @@ final class Stremio {
      * number episodes differently, so one listing {@code video} wins over one that does not.
      */
     static byte[] meta(Context context, int op, String kind, String id, String video) {
+        // The focused poster's card is asked as v20 did: stop at the first answer, one request usual.
+        if (op == Brain.META_CARD) return metaPreferred(context, op, kind, id, "");
         try {
             JSONArray groups = metaGroups(context, kind, id);
             if (groups == null) return null;

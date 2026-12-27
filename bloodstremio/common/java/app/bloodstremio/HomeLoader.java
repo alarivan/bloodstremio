@@ -45,6 +45,8 @@ final class HomeLoader {
     private final File cache;
     /** What the viewer asked for, never queued behind a slow addon's earlier request. */
     private final ExecutorService net = Executors.newCachedThreadPool();
+    /** Search catalogs, four at a time as before: many at once was load nobody asked for. */
+    private final ExecutorService searchNet = Executors.newFixedThreadPool(4);
     /** The hero's details, asked ahead: these may wait for each other. */
     private final ExecutorService hero = Executors.newFixedThreadPool(2);
     /** For {@code load} alone: a dead addon's catalogs must not make a title wait. */
@@ -148,6 +150,7 @@ final class HomeLoader {
     void close() {
         closed = true;
         net.shutdownNow();
+        searchNet.shutdownNow();
         hero.shutdownNow();
         loads.shutdownNow();
         refresher.shutdownNow();
@@ -299,7 +302,7 @@ final class HomeLoader {
         }, 400);
     }
 
-    /** Every catalog at once, answered in the account's order. */
+    /** Catalogs four at a time, answered in the account's order. */
     private void find(String query, int of) {
         int failed = 0, asked = 0;
         boolean broken = false;
@@ -312,7 +315,7 @@ final class HomeLoader {
             List<Future<byte[]>> replies = new ArrayList<>();
             for (int i = 0; i < catalogs.length(); i++) {
                 String url = catalogs.getJSONObject(i).getString("url") + encoded + ".json";
-                replies.add(net.submit(() -> Http.get(url)));
+                replies.add(searchNet.submit(() -> Http.get(url)));
             }
             asked = replies.size();
             for (int i = 0; i < asked; i++) {
