@@ -1,7 +1,8 @@
-/// Play and Pause from a Garmin watch. The watch asks Garmin Connect, on this phone, for an address
-/// of this phone's own; the host hands the request here and the answer goes back the same way. Which
-/// of the two it is comes from what the TV is doing, so a request can never start something, and only a
-/// film on the TV's screen is touched: a paused one never comes back over what is watched instead.
+/// Play, Pause and the volume from a Garmin watch. The watch asks Garmin Connect, on this phone, for an
+/// address of this phone's own; the host hands the request here and the answer goes back the same way.
+/// Which of Play and Pause it is comes from what the TV is doing, so a request can never start something,
+/// and only a film on the TV's screen is touched: a paused one never comes back over what is watched
+/// instead. The volume is the TV's own, whatever is on it.
 ///
 /// Every app and web page on this phone can reach that address. So the watch app sends a key it made
 /// up, the first one to come after the setting is turned on is kept, and only that one counts.
@@ -61,7 +62,8 @@ pub struct Watch {
     newest: Stamp = Stamp {}
     conn: u64 = 0
     since: u64 = 0
-    pausing: bool = false
+    /// What the TV is told: `pause` or `resume` once its status says which, empty until then, or a volume step.
+    action: str = ""
     /// The answer to `asked`, for a repeat of it.
     done: str = ""
     request: u64 = 0
@@ -81,13 +83,26 @@ fn finish(mut w: Watch, ok: bool, text: str, now: u64) {
     respond(mut w, w.conn, answer)
 }
 
-/// The id of a request a watch app made, `1766790000-7` for its second and its number, and its key.
-/// `None` for anything else: a web page cannot send the header.
-fn read_request(head: str) -> Option<(str, str)> {
+/// What a request of the watch app asks for, as [[Watch]]'s `action`.
+fn action_of(path: str) -> Option<str> {
+    match path {
+        "/play-pause" => .Some("")
+        "/volume-up" => .Some("volume_up")
+        "/volume-down" => .Some("volume_down")
+        _ => .None
+    }
+}
+
+/// What a watch app asked for, the request's id, `1766790000-7` for its second and its number, and its
+/// key. `None` for anything else: a web page cannot send the header.
+fn read_request(head: str) -> Option<(str, str, str)> {
     let lines = head.split("\r\n")
     if lines.is_empty() { return .None }
     let first = lines[0].split(" ")
-    if first.len() != 3 || first[0] != "GET" || !first[1].starts_with("/play-pause?id=") { return .None }
+    if first.len() != 3 || first[0] != "GET" { return .None }
+    let target = first[1].split("?id=")
+    if target.len() != 2 { return .None }
+    let .Some(action) = action_of(target[0]) else { return .None }
     let key = ""
     let here = false
     for i in 1..lines.len() {
@@ -97,8 +112,8 @@ fn read_request(head: str) -> Option<(str, str)> {
         if name.eq_ignore_ascii_case("host") { here = value == "127.0.0.1:$WATCH_PORT" }
         if name.eq_ignore_ascii_case("bloodstremio") { key = move value }
     }
-    let id = first[1]["/play-pause?id=".len()..first[1].len()].clone()
-    if here && bloodstremio.remote.is_key(key, 32, 64) && id.len() <= 32 && stamp_of(id) is .Some { .Some((move id, move key)) } else { .None }
+    let id = target[1].clone()
+    if here && bloodstremio.remote.is_key(key, 32, 64) && id.len() <= 32 && stamp_of(id) is .Some { .Some((move action, move id, move key)) } else { .None }
 }
 
 fn stamp_of(id: str) -> Option<Stamp> {
@@ -120,7 +135,7 @@ fn refuse(mut w: Watch, conn: u64, text: str) { respond(mut w, conn, http("200 O
 
 fn take_request(mut w: Watch, e: WatchEvent) {
     let .Some(request) = read_request(e.line) else { respond(mut w, e.conn, http("403 Forbidden", "{}")); return }
-    let (id, key) = request
+    let (action, id, key) = request
     let stamp = stamp_of(id) ?? Stamp {}
     if !e.key.is_empty() && key != e.key { refuse(mut w, e.conn, "On the phone, turn Garmin watch off and on"); return }
     // Garmin Connect may send one request twice: it is done once.
@@ -138,6 +153,7 @@ fn take_request(mut w: Watch, e: WatchEvent) {
     if e.key.is_empty() { w.effects.push(Effect { op: "keep", text: move key }) }
     if !(w.waiting is .Nothing) { finish(mut w, false, "Asked again", e.ms) }
     w.asked = move id
+    w.action = move action
     w.newest = stamp
     w.conn = e.conn
     w.since = e.ms
@@ -165,24 +181,31 @@ fn answered(mut w: Watch, e: WatchEvent) {
         finish(mut w, false, if r.error == "not paired" { "The TV doesn't know this phone" } else { r.error }, e.ms)
         return
     }
-    if w.waiting is .Control { finish(mut w, true, if w.pausing { "Paused" } else { "Playing" }, e.ms); return }
+    if w.waiting is .Control { 
+        let text = match w.action { "pause" => "Paused", "resume" => "Playing", "volume_up" => "Louder", _ => "Quieter" }
+        finish(mut w, true, text, e.ms)
+        return
+    }
     // The phone may have slept through the limit.
     if e.ms - std.num.min(w.since, e.ms) >= WATCH_LIMIT { unanswered(mut w, "The TV didn't answer", e.ms); return }
     let status = std.json.decode<bloodstremio.remote.Status>(data_of(e.line)) catch { std.json.Bad { .. } => bloodstremio.remote.Status {} }
     if !status.awake { finish(mut w, false, "The TV is off", e.ms); return }
-    let .Some(playing) = status.playing else { finish(mut w, false, "Nothing is playing", e.ms); return }
-    let unseen = match playing.shown {
-        .Some(shown) => if shown { "" } else { "The film isn't on the TV's screen" }
-        // Leaving the player pauses it, so one that plays is on screen.
-        .None => if playing.paused { "Update Bloodstremio on the TV" } else { "" }
+    if w.action.is_empty() {
+        let .Some(playing) = status.playing else { finish(mut w, false, "Nothing is playing", e.ms); return }
+        let unseen = match playing.shown {
+            .Some(shown) => if shown { "" } else { "The film isn't on the TV's screen" }
+            // Leaving the player pauses it, so one that plays is on screen.
+            .None => if playing.paused { "Update Bloodstremio on the TV" } else { "" }
+        }
+        if !unseen.is_empty() { finish(mut w, false, unseen, e.ms); return }
+        w.action = if playing.paused { "resume" } else { "pause" }
     }
-    if !unseen.is_empty() { finish(mut w, false, unseen, e.ms); return }
-    w.pausing = !playing.paused
     w.waiting = .Control
-    tell_tv(mut w, bloodstremio.remote.Request { cmd: "control", action: if w.pausing { "pause" } else { "resume" } })
+    let action = w.action.clone()
+    tell_tv(mut w, bloodstremio.remote.Request { cmd: "control", action })
 }
 
-/// Gives up on the TV: `why`, unless Play or Pause was sent already and may have worked.
+/// Gives up on the TV: `why`, unless it was told already and may have done it.
 fn unanswered(mut w: Watch, why: str, now: u64) {
     match w.waiting {
         .Nothing => {}

@@ -39,7 +39,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Lets a Garmin watch play and pause the TV: answers what Garmin Connect, on this phone, asks for the
+ * Lets a Garmin watch play and pause the TV and change its volume: answers what Garmin Connect, on this phone, asks for the
  * watch at an address only this phone can reach. Blood ({@code watch.blood}) reads the requests and
  * decides; it has its own link to the TV, so the app's screen may be gone. Runs only while the
  * setting is on and a TV is paired.
@@ -142,7 +142,7 @@ public final class WatchService extends Service implements TvLink.Listener {
     private Notification notification() {
         return new Notification.Builder(this, "watch")
                 .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle(blocked ? "Your Garmin watch can't reach Bloodstremio" : "Your Garmin watch can play and pause the TV")
+                .setContentTitle(blocked ? "Your Garmin watch can't reach Bloodstremio" : "Your Garmin watch can control the TV")
                 .setContentText(blocked ? "Another app on this phone uses port " + PORT + ". Close it, then open Bloodstremio."
                         : "Turn it off in Bloodstremio's Settings")
                 .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))

@@ -7,22 +7,25 @@ import Toybox.Time;
 import Toybox.Timer;
 import Toybox.WatchUi;
 
-//! One request at a time to the phone app, which Garmin Connect reaches for the watch.
+//! One request at a time to the phone app, which Garmin Connect reaches for the watch. What is asked
+//! meanwhile follows.
 class Remote {
-    // `WATCH_PORT` in phone/core/watch.blood.
-    private const URL = "http://127.0.0.1:47401/play-pause";
+    // `WATCH_PORT` in phone/core/watch.blood; the names are there too.
+    private const URL = "http://127.0.0.1:47401/";
     // `WATCH_GIVES_UP` there: longer than a request can still be acted on.
     private const LIMIT_MS = 20000;
+    // Volume steps that may still follow, so many swipes do not run on for long.
+    private const MOST_STEPS = 5;
 
-    var presses as Number = 0;
-    //! Sent by each movement since the app opened: more than were made are false ones.
-    var gestures as Array<Number> = [0, 0] as Array<Number>;
-    var waiting as Boolean = false;
+    //! The request on its way, or null.
+    var asking as String? = null;
     var answer as String = "";
-    //! The last one, from sending to its answer, and how much of that was the phone and the TV.
+    //! Milliseconds from sending the last one to its answer.
     var took as Number? = null;
-    var tookTv as Number? = null;
+    //! Volume steps still to ask for, up or (below zero) down.
+    var steps as Number = 0;
 
+    private var _press as Boolean = false;
     private var _sentAt as Number = 0;
     private var _sent as Number = 0;
     private var _timer as Timer.Timer = new Timer.Timer();
@@ -48,38 +51,45 @@ class Remote {
         return out;
     }
 
-    //! Forgets the last answer, so the screen says how the movement goes.
-    function clear() as Void {
-        answer = "";
-        took = null;
-    }
-
+    //! Plays or pauses. A second press before the first has its answer would undo it, so it does nothing.
     function press() as Void {
-        if (send()) {
-            presses++;
+        if ("play-pause".equals(asking)) {
+            return;
         }
+        _press = true;
+        next();
     }
 
-    function gesture(movement as Number) as Void {
-        if (send()) {
-            gestures[movement]++;
+    //! One step louder (1) or quieter (-1).
+    function turn(way as Number) as Void {
+        if (steps * way < MOST_STEPS) {
+            steps += way;
         }
+        next();
     }
 
-    //! False while the last one has no answer yet.
-    private function send() as Boolean {
-        if (waiting) {
-            return false;
+    private function next() as Void {
+        if (asking == null) {
+            if (_press) {
+                _press = false;
+                send("play-pause");
+            } else if (steps != 0) {
+                var up = steps > 0;
+                steps += up ? -1 : 1;
+                send(up ? "volume-up" : "volume-down");
+            }
         }
-        waiting = true;
+        WatchUi.requestUpdate();
+    }
+
+    private function send(what as String) as Void {
+        asking = what;
         took = null;
-        tookTv = null;
-        answer = "";
         _sent++;
         _sentAt = System.getTimer();
         _timer.start(method(:onLimit), LIMIT_MS, false);
         Communications.makeWebRequest(
-            URL,
+            URL + what,
             { "id" => Time.now().value() + "-" + _sent },
             {
                 :method => Communications.HTTP_REQUEST_METHOD_GET,
@@ -88,34 +98,44 @@ class Remote {
             },
             method(:onAnswer)
         );
-        WatchUi.requestUpdate();
-        return true;
     }
 
     function onAnswer(code as Number, data as Dictionary or String or Null) as Void {
-        if (!waiting) {
+        if (asking == null) {
             return;
         }
         if (code == 200 && data instanceof Dictionary) {
             took = System.getTimer() - _sentAt;
-            tookTv = data["ms"] as Number?;
+            if (data["ok"] != true) {
+                steps = 0;
+            }
             finish(data["text"] as String);
         } else if (code == Communications.BLE_CONNECTION_UNAVAILABLE) {
-            finish("Phone not connected");
+            fail("Phone not connected");
+        } else if (code == 403) {
+            fail("Update Bloodstremio on the phone");
         } else {
-            finish("No answer from Bloodstremio on the phone (" + code + ")");
+            fail("No answer from Bloodstremio on the phone (" + code + ")");
         }
     }
 
     function onLimit() as Void {
+        fail("No answer from Bloodstremio on the phone");
+        // Answers at once, to a request that is over by now.
         Communications.cancelAllRequests();
-        finish("No answer from Bloodstremio on the phone");
+    }
+
+    //! The phone did not get to it, so what waits behind it would come too late.
+    private function fail(text as String) as Void {
+        steps = 0;
+        _press = false;
+        finish(text);
     }
 
     private function finish(text as String) as Void {
         _timer.stop();
-        waiting = false;
+        asking = null;
         answer = text;
-        WatchUi.requestUpdate();
+        next();
     }
 }

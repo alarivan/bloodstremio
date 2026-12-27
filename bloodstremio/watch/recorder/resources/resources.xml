@@ -1,8 +1,0 @@
-<resources>
-    <strings>
-        <string id="AppName">Motion recorder</string>
-    </strings>
-    <drawables>
-        <bitmap id="LauncherIcon" filename="../../resources/icon.png" />
-    </drawables>
-</resources>

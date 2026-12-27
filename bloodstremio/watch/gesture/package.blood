@@ -1,6 +1,0 @@
-/// What the Garmin watch decides by itself: whether the arm just made the movement it listens for.
-/// `watch/build.sh` turns it into Monkey C, so there are only whole numbers, and one call per reading.
-Package {
-    name: "bloodstremio.watch"
-    ffi: Ffi { symbols: ["movement_start", "movement_feed"] }
-}

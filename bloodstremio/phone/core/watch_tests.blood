@@ -15,7 +15,7 @@ fn did(all: Vec<Effect>) -> str {
     let out: Vec<str> = []
     for e in all {
         out.push(match e.op {
-            "send" => if e.line.contains("\"status\"") { "status" } else if e.line.contains("\"pause\"") { "pause" } else if e.line.contains("\"resume\"") { "resume" } else { e.line.clone() }
+            "send" => if e.line.contains("\"status\"") { "status" } else if e.line.contains("\"pause\"") { "pause" } else if e.line.contains("\"resume\"") { "resume" } else if e.line.contains("\"volume_up\"") { "louder" } else if e.line.contains("\"volume_down\"") { "quieter" } else { e.line.clone() }
             "answer" => "${e.port}: ${e.text[e.text.find("\r\n\r\n") ?? 0 ..e.text.len()].trim()}"
             _ => e.op.clone()
         })
@@ -65,6 +65,32 @@ test "only a film on the TV's screen is touched; a TV that does not say can be p
         let _ = ask(mut w, 1, "1000-1", 0)
         let out = did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",$film}"), 5))
         assert out == want || out == "1: {\"ok\":false,\"text\":\"$want\",\"ms\":5}"
+    }
+}
+
+fn turn(mut w: Watch, path: str, conn: u64, id: str, ms: u64) -> Vec<Effect> {
+    w.event(WatchEvent { t: "asked", conn, line: from_watch(id).replace("play-pause", path), saved: SAVED, key: KEY, ms, clock: 1000 })
+}
+
+test "the volume is one step of the TV's own, with a film, over another app and on version 17, but not in standby" {
+    for (path, want, text) in [("volume-up", "louder", "Louder"), ("volume-down", "quieter", "Quieter")] {
+        for on in ["", ",\"playing\":{\"id\":\"tt1\",\"paused\":true}", ",\"playing\":{\"id\":\"tt1\",\"paused\":true,\"shown\":false}", ",\"playing\":{\"id\":\"tt1\",\"paused\":false,\"shown\":true}"] {
+            let w = Watch {}
+            assert did(turn(mut w, path, 1, "1000-1", 0)) == "target status"
+            assert did(told(mut w, status(1, on), 10)) == want
+            assert did(told(mut w, "{\"id\":2,\"ok\":true,\"data\":{}}", 20)) == "1: {\"ok\":true,\"text\":\"$text\",\"ms\":20}"
+            // Sent once more by Garmin Connect: not a second step. The next play or pause is one again.
+            assert did(turn(mut w, path, 2, "1000-1", 21)) == "2: {\"ok\":true,\"text\":\"$text\",\"ms\":20}"
+            let _ = ask(mut w, 3, "1000-2", 30)
+            assert did(told(mut w, status(3, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 31)) == "pause"
+        }
+        let w = Watch {}
+        let _ = turn(mut w, path, 1, "1000-1", 0)
+        assert did(told(mut w, "{\"id\":1,\"ok\":true,\"data\":{\"awake\":false}}", 5)).contains("The TV is off")
+        let fixed = Watch {}
+        let _ = turn(mut fixed, path, 1, "1000-1", 0)
+        let _ = told(mut fixed, status(1, ""), 5)
+        assert did(told(mut fixed, "{\"id\":2,\"ok\":false,\"error\":\"No.\"}", 6)) == "1: {\"ok\":false,\"text\":\"No.\",\"ms\":6}"
     }
 }
 
@@ -127,7 +153,7 @@ test "once Pause is sent, no answer is not called undone" {
 
 test "only the watch app's own request counts, not a web page's" {
     let good = from_watch("1000-1")
-    for bad in [good.replace("Bloodstremio: $KEY\r\n", ""), good.replace(KEY, "short"), good.replace("GET", "POST"), good.replace("127.0.0.1", "evil.example"), good.replace("play-pause", "stop"),
+    for bad in [good.replace("Bloodstremio: $KEY\r\n", ""), good.replace(KEY, "short"), good.replace("GET", "POST"), good.replace("127.0.0.1", "evil.example"), good.replace("play-pause", "stop"), good.replace("play-pause", "mute"), good.replace("play-pause", "volume-up?id=1"), good.replace("/play-pause", "volume-up"),
         good.replace("1000-1", "x"), good.replace("1000-1", "1000-1&a=b"), good.replace("1000-1", "1000"), "", "\r\n"] {
         let w = Watch {}
         let out = w.event(WatchEvent { t: "asked", conn: 1, line: bad.clone(), saved: SAVED, clock: 1000 })

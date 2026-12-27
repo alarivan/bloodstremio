@@ -1,1 +1,1 @@
-Workspace { members: ["core", "android", "account", "ctl", "remote", "phone/core", "phone/android", "torrent", "watch/gesture"] }
+Workspace { members: ["core", "android", "account", "ctl", "remote", "phone/core", "phone/android", "torrent"] }

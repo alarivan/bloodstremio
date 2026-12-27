@@ -16,7 +16,7 @@ pub struct Saved {
     pub on_tv: bool = false
     /// The speak-and-type bar is put away, except where it is the search field.
     pub hide_ask: bool = false
-    /// A Garmin watch may play and pause the TV: [[Watch]]'s service runs.
+    /// A Garmin watch may play and pause the TV and change its volume: [[Watch]]'s service runs.
     pub watch: bool = false
 }
 
