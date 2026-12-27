@@ -21,7 +21,7 @@ pub struct Saved {
 }
 
 /// `start` (width, saved, text: the phone's name, line: the agent's setup, status: `key` when one is
-/// kept, now, garmin: Garmin Connect is on this phone), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen, or locked with the TV's controls up; status: `blocked` when the watch's port is taken), `hidden` (it left the screen), `control` (line: `volume_up` or
+/// kept, now, garmin: Garmin Connect is on this phone), `garmin` (the same, each time it comes back to the screen), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen, or locked with the TV's controls up; status: `blocked` when the watch's port is taken), `hidden` (it left the screen), `control` (line: `volume_up` or
 /// `volume_down` from the phone's buttons, `pause` or `resume` from the lock screen), `tap`
 /// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost`,
 /// `found` (host, port), `agent` (port: the request, status: the HTTP status, text: the body), `agent_key` (status: `key`
@@ -265,6 +265,7 @@ pub fn App.event(mut a: App, e: Event) {
             a.agent.key = e.status == "key"
             a.agent.now = e.now.clone()
         }
+        "garmin" => a.garmin = e.garmin
         "update" => loaded(mut a, e.line)
         "tick" => { a.watch_blocked = e.status == "blocked"; tick(mut a); agent_tick(mut a) }
         "tap" => tap(mut a, e.block, e.x, e.y)

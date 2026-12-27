@@ -134,6 +134,9 @@ pub fn check(r: Request) fails { Invalid } {
             "volume_down" => {}
             "mute" => {}
             "unmute" => {}
+            // The TV remote's own two keys, pressed while Bloodstremio is on the screen.
+            "ok" => {}
+            "back" => {}
             "seek" => if r.seconds == 0 || r.seconds > MAX_SECONDS || r.seconds < -MAX_SECONDS { fail invalid("bad seek") }
             _ => fail invalid("unknown control")
         }

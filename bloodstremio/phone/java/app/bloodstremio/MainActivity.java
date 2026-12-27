@@ -436,6 +436,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         button();
         // A reply that came in after the screen left says nothing about the TV now.
         event("hidden");
+        // It may have been installed or removed since the app started.
+        event("garmin", "garmin", WatchService.hasGarmin(this));
         // The open title may have been watched elsewhere since.
         event("update", "line", "{\"resumed\":true}");
         // "Watch on TV" was tapped in the player.

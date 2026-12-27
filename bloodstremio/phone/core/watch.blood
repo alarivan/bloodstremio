@@ -1,8 +1,11 @@
-/// Play, Pause and the volume from a Garmin watch. The watch asks Garmin Connect, on this phone, for an
-/// address of this phone's own; the host hands the request here and the answer goes back the same way.
+/// Play, Pause, the volume, OK and Back from a Garmin watch. The watch asks Garmin Connect, on this phone, for
+/// an address of this phone's own; the host hands the request here and the answer goes back the same way.
 /// Which of Play and Pause it is comes from what the TV is doing, so a request can never start something,
 /// and only a film on the TV's screen is touched: a paused one never comes back over what is watched
-/// instead. The volume is the TV's own, whatever is on it.
+/// instead. The volume is the TV's own, whatever is on it. OK and Back are the TV remote's, which the TV
+/// presses only while Bloodstremio is on its screen. `/state` only asks, and changes nothing.
+///
+/// What the watch shows is read on a small screen: each refusal is one short sentence saying what to do.
 ///
 /// Every app and web page on this phone can reach that address. So the watch app sends a key it made
 /// up, the first one to come after the setting is turned on is kept, and only that one counts.
@@ -41,9 +44,15 @@ pub struct WatchEvent {
     pub clock: u64 = 0
 }
 
-/// What the watch shows: whether the TV did it, and how much of the wait was the TV's.
+/// What the watch shows: whether the TV did it, what the film does, and how much of the wait was the TV's.
+/// `film` is `playing`, `paused`, `unknown`, or empty when the request taught nothing: what the watch showed
+/// still holds. A watch app of version 18 does not read it.
 @derive(std.Json)
-struct WatchAnswer { ok: bool, text: str, ms: u64 }
+struct WatchAnswer { ok: bool, text: str, film: str, ms: u64 }
+
+/// What the TV adds to a volume step it did not take, being at that end already. Up to version 18 it says nothing.
+@derive(std.Json)
+struct Step { limit: bool = false }
 
 @derive(Copy, Eq) enum Waiting { Nothing, Status, Control }
 
@@ -62,8 +71,11 @@ pub struct Watch {
     newest: Stamp = Stamp {}
     conn: u64 = 0
     since: u64 = 0
-    /// What the TV is told: `pause` or `resume` once its status says which, empty until then, or a volume step.
+    /// What the TV is told: `pause` or `resume` once its status says which, empty until then, a volume step,
+    /// `ok` or `back`; `state` tells it nothing.
     action: str = ""
+    /// What the film does, as far as this request has learned ([[WatchAnswer]]).
+    film: str = ""
     /// The answer to `asked`, for a repeat of it.
     done: str = ""
     request: u64 = 0
@@ -78,7 +90,7 @@ fn respond(mut w: Watch, conn: u64, text: str) { w.effects.push(Effect { op: "an
 
 fn finish(mut w: Watch, ok: bool, text: str, now: u64) {
     w.waiting = .Nothing
-    w.done = http("200 OK", std.json.encode(WatchAnswer { ok, text: text.clone(), ms: now - std.num.min(w.since, now) }))
+    w.done = http("200 OK", std.json.encode(WatchAnswer { ok, text: text.clone(), film: w.film.clone(), ms: now - std.num.min(w.since, now) }))
     let answer = w.done.clone()
     respond(mut w, w.conn, answer)
 }
@@ -89,6 +101,9 @@ fn action_of(path: str) -> Option<str> {
         "/play-pause" => .Some("")
         "/volume-up" => .Some("volume_up")
         "/volume-down" => .Some("volume_down")
+        "/ok" => .Some("ok")
+        "/back" => .Some("back")
+        "/state" => .Some("state")
         _ => .None
     }
 }
@@ -131,13 +146,13 @@ fn tell_tv(mut w: Watch, move r: bloodstremio.remote.Request) {
     w.effects.push(Effect { op: "send", line: std.json.encode(r) })
 }
 
-fn refuse(mut w: Watch, conn: u64, text: str) { respond(mut w, conn, http("200 OK", std.json.encode(WatchAnswer { ok: false, text: text.clone(), ms: 0 }))) }
+fn refuse(mut w: Watch, conn: u64, text: str) { respond(mut w, conn, http("200 OK", std.json.encode(WatchAnswer { ok: false, text: text.clone(), film: "", ms: 0 }))) }
 
 fn take_request(mut w: Watch, e: WatchEvent) {
     let .Some(request) = read_request(e.line) else { respond(mut w, e.conn, http("403 Forbidden", "{}")); return }
     let (action, id, key) = request
     let stamp = stamp_of(id) ?? Stamp {}
-    if !e.key.is_empty() && key != e.key { refuse(mut w, e.conn, "On the phone, turn Garmin watch off and on"); return }
+    if !e.key.is_empty() && key != e.key { refuse(mut w, e.conn, "Turn Garmin watch off and on, on the phone"); return }
     // Garmin Connect may send one request twice: it is done once.
     if id == w.asked {
         if w.waiting is .Nothing { let again = w.done.clone(); respond(mut w, e.conn, again); return }
@@ -148,10 +163,13 @@ fn take_request(mut w: Watch, e: WatchEvent) {
     // The clock ran fast when that one was taken and has been put right since.
     if w.newest.at > e.clock + AHEAD { w.newest = Stamp {} }
     // One left behind by a newer one would undo it.
-    if (stamp.at < e.clock && e.clock - stamp.at > STALE) || !stamp.after(w.newest) { refuse(mut w, e.conn, "Came too late"); return }
-    if stamp.at > e.clock && stamp.at - e.clock > AHEAD { refuse(mut w, e.conn, "The watch's clock is ahead of the phone's"); return }
+    if (stamp.at < e.clock && e.clock - stamp.at > STALE) || !stamp.after(w.newest) { refuse(mut w, e.conn, "Try again"); return }
+    if stamp.at > e.clock && stamp.at - e.clock > AHEAD { refuse(mut w, e.conn, "Sync your watch, then try again"); return }
+    // A look never takes the place of a command still on its way.
+    if action == "state" && !(w.waiting is .Nothing) && w.action != "state" { refuse(mut w, e.conn, "Try again"); return }
     if e.key.is_empty() { w.effects.push(Effect { op: "keep", text: move key }) }
-    if !(w.waiting is .Nothing) { finish(mut w, false, "Asked again", e.ms) }
+    if !(w.waiting is .Nothing) { finish(mut w, false, "Try again", e.ms) }
+    w.film = "unknown"
     w.asked = move id
     w.action = move action
     w.newest = stamp
@@ -172,28 +190,65 @@ fn point_link(mut w: Watch) {
     w.effects.push(Effect { op: "target", host: move host, port, fingerprint: w.saved.fingerprint.clone() })
 }
 
+/// The TV's refusals, its own words and an older TV's, as the watch says them.
+fn told_by_tv(error: str) -> str {
+    match error {
+        "not paired" => "Pair the phone with the TV again"
+        // A TV up to version 18 has no OK and Back.
+        "unknown control" => "Update Bloodstremio on the TV"
+        "Nothing is playing." => "Play something on the TV"
+        "Open Bloodstremio on the TV first." => "Open Bloodstremio on the TV"
+        "Turn the TV on first." => "Turn the TV on"
+        "This TV's volume can only be changed on the sound system." => "Use the sound system's volume"
+        _ => "Try again"
+    }
+}
+
+/// What the film does by a `status` from the TV.
+fn film_of(data: str) -> str {
+    let status = std.json.decode<bloodstremio.remote.Status>(data) catch { std.json.Bad { .. } => bloodstremio.remote.Status {} }
+    if !status.awake { return "unknown" }
+    let .Some(playing) = status.playing else { return "unknown" }
+    if playing.paused { "paused" } else { "playing" }
+}
+
 fn answered(mut w: Watch, e: WatchEvent) {
     if w.waiting is .Nothing { return }
     let r = std.json.decode<bloodstremio.remote.Reply>(e.line) catch { std.json.Bad { .. } => return }
     // A refusal the TV could not tie to a request has no id. Any other is an earlier request's.
     if r.id != w.request && !(r.id == 0 && !r.ok) { return }
     if !r.ok {
-        finish(mut w, false, if r.error == "not paired" { "The TV doesn't know this phone" } else { r.error }, e.ms)
+        finish(mut w, false, told_by_tv(r.error), e.ms)
         return
     }
-    if w.waiting is .Control { 
-        let text = match w.action { "pause" => "Paused", "resume" => "Playing", "volume_up" => "Louder", _ => "Quieter" }
+    if w.waiting is .Control {
+        let step = std.json.decode<Step>(data_of(e.line)) catch { std.json.Bad { .. } => Step {} }
+        if step.limit {
+            finish(mut w, false, if w.action == "volume_up" { "Already at full volume" } else { "The volume is at zero" }, e.ms)
+            return
+        }
+        let text = match w.action {
+            "pause" => { w.film = "paused"; "Paused" }
+            "resume" => { w.film = "playing"; "Playing" }
+            "volume_up" => "Louder"
+            "volume_down" => "Quieter"
+            // The TV answers these two with its status after the press.
+            "ok" => { w.film = film_of(data_of(e.line)); "OK" }
+            _ => { w.film = film_of(data_of(e.line)); "Back" }
+        }
         finish(mut w, true, text, e.ms)
         return
     }
     // The phone may have slept through the limit.
-    if e.ms - std.num.min(w.since, e.ms) >= WATCH_LIMIT { unanswered(mut w, "The TV didn't answer", e.ms); return }
+    if e.ms - std.num.min(w.since, e.ms) >= WATCH_LIMIT { unanswered(mut w, "Try again", e.ms); return }
     let status = std.json.decode<bloodstremio.remote.Status>(data_of(e.line)) catch { std.json.Bad { .. } => bloodstremio.remote.Status {} }
-    if !status.awake { finish(mut w, false, "The TV is off", e.ms); return }
+    w.film = film_of(data_of(e.line))
+    if !status.awake { finish(mut w, false, "Turn the TV on", e.ms); return }
+    if w.action == "state" { finish(mut w, true, "", e.ms); return }
     if w.action.is_empty() {
-        let .Some(playing) = status.playing else { finish(mut w, false, "Nothing is playing", e.ms); return }
+        let .Some(playing) = status.playing else { finish(mut w, false, "Play something on the TV", e.ms); return }
         let unseen = match playing.shown {
-            .Some(shown) => if shown { "" } else { "The film isn't on the TV's screen" }
+            .Some(shown) => if shown { "" } else { "Open the film on the TV" }
             // Leaving the player pauses it, so one that plays is on screen.
             .None => if playing.paused { "Update Bloodstremio on the TV" } else { "" }
         }
@@ -210,7 +265,7 @@ fn unanswered(mut w: Watch, why: str, now: u64) {
     match w.waiting {
         .Nothing => {}
         .Status => finish(mut w, false, why, now)
-        .Control => finish(mut w, false, "Lost the TV: look at it", now)
+        .Control => { w.film = "unknown"; finish(mut w, false, "Look at the TV to check", now) }
     }
 }
 
@@ -221,13 +276,13 @@ pub fn Watch.event(mut w: Watch, e: WatchEvent) -> Vec<Effect> {
         "asked" => take_request(mut w, e)
         "reply" => answered(mut w, e)
         "lost" => {
-            unanswered(mut w, "The TV can't be reached", e.ms)
+            unanswered(mut w, "Check that the TV is on", e.ms)
             w.effects.push(Effect { op: "find" })
         }
         "found" => if bloodstremio.remote.is_home_address(e.host) && e.port > 0 && e.port < 65536 {
             w.moved = .Some((e.host.clone(), e.port))
         }
-        "late" => if w.conn == e.conn { unanswered(mut w, "The TV didn't answer", e.ms) }
+        "late" => if w.conn == e.conn { unanswered(mut w, "Try again", e.ms) }
         _ => {}
     }
     std.mem.take(mut w.effects)

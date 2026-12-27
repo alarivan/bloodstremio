@@ -1,5 +1,6 @@
 package app.bloodstremio;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
@@ -7,7 +8,11 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.inputmethod.InputMethodManager;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -19,10 +24,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * What a paired phone may ask: play a title, and control what is playing. Every line is checked by
- * Blood ({@code bloodstremio.remote.check}) and, but for pairing, carries a token the TV knows.
- * Requests name titles by id only; nothing here takes a URL, reads the library or changes the account.
- * Settings are those of playback and looks.
+ * What a paired phone may ask: play a title, control what is playing, and press OK and Back in this app.
+ * Every line is checked by Blood ({@code bloodstremio.remote.check}) and, but for pairing, carries a token
+ * the TV knows. Requests name titles by id only; nothing here takes a URL or reads the library. Settings
+ * are those of playback and looks. OK does whatever it does to what is selected, as the TV's remote would.
  */
 final class RemoteCommands {
     private static final String TAG = "BloodstremioRemote";
@@ -78,7 +83,7 @@ final class RemoteCommands {
                         .put("addon", r.getString("addon")).put("binge", r.getString("binge"))
                         .put("position", r.getLong("seconds") * 1000)));
                 break;
-            case "control": control(r.getString("action"), r.getLong("seconds"), ""); break;
+            case "control": return control(r.getString("action"), r.getLong("seconds"), "");
             case "show":
                 show(new JSONObject().put("open", new JSONObject().put("id", r.getString("title"))
                         .put("kind", r.getString("kind")).put("video", r.getString("video"))));
@@ -138,19 +143,60 @@ final class RemoteCommands {
                 && (PlayerActivity.current == null || !PlayerActivity.current.started);
     }
 
-    /** The TV's volume, whatever is on screen; the TV shows its own bar. */
-    private void volume(int change) throws Cannot {
+    /**
+     * The TV's volume, whatever is on screen; the TV shows its own bar. A step past either end says
+     * {@code limit}: nothing got louder or quieter.
+     */
+    private JSONObject volume(int change) throws JSONException, Cannot {
         AudioManager audio = context.getSystemService(AudioManager.class);
         if (audio.isVolumeFixed()) throw new Cannot("This TV's volume can only be changed on the sound system.");
+        int now = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        boolean limit = change == AudioManager.ADJUST_RAISE && now == audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                || change == AudioManager.ADJUST_LOWER && now == audio.getStreamMinVolume(AudioManager.STREAM_MUSIC);
         audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, change, AudioManager.FLAG_SHOW_UI);
+        return limit ? new JSONObject().put("limit", true) : new JSONObject();
     }
 
-    private void control(String action, long seconds, String value) throws Cannot {
+    /**
+     * Presses a key of the TV remote on this app's own screen, and answers with the status after it. The key
+     * goes into the window's own input path, as one from a keyboard on the screen would: it can reach no
+     * other app. Injecting it as the system's would need a permission from Android 14 on.
+     */
+    private JSONObject press(int key) throws JSONException, Cannot {
+        if (!awake()) throw new Cannot("Turn the TV on first.");
+        boolean pressed = onMain(() -> {
+            Activity screen = focused(PlayerActivity.current) ? PlayerActivity.current
+                    : focused(HomeActivity.current) ? HomeActivity.current : null;
+            if (screen == null) return false;
+            InputMethodManager keys = screen.getSystemService(InputMethodManager.class);
+            View window = screen.getWindow().getDecorView();
+            long now = SystemClock.uptimeMillis();
+            keys.dispatchKeyEventFromInputMethod(window, new KeyEvent(now, now, KeyEvent.ACTION_DOWN, key, 0));
+            keys.dispatchKeyEventFromInputMethod(window, new KeyEvent(now, now, KeyEvent.ACTION_UP, key, 0));
+            return true;
+        });
+        if (!pressed) throw new Cannot("Open Bloodstremio on the TV first.");
+        try {
+            return status();
+        } catch (Cannot busy) {
+            // The key is pressed: saying it was not would get it pressed twice.
+            return new JSONObject();
+        }
+    }
+
+    /** Whether this screen is the one in front, with nothing of another app over it. */
+    private static boolean focused(Activity screen) {
+        return screen != null && screen.hasWindowFocus();
+    }
+
+    private JSONObject control(String action, long seconds, String value) throws JSONException, Cannot {
         switch (action) {
-            case "volume_up": volume(AudioManager.ADJUST_RAISE); return;
-            case "volume_down": volume(AudioManager.ADJUST_LOWER); return;
-            case "mute": volume(AudioManager.ADJUST_TOGGLE_MUTE); return;
-            case "unmute": volume(AudioManager.ADJUST_UNMUTE); return;
+            case "volume_up": return volume(AudioManager.ADJUST_RAISE);
+            case "volume_down": return volume(AudioManager.ADJUST_LOWER);
+            case "mute": return volume(AudioManager.ADJUST_TOGGLE_MUTE);
+            case "unmute": return volume(AudioManager.ADJUST_UNMUTE);
+            case "ok": return press(KeyEvent.KEYCODE_DPAD_CENTER);
+            case "back": return press(KeyEvent.KEYCODE_BACK);
         }
         String cmd = action.equals("seek") ? "seekby" : action;
         boolean starts = cmd.equals("resume") || cmd.equals("next") || cmd.equals("previous");
@@ -162,13 +208,15 @@ final class RemoteCommands {
             return "";
         });
         if (!refused.isEmpty()) throw new Cannot(refused);
+        return new JSONObject();
     }
 
     private JSONObject status() throws Cannot {
         JSONObject out = onMain(() -> {
             JSONObject o = new JSONObject();
             PlayerActivity player = PlayerActivity.current;
-            if (player != null) o.put("playing", player.playing());
+            // Back has closed it, though it is not destroyed yet.
+            if (player != null && !player.isFinishing()) o.put("playing", player.playing());
             return o;
         });
         try {
@@ -185,9 +233,12 @@ final class RemoteCommands {
         try {
             return task.get(5, TimeUnit.SECONDS);
         } catch (ExecutionException | TimeoutException e) {
+            // Work given up on must not run later, when the screen is free again.
+            task.cancel(false);
             Log.w(TAG, "screen: " + e.getClass().getSimpleName());
             throw new Cannot("The TV is busy.");
         } catch (InterruptedException e) {
+            task.cancel(false);
             Thread.currentThread().interrupt();
             throw new Cannot("The TV is busy.");
         }

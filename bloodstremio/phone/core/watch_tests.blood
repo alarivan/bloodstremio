@@ -15,7 +15,7 @@ fn did(all: Vec<Effect>) -> str {
     let out: Vec<str> = []
     for e in all {
         out.push(match e.op {
-            "send" => if e.line.contains("\"status\"") { "status" } else if e.line.contains("\"pause\"") { "pause" } else if e.line.contains("\"resume\"") { "resume" } else if e.line.contains("\"volume_up\"") { "louder" } else if e.line.contains("\"volume_down\"") { "quieter" } else { e.line.clone() }
+            "send" => if e.line.contains("\"status\"") { "status" } else if e.line.contains("\"pause\"") { "pause" } else if e.line.contains("\"resume\"") { "resume" } else if e.line.contains("\"volume_up\"") { "louder" } else if e.line.contains("\"volume_down\"") { "quieter" } else if e.line.contains("\"action\":\"ok\"") { "ok" } else if e.line.contains("\"action\":\"back\"") { "back" } else { e.line.clone() }
             "answer" => "${e.port}: ${e.text[e.text.find("\r\n\r\n") ?? 0 ..e.text.len()].trim()}"
             _ => e.op.clone()
         })
@@ -29,42 +29,43 @@ test "the watch pauses what plays and plays what is paused, and says how long th
     let w = Watch {}
     assert did(ask(mut w, 1, "1000-1", 50)) == "target status"
     assert did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 60)) == "pause"
-    assert did(told(mut w, "{\"id\":2,\"ok\":true,\"data\":{}}", 90)) == "1: {\"ok\":true,\"text\":\"Paused\",\"ms\":40}"
+    assert did(told(mut w, "{\"id\":2,\"ok\":true,\"data\":{}}", 90)) == "1: {\"ok\":true,\"text\":\"Paused\",\"film\":\"paused\",\"ms\":40}"
     assert did(ask(mut w, 2, "1000-2", 100)) == "target status"
     assert did(told(mut w, status(3, ",\"playing\":{\"id\":\"tt1\",\"paused\":true,\"shown\":true}"), 110)) == "resume"
-    assert did(told(mut w, "{\"id\":4,\"ok\":true,\"data\":{}}", 120)) == "2: {\"ok\":true,\"text\":\"Playing\",\"ms\":20}"
+    assert did(told(mut w, "{\"id\":4,\"ok\":true,\"data\":{}}", 120)) == "2: {\"ok\":true,\"text\":\"Playing\",\"film\":\"playing\",\"ms\":20}"
 }
 
 test "nothing playing, a TV in standby, away, silent or refusing: said, and nothing is sent" {
-    for (line, want) in [(status(1, ""), "Nothing is playing"), ("{\"id\":1,\"ok\":true,\"data\":{\"awake\":false,\"playing\":{\"id\":\"tt1\",\"paused\":true}}}", "The TV is off"),
-        ("{\"id\":0,\"ok\":false,\"error\":\"not paired\",\"close\":true}", "The TV doesn't know this phone"), ("{\"id\":1,\"ok\":false,\"error\":\"The TV is busy.\"}", "The TV is busy.")] {
+    for (line, want) in [(status(1, ""), "Play something on the TV"), ("{\"id\":1,\"ok\":true,\"data\":{\"awake\":false,\"playing\":{\"id\":\"tt1\",\"paused\":true}}}", "Turn the TV on"),
+        ("{\"id\":0,\"ok\":false,\"error\":\"not paired\",\"close\":true}", "Pair the phone with the TV again"), ("{\"id\":1,\"ok\":false,\"error\":\"The TV is busy.\"}", "Try again")] {
         let w = Watch {}
         let _ = ask(mut w, 1, "1000-1", 0)
-        assert did(told(mut w, line, 5)) == "1: {\"ok\":false,\"text\":\"$want\",\"ms\":5}"
+        assert did(told(mut w, line, 5)) == "1: {\"ok\":false,\"text\":\"$want\",\"film\":\"unknown\",\"ms\":5}"
     }
     let w = Watch {}
     let _ = ask(mut w, 1, "1000-1", 0)
-    assert did(w.event(WatchEvent { t: "lost", ms: 5 })) == "1: {\"ok\":false,\"text\":\"The TV can't be reached\",\"ms\":5} find"
+    assert did(w.event(WatchEvent { t: "lost", ms: 5 })) == "1: {\"ok\":false,\"text\":\"Check that the TV is on\",\"film\":\"unknown\",\"ms\":5} find"
     // Found elsewhere: the next request goes there.
     let _ = w.event(WatchEvent { t: "found", host: "192.168.1.9", port: 47400 })
     assert ask(mut w, 2, "1000-2", 10)[0].host == "192.168.1.9"
     assert did(w.event(WatchEvent { t: "late", conn: 1, ms: 11 })) == ""
-    assert did(w.event(WatchEvent { t: "late", conn: 2, ms: 8010 })) == "2: {\"ok\":false,\"text\":\"The TV didn't answer\",\"ms\":8000}"
+    assert did(w.event(WatchEvent { t: "late", conn: 2, ms: 8010 })) == "2: {\"ok\":false,\"text\":\"Try again\",\"film\":\"unknown\",\"ms\":8000}"
     // Its answer, once it comes, does nothing any more.
     assert did(told(mut w, status(2, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 9000)) == ""
     let alone = Watch {}
-    assert did(alone.event(WatchEvent { t: "asked", conn: 1, line: from_watch("1000-1"), key: KEY, clock: 1000 })) == "1: {\"ok\":false,\"text\":\"Pair the phone with the TV\",\"ms\":0}"
+    assert did(alone.event(WatchEvent { t: "asked", conn: 1, line: from_watch("1000-1"), key: KEY, clock: 1000 })) == "1: {\"ok\":false,\"text\":\"Pair the phone with the TV\",\"film\":\"unknown\",\"ms\":0}"
 }
 
 test "only a film on the TV's screen is touched; a TV that does not say can be paused, not resumed" {
     for (film, want) in [("\"paused\":true,\"shown\":true", "resume"), ("\"paused\":false,\"shown\":true", "pause"),
-        ("\"paused\":true,\"shown\":false", "The film isn't on the TV's screen"), ("\"paused\":false,\"shown\":false", "The film isn't on the TV's screen"),
+        ("\"paused\":true,\"shown\":false", "Open the film on the TV"), ("\"paused\":false,\"shown\":false", "Open the film on the TV"),
         // Version 17.
         ("\"paused\":false", "pause"), ("\"paused\":true", "Update Bloodstremio on the TV")] {
         let w = Watch {}
         let _ = ask(mut w, 1, "1000-1", 0)
         let out = did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",$film}"), 5))
-        assert out == want || out == "1: {\"ok\":false,\"text\":\"$want\",\"ms\":5}"
+        let was = if film.contains("\"paused\":true") { "paused" } else { "playing" }
+        assert out == want || out == "1: {\"ok\":false,\"text\":\"$want\",\"film\":\"$was\",\"ms\":5}"
     }
 }
 
@@ -74,23 +75,75 @@ fn turn(mut w: Watch, path: str, conn: u64, id: str, ms: u64) -> Vec<Effect> {
 
 test "the volume is one step of the TV's own, with a film, over another app and on version 17, but not in standby" {
     for (path, want, text) in [("volume-up", "louder", "Louder"), ("volume-down", "quieter", "Quieter")] {
-        for on in ["", ",\"playing\":{\"id\":\"tt1\",\"paused\":true}", ",\"playing\":{\"id\":\"tt1\",\"paused\":true,\"shown\":false}", ",\"playing\":{\"id\":\"tt1\",\"paused\":false,\"shown\":true}"] {
+        for (on, film) in [("", "unknown"), (",\"playing\":{\"id\":\"tt1\",\"paused\":true}", "paused"), (",\"playing\":{\"id\":\"tt1\",\"paused\":true,\"shown\":false}", "paused"), (",\"playing\":{\"id\":\"tt1\",\"paused\":false,\"shown\":true}", "playing")] {
             let w = Watch {}
             assert did(turn(mut w, path, 1, "1000-1", 0)) == "target status"
             assert did(told(mut w, status(1, on), 10)) == want
-            assert did(told(mut w, "{\"id\":2,\"ok\":true,\"data\":{}}", 20)) == "1: {\"ok\":true,\"text\":\"$text\",\"ms\":20}"
+            assert did(told(mut w, "{\"id\":2,\"ok\":true,\"data\":{}}", 20)) == "1: {\"ok\":true,\"text\":\"$text\",\"film\":\"$film\",\"ms\":20}"
             // Sent once more by Garmin Connect: not a second step. The next play or pause is one again.
-            assert did(turn(mut w, path, 2, "1000-1", 21)) == "2: {\"ok\":true,\"text\":\"$text\",\"ms\":20}"
+            assert did(turn(mut w, path, 2, "1000-1", 21)) == "2: {\"ok\":true,\"text\":\"$text\",\"film\":\"$film\",\"ms\":20}"
             let _ = ask(mut w, 3, "1000-2", 30)
             assert did(told(mut w, status(3, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 31)) == "pause"
         }
         let w = Watch {}
         let _ = turn(mut w, path, 1, "1000-1", 0)
-        assert did(told(mut w, "{\"id\":1,\"ok\":true,\"data\":{\"awake\":false}}", 5)).contains("The TV is off")
+        assert did(told(mut w, "{\"id\":1,\"ok\":true,\"data\":{\"awake\":false}}", 5)).contains("Turn the TV on")
         let fixed = Watch {}
         let _ = turn(mut fixed, path, 1, "1000-1", 0)
         let _ = told(mut fixed, status(1, ""), 5)
-        assert did(told(mut fixed, "{\"id\":2,\"ok\":false,\"error\":\"No.\"}", 6)) == "1: {\"ok\":false,\"text\":\"No.\",\"ms\":6}"
+        assert did(told(mut fixed, "{\"id\":2,\"ok\":false,\"error\":\"No.\"}", 6)) == "1: {\"ok\":false,\"text\":\"Try again\",\"film\":\"unknown\",\"ms\":6}"
+    }
+}
+
+test "asking what the film does sends nothing but the question" {
+    for (on, film) in [("", "unknown"), (",\"playing\":{\"id\":\"tt1\",\"paused\":true,\"shown\":false}", "paused"), (",\"playing\":{\"id\":\"tt1\",\"paused\":false,\"shown\":true}", "playing")] {
+        let w = Watch {}
+        assert did(turn(mut w, "state", 1, "1000-1", 0)) == "target status"
+        assert did(told(mut w, status(1, on), 5)) == "1: {\"ok\":true,\"text\":\"\",\"film\":\"$film\",\"ms\":5}"
+    }
+    // It does not take the place of a command still on its way; a command takes its place.
+    let busy = Watch {}
+    let _ = ask(mut busy, 1, "1000-1", 0)
+    assert did(turn(mut busy, "state", 2, "1000-2", 1)).starts_with("2: {\"ok\":false")
+    assert did(told(mut busy, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 2)) == "pause"
+    let looking = Watch {}
+    let _ = turn(mut looking, "state", 1, "1000-1", 0)
+    assert did(ask(mut looking, 2, "1000-2", 1)).ends_with("target status")
+    // The first question's answer is nothing any more; the command's own goes on.
+    assert did(told(mut looking, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 2)) == ""
+    assert did(told(mut looking, status(2, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 3)) == "pause"
+}
+
+test "OK and Back are pressed on the TV, which answers with what the film does then" {
+    for (path, want, text) in [("ok", "ok", "OK"), ("back", "back", "Back")] {
+        let w = Watch {}
+        assert did(turn(mut w, path, 1, "1000-1", 0)) == "target status"
+        assert did(told(mut w, status(1, ""), 5)) == want
+        assert did(told(mut w, status(2, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 9)) == "1: {\"ok\":true,\"text\":\"$text\",\"film\":\"playing\",\"ms\":9}"
+        // Sent once more by Garmin Connect: not pressed twice.
+        assert did(turn(mut w, path, 2, "1000-1", 10)) == "2: {\"ok\":true,\"text\":\"$text\",\"film\":\"playing\",\"ms\":9}"
+        // A TV up to version 18 has neither.
+        let old = Watch {}
+        let _ = turn(mut old, path, 1, "1000-1", 0)
+        let _ = told(mut old, status(1, ""), 5)
+        assert did(told(mut old, "{\"id\":0,\"ok\":false,\"error\":\"unknown control\",\"close\":true}", 6)) == "1: {\"ok\":false,\"text\":\"Update Bloodstremio on the TV\",\"film\":\"unknown\",\"ms\":6}"
+        // Another app is on the TV's screen.
+        let away = Watch {}
+        let _ = turn(mut away, path, 1, "1000-1", 0)
+        let _ = told(mut away, status(1, ""), 5)
+        assert did(told(mut away, "{\"id\":2,\"ok\":false,\"error\":\"Open Bloodstremio on the TV first.\"}", 6)).contains("\"text\":\"Open Bloodstremio on the TV\"")
+        let asleep = Watch {}
+        let _ = turn(mut asleep, path, 1, "1000-1", 0)
+        assert did(told(mut asleep, "{\"id\":1,\"ok\":true,\"data\":{\"awake\":false}}", 5)).contains("Turn the TV on")
+    }
+}
+
+test "a volume step the TV did not take, being at that end, is not called done" {
+    for (path, text) in [("volume-up", "Already at full volume"), ("volume-down", "The volume is at zero")] {
+        let w = Watch {}
+        let _ = turn(mut w, path, 1, "1000-1", 0)
+        let _ = told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 5)
+        assert did(told(mut w, "{\"id\":2,\"ok\":true,\"data\":{\"limit\":true}}", 9)) == "1: {\"ok\":false,\"text\":\"$text\",\"film\":\"playing\",\"ms\":9}"
     }
 }
 
@@ -100,8 +153,8 @@ test "one request is one command, however often and however late it arrives" {
     // Repeated while the TV is asked, then after it is done: answered, not done again.
     assert did(ask(mut w, 2, "1000-1", 1)) == "1: {}"
     let _ = told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 2)
-    assert did(told(mut w, "{\"id\":2,\"ok\":true}", 3)) == "2: {\"ok\":true,\"text\":\"Paused\",\"ms\":3}"
-    assert did(ask(mut w, 3, "1000-1", 4)) == "3: {\"ok\":true,\"text\":\"Paused\",\"ms\":3}"
+    assert did(told(mut w, "{\"id\":2,\"ok\":true}", 3)) == "2: {\"ok\":true,\"text\":\"Paused\",\"film\":\"paused\",\"ms\":3}"
+    assert did(ask(mut w, 3, "1000-1", 4)) == "3: {\"ok\":true,\"text\":\"Paused\",\"film\":\"paused\",\"ms\":3}"
     // A new one while the first still waits takes its place: one command, not two.
     let _ = ask(mut w, 4, "1000-2", 5)
     assert did(ask(mut w, 5, "1000-3", 6)).starts_with("4: {\"ok\":false")
@@ -109,16 +162,16 @@ test "one request is one command, however often and however late it arrives" {
     assert did(told(mut w, status(4, ",\"playing\":{\"id\":\"tt1\",\"paused\":true,\"shown\":true}"), 8)) == "resume"
     // The first ones once more, held up on the way: not done, and the newest is not called off.
     let _ = ask(mut w, 6, "1000-4", 9)
-    for old in ["1000-1", "1000-3", "999-9"] { assert did(ask(mut w, 7, old, 10)) == "7: {\"ok\":false,\"text\":\"Came too late\",\"ms\":0}" }
+    for old in ["1000-1", "1000-3", "999-9"] { assert did(ask(mut w, 7, old, 10)) == "7: {\"ok\":false,\"text\":\"Try again\",\"film\":\"\",\"ms\":0}" }
     assert did(told(mut w, status(6, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 11)) == "pause"
     // The watch app opened again counts from one, later.
     assert did(ask(mut w, 8, "1001-1", 12)).ends_with("target status")
 }
 
 test "a request from too long ago or ahead is refused before anything is kept, whatever its number" {
-    for (id, want) in [("993-1", "Came too late"), ("0-0", "Came too late"), ("1004-1", "The watch's clock is ahead of the phone's"), ("18446744073709551615-1", "The watch's clock is ahead of the phone's")] {
+    for (id, want) in [("993-1", "Try again"), ("0-0", "Try again"), ("1004-1", "Sync your watch, then try again"), ("18446744073709551615-1", "Sync your watch, then try again")] {
         let w = Watch {}
-        assert did(w.event(WatchEvent { t: "asked", conn: 1, line: from_watch(id), saved: SAVED, clock: 1000 })) == "1: {\"ok\":false,\"text\":\"$want\",\"ms\":0}"
+        assert did(w.event(WatchEvent { t: "asked", conn: 1, line: from_watch(id), saved: SAVED, clock: 1000 })) == "1: {\"ok\":false,\"text\":\"$want\",\"film\":\"\",\"ms\":0}"
         // And it does not stand in the way of the next.
         assert did(ask(mut w, 2, "1000-1", 0)) == "target status"
     }
@@ -135,7 +188,7 @@ test "a clock put back does not shut the watch out" {
     // Within what the clocks may differ, the order still counts.
     let near = Watch {}
     let _ = ask(mut near, 1, "1003-1", 0)
-    assert did(ask(mut near, 2, "1000-2", 1)).contains("Came too late")
+    assert did(ask(mut near, 2, "1000-2", 1)).contains("Try again")
 }
 
 test "once Pause is sent, no answer is not called undone" {
@@ -143,17 +196,17 @@ test "once Pause is sent, no answer is not called undone" {
         let w = Watch {}
         let _ = ask(mut w, 1, "1000-1", 0)
         let _ = told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 7000)
-        assert did(w.event(WatchEvent { t: how.clone(), conn: 1, ms: 8000 })).starts_with("1: {\"ok\":false,\"text\":\"Lost the TV: look at it\"")
+        assert did(w.event(WatchEvent { t: how.clone(), conn: 1, ms: 8000 })).starts_with("1: {\"ok\":false,\"text\":\"Look at the TV to check\",\"film\":\"unknown\"")
     }
     // The phone slept: a status that comes after the limit starts nothing.
     let w = Watch {}
     let _ = ask(mut w, 1, "1000-1", 0)
-    assert did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 8000)) == "1: {\"ok\":false,\"text\":\"The TV didn't answer\",\"ms\":8000}"
+    assert did(told(mut w, status(1, ",\"playing\":{\"id\":\"tt1\",\"paused\":false}"), 8000)) == "1: {\"ok\":false,\"text\":\"Try again\",\"film\":\"unknown\",\"ms\":8000}"
 }
 
 test "only the watch app's own request counts, not a web page's" {
     let good = from_watch("1000-1")
-    for bad in [good.replace("Bloodstremio: $KEY\r\n", ""), good.replace(KEY, "short"), good.replace("GET", "POST"), good.replace("127.0.0.1", "evil.example"), good.replace("play-pause", "stop"), good.replace("play-pause", "mute"), good.replace("play-pause", "volume-up?id=1"), good.replace("/play-pause", "volume-up"),
+    for bad in [good.replace("Bloodstremio: $KEY\r\n", ""), good.replace(KEY, "short"), good.replace("GET", "POST"), good.replace("127.0.0.1", "evil.example"), good.replace("play-pause", "stop"), good.replace("play-pause", "okay"), good.replace("play-pause", "mute"), good.replace("play-pause", "volume-up?id=1"), good.replace("/play-pause", "volume-up"),
         good.replace("1000-1", "x"), good.replace("1000-1", "1000-1&a=b"), good.replace("1000-1", "1000"), "", "\r\n"] {
         let w = Watch {}
         let out = w.event(WatchEvent { t: "asked", conn: 1, line: bad.clone(), saved: SAVED, clock: 1000 })
@@ -178,7 +231,8 @@ test "the Garmin row is only there with Garmin Connect and a TV, and what the la
     go_tab(mut a, .Settings)
     let shown = std.json.encode(a.frame())
     assert !shown.contains("Garmin")
-    a.garmin = true
+    // Installed while the app was running: the next look at the screen finds it.
+    a.event(Event { t: "garmin", garmin: true })
     press(mut a, "watch", 0)
     a.event(Event { t: "tick", status: "blocked" })
     assert std.json.encode(a.frame()).contains("On, but blocked")
