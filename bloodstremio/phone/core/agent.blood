@@ -802,6 +802,11 @@ pub fn agent_played(mut a: App, id: str, label: str, request: u64) {
     }
 }
 
+/// A play the phone did not start: the call waiting for it ends with why.
+pub fn agent_unplayed(mut a: App, id: str, why: str) {
+    if a.agent.wait == "play" && a.agent.want == id { done(mut a, problem(why)) }
+}
+
 fn start_track(mut a: App, g: Args) -> str {
     if g.track != "subtitles" && g.track != "audio" { return problem("kind is subtitles or audio.") }
     ask_tv(mut a, bloodstremio.remote.Request { cmd: g.track.clone(), language: g.language.lower() })

@@ -580,11 +580,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
                 startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
                 break;
-            case "handed":
-                if (PlayerActivity.current != null) {
-                    PlayerActivity.current.handed(e.getString("line"), !e.getString("text").isEmpty());
-                }
-                break;
+            case "handed": PlayerActivity.answered(e.getString("line"), !e.getString("text").isEmpty()); break;
             case "scan": scan(); break;
             case "agent_http": agent.post(e.getString("host"), e.getString("text"), e.getLong("port")); break;
             case "save_agent": agent.setSetup(e.getString("text")); break;

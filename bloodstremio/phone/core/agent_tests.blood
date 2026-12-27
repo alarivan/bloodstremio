@@ -101,6 +101,18 @@ test "on the phone a play opens the title and answers once a source starts" {
     assert request(a).0.contains("Playing The Pitt S1E1 on this phone.")
 }
 
+test "a play held back for the waiting player ends the model's call with that reason" {
+    let a = smart_phone(true)
+    press(mut a, "target", 0)
+    a.event(Event { t: "handoff", line: "{\"meta\":\"tt9\",\"kind\":\"movie\",\"video\":\"tt9\"}" })
+    say(mut a, "continue my hospital show")
+    reply_with(mut a, calls(call("c1", "play", "{\"id\":\"tt1\",\"type\":\"series\"}")))
+    a.effects = []
+    update(mut a, PITT)
+    answers(mut a, "tt1:1:1", "1080p")
+    assert !asked(a).contains("\"op\":\"play\"") && request(a).0.contains("Waiting for BRAVIA to answer.")
+}
+
 test "sources are numbered without addresses, and the chosen one plays" {
     let a = smart_phone(false)
     say(mut a, "play the pitt in 4K")

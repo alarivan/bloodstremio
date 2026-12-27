@@ -87,13 +87,16 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     /** The phone's paired TV, offered in the player; empty without one. UI thread. */
     static String castTo = "";
-    /** Takes what the player is showing to the phone's screen, which answers with {@link #handed}. UI thread. */
+    /** Takes what the player is showing to the phone's screen, which answers with {@link #answered}. UI thread. */
     static Consumer<String> cast;
     /**
-     * "Watch on TV" waits for the TV's answer, and nothing plays here meanwhile; whether it was playing.
-     * Another video loaded ends the wait: the answer is not for it.
+     * "Watch on TV" waits for the TV's answer, and nothing plays here meanwhile. Outlives the player, which
+     * Android may destroy and make again. Another video opened ends the wait: the answer is not for it.
      */
-    private boolean asking, askedPlaying;
+    private static boolean asking;
+    private boolean askedPlaying;
+    /** The TV was asked and has not said no: loading does not start the video, in a remade player either. */
+    private boolean held;
     /** Which next or previous episode lookup is the live one. */
     private int lookups;
     /** "Asking…", taken away when the answer comes: a toast waits its turn behind another. */
@@ -257,6 +260,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         registerReceiver(control, new IntentFilter(CONTROL), Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED);
         // Restored after Android ended the process: what was playing then, not what it was started with.
         Bundle was = saved == null ? null : saved.getBundle("playing");
+        if (was == null) asking = false;
+        else held = was.getBoolean("held");
         load(was == null ? getIntent() : new Intent().putExtras(was));
     }
 
@@ -329,6 +334,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             throw new IllegalStateException(e);
         }
         asking = true;
+        held = true;
         askedPlaying = player.getPlayWhenReady();
         // An episode still being looked up must not start over the question.
         if (switching) {
@@ -345,19 +351,29 @@ public final class PlayerActivity extends Activity implements Player.Listener {
      * The TV's answer to "Watch on TV": it took the video ({@code why} is empty), or why not. A TV that
      * may have taken it all the same leaves this one paused. UI thread.
      */
-    void handed(String why, boolean unsure) {
-        // Left, or showing another video since: the app's screen says what came of it.
-        if (!asking || isFinishing()) return;
+    static void answered(String why, boolean unsure) {
+        if (!asking) return;
         asking = false;
-        askingNote.cancel();
+        // Left, or showing another video since: the app's screen says what came of it. Destroyed
+        // meanwhile, the player comes back paused.
+        if (current != null && !current.isFinishing()) current.handed(why, unsure);
+    }
+
+    private void handed(String why, boolean unsure) {
+        if (askingNote != null) askingNote.cancel();
         if (why.isEmpty()) {
             finish();
             return;
         }
         Toast.makeText(this, why, Toast.LENGTH_LONG).show();
-        if (unsure || !askedPlaying || !started) return;
+        if (unsure) return;
+        held = false;
+        if (!started) return;
+        // A torrent that could not start before the question: tried again, as coming back does.
+        if (refused != null) load(refused);
+        else if (!askedPlaying) return;
         // It ran out while the next episode was being looked up: that is taken up again.
-        if (player.getPlaybackState() == Player.STATE_ENDED) onPlaybackStateChanged(Player.STATE_ENDED);
+        else if (player.getPlaybackState() == Player.STATE_ENDED) onPlaybackStateChanged(Player.STATE_ENDED);
         else player.play();
     }
 
@@ -390,6 +406,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         super.onNewIntent(intent);
         if (intent.hasExtra("url")) {
             setIntent(intent);
+            asking = held = false;
             load(intent);
         }
     }
@@ -401,7 +418,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     private void load(Intent intent) {
         refused = null;
-        asking = false;
         leaving = true;
         closeProgress();
         closeTorrent();
@@ -440,7 +456,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         chooseTracks();
         player.prepare();
-        player.play();
+        if (!held) player.play();
         if (!meta.isEmpty() && !type.isEmpty()) {
             progress = new Progress(this, type, meta, id, title);
             if (!binge.isEmpty()) Account.choose(this, meta, addon, binge);
@@ -590,6 +606,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         if (switching || asking) return;
         Progress.Episode next = progress == null ? null : forward ? progress.next : progress.previous;
         if (next == null) return;
+        // Asked for here, so it starts.
+        held = false;
         switching = true;
         int lookup = ++lookups;
         tick();
@@ -910,6 +928,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             player.pause();
             return;
         }
+        if (play) held = false;
         writeState();
         leaving = play;
         if (started) flash();
@@ -1016,8 +1035,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         super.onStart();
         started = true;
         main.post(heartbeat);
-        if (refused != null && !asking) {
-            load(refused);
+        if (refused != null) {
+            // Not while the TV is asked: its answer takes this up.
+            if (!asking) load(refused);
         } else if (torrent == null && url.startsWith("torrent:")) {
             // Stopping closed the torrent: the same one again, from where it was.
             error = null;
@@ -1039,6 +1059,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         now.putString("type", type);
         now.putString("addon", addon);
         now.putString("binge", binge);
+        now.putBoolean("held", held);
         now.putLong("position", refused != null ? refused.getLongExtra("position", 0) : player.getCurrentPosition());
         out.putBundle("playing", now);
     }

@@ -389,7 +389,9 @@ fn deliver(mut a: App) {
         let e = asked
         // The TV may still take the player's video: nothing else starts here until it has answered.
         if e.op == "play" && !a.on_tv() && a.handing != 0 {
-            a.note = "Waiting for ${a.saved.name} to answer."
+            let why = "Waiting for ${a.saved.name} to answer."
+            a.note = why.clone()
+            agent_unplayed(mut a, e.id, why)
             continue
         }
         let starts = e.op == "play" || e.op == "open"
