@@ -566,6 +566,34 @@ test "OKs before the account says where the viewer is choose no episode" {
     assert off.press(.Ok) && off.title.sources_for == "tt1:1:1"
 }
 
+
+test "a film's account state is read without its page, and OK plays it without either" {
+    let state = r#"{"addon":"a","binge":"b","result":[{"_id":"m1","removed":false,"state":{"video_id":"m1","timeOffset":5000,"duration":100000,"timesWatched":1}}]}"#
+    let update = r#"{"title":{"card":{"id":"m1","kind":"movie"}}}"#
+    let out = answer(7, bytes(update).view_of(), bytes(state).view_of(), "2026-12-27T00:00:00.000Z")?
+    let u = std.json.decode<Update>(out)?
+    let .Some(m) = u.mine else { assert false; return }
+    assert m.id == "m1" && m.in_library && m.video == "m1" && m.time_offset == 5000 && m.watched.contains("m1")
+
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "movie", id: "m1" }), mine: .Some(m) })
+    s.update(Update { sources: .Some(sources_of("m1", 0, "x")) })
+    let _ = s.take_effects()
+    assert s.press(.Ok)
+    assert ops(s.take_effects()) == "play:m1"
+}
+
+test "a film without a page or account state still plays with OK once unread says so" {
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "movie", id: "m2" }) })
+    s.update(Update { sources: .Some(sources_of("m2", 0, "x")) })
+    let _ = s.take_effects()
+    // Until the account's state or its failure is known, the repeated OK chooses nothing.
+    assert s.press(.Ok) && s.take_effects().len() == 0
+    s.update(Update { unread: "m2" })
+    assert s.press(.Ok) && ops(s.take_effects()) == "play:m2"
+}
+
 fn saved(id: str, kind: str, name: str, watched: u64, last: str, created: str) -> Card {
     Card { id: id.clone(), kind: kind.clone(), name: name.clone(), times_watched: watched, last_watched: last.clone(), created: created.clone() }
 }

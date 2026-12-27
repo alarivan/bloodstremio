@@ -385,26 +385,40 @@ final class HomeLoader {
                 if (of == account && asked.get(id) == turn) session.deliver(Stremio.about("unread", id));
             }
             // A film, or an episode part-way through that the cached page lists: nothing a newer page
-            // could say changes what plays, so it does not wait for one.
-            if (shown != null && item != null && asked.get(id) == turn
-                    && (kind.equals("movie") || offset > 0 && Stremio.text(shown).contains("\"" + video + "\""))) {
-                mine(item, shown, id, of);
+            // could say changes what plays, so it does not wait for one. A film's account state needs
+            // no page at all.
+            if (item != null && asked.get(id) == turn) {
+                boolean film = kind.equals("movie");
+                boolean early = shown != null && (film || offset > 0
+                        && Stremio.text(shown).contains("\"" + video + "\""));
+                if (film || early) mine(item, shown, id, kind, of);
             }
             byte[] fresh = Stremio.meta(screen, Brain.TITLE, kind, id, video);
             if (of != account || asked.get(id) != turn) return;
             if (fresh != null) keep(cached.getName(), fresh, of);
             byte[] page = fresh != null ? fresh : shown;
-            if (page == null) session.deliver(Stremio.about("unloaded", id));
-            if (page != null && item != null) mine(item, page, id, of);
+            if (page == null) {
+                session.deliver(Stremio.about("unloaded", id));
+                session.deliver(Stremio.about("unread", id));
+            }
+            if (page != null && item != null) mine(item, page, id, kind, of);
         });
     }
 
-    private void mine(JSONObject item, byte[] page, String id, int of) {
+    private void mine(JSONObject item, byte[] page, String id, String kind, int of) {
         try {
             String[] chosen = Account.choice(screen, id);
             item.put("addon", chosen[0]).put("binge", chosen[1]);
-            byte[] mine = Brain.digest(Brain.MINE, page, bytes(item.toString()), bytes(Stremio.now()));
-            if (mine != null && of == account) session.deliver(mine);
+            byte[] title = page;
+            if (title == null) {
+                // Enough of a title update for the account's state: a film has no episodes to list.
+                title = Stremio.bytes(new JSONObject().put("title",
+                        new JSONObject().put("card", new JSONObject().put("id", id).put("kind", kind))).toString());
+            }
+            byte[] mine = Brain.digest(Brain.MINE, title, bytes(item.toString()), bytes(Stremio.now()));
+            if (of != account) return;
+            if (mine != null) session.deliver(mine);
+            else session.deliver(Stremio.about("unread", id));
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
