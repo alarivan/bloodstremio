@@ -61,6 +61,10 @@ test "ok and back are pressed only on an awake TV with Bloodstremio in front" {
             "  mCurrentFocus=Window{1 u0 appxbloodstremio.tv/x}", "  mCurrentFocus=null"] {
             assert on_a_tv(ok, awake, window) == ""
         }
+        // The last ANR's saved screen comes first: only the live line, after it, counts.
+        let launcher = "  mCurrentFocus=Window{9 u0 com.google.android.apps.tv.launcherx/.home.HomeActivity}"
+        assert on_a_tv(ok, awake, "$ours\n$launcher") == ""
+        assert on_a_tv(ok, awake, "$launcher\n$ours") == "keyevent DPAD_CENTER\npressed\n"
         for power in ["  mWakefulness=Asleep", "  mWakefulness=Dreaming", "  mWakefulness=Dozing"] {
             assert on_a_tv(back, power, ours) == ""
         }

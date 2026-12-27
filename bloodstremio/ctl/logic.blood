@@ -62,8 +62,9 @@ pub fn choose(sources: [bloodstremio.core.Source], addon: str, binge: str) -> Op
 /// come in front between the look and the press that another call to the TV would leave room for.
 pub fn press_command(verb: str, package: str) -> str {
     let key = if verb == "ok" { "DPAD_CENTER" } else { "BACK" }
-    // Not `grep -q`: it leaves early, and `dumpsys` then complains of a broken pipe.
-    "if dumpsys power | grep 'mWakefulness=Awake' >/dev/null && dumpsys window | grep 'mCurrentFocus=.* ${package.replace(".", "\\.")}/' >/dev/null; then input keyevent $key && echo pressed; fi"
+    // Not `grep -q`: it leaves early, and `dumpsys` then complains of a broken pipe. The last focus line is
+    // the live one: before it `dumpsys window` repeats what was in front at the last ANR, kept for hours.
+    "if dumpsys power | grep 'mWakefulness=Awake' >/dev/null && dumpsys window | grep 'mCurrentFocus=' | tail -n 1 | grep ' ${package.replace(".", "\\.")}/' >/dev/null; then input keyevent $key && echo pressed; fi"
 }
 
 /// One argument for the TV's shell.
