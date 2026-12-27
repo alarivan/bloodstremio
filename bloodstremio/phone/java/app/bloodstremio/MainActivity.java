@@ -117,6 +117,13 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         }
     };
 
+    /** The player waits over this screen for the TV to show its video. */
+    private boolean following;
+    private final Runnable follow = () -> {
+        following = false;
+        event("follow");
+    };
+
     /** Unlocking into another app resumes nothing here, and the controls are for the lock screen only. */
     private final BroadcastReceiver unlocked = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -486,6 +493,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         // A newer screen may have taken the player's button over.
         if (PlayerActivity.cast == askTv) PlayerActivity.cast = null;
         event("closing");
+        main.removeCallbacks(follow);
         voice.cancel();
         agent.close();
         link.close();
@@ -550,6 +558,10 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
             tvTitle = playing;
             tvPaused = paused;
             if (locked && changed) onLockScreen();
+            if (!following && frame.getBoolean("awaiting")) {
+                following = true;
+                main.postDelayed(follow, 1000);
+            }
             JSONArray effects = frame.getJSONArray("effects");
             for (int i = 0; i < effects.length(); i++) perform(effects.getJSONObject(i));
         } catch (JSONException bad) {

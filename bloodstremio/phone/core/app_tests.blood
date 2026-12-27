@@ -380,11 +380,97 @@ fn player_told(a: App) -> str {
     out
 }
 
-test "the phone's player hands over only once the TV has taken it" {
+const SHOWN_THERE: str = "{\"awake\":true,\"playing\":{\"id\":\"tt1:1:1\",\"duration\":1000000,\"shown\":true}}"
+
+/// The TV says yes to the player's request, at `ms`.
+fn yes(mut a: App, ms: u64) {
+    a.event(Event { t: "reply", line: "{\"id\":${a.handing},\"ok\":true,\"data\":{}}", ms })
+}
+
+/// The TV answers the status asked last, at `ms`.
+fn there_says(mut a: App, data: str, ms: u64) {
+    a.effects = []
+    a.event(Event { t: "follow", ms })
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":$data}", ms })
+}
+
+test "the phone's player hands over only once the TV shows the video" {
     let a = handing()
     assert !a.on_tv() && player_told(a).is_empty() && sent(a).contains("\"seconds\":90") && sent(a).contains("\"binge\":\"x\"")
-    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{}}" })
-    assert a.on_tv() && player_told(a) == "|" && a.note == "Continuing on BRAVIA"
+    yes(mut a, 1000)
+    assert !a.on_tv() && player_told(a).is_empty() && a.frame().awaiting
+    // Still looking for a source; another video; this one without a length yet; a player behind.
+    for data in [
+        IDLE, "{\"awake\":true,\"playing\":{\"id\":\"tt1:1:2\",\"duration\":1000000}}",
+        "{\"awake\":true,\"playing\":{\"id\":\"tt1:1:1\"}}",
+        "{\"awake\":true,\"playing\":{\"id\":\"tt1:1:1\",\"duration\":1000000,\"shown\":false}}"
+    ] {
+        there_says(mut a, data.clone(), 2000)
+        assert player_told(a).is_empty() && !a.on_tv()
+    }
+    there_says(mut a, SHOWN_THERE, 3000)
+    assert a.on_tv() && player_told(a) == "|" && a.note == "Continuing on BRAVIA" && !a.frame().awaiting
+}
+
+test "a TV that does not show it is called off, and the phone's player stays paused" {
+    let told = "BRAVIA didn't start it. Press Play to watch here.|unsure"
+    let a = handing()
+    yes(mut a, 1000)
+    a.effects = []
+    a.event(Event { t: "follow", ms: 21_000 })
+    assert player_told(a) == told && !a.on_tv()
+    assert sent(a).contains("\"cmd\":\"show\"") && sent(a).contains("\"video\":\"tt1:1:1\"")
+    // The answer to the call-off says nothing over the reason, and nothing more is told.
+    let off = a.next_id - 1
+    a.effects = []
+    a.event(Event { t: "reply", line: "{\"id\":$off,\"ok\":true,\"data\":{}}", ms: 22_000 })
+    a.event(Event { t: "follow", ms: 23_000 })
+    assert a.note.starts_with("BRAVIA didn't start it") && sent(a).is_empty() && player_told(a).is_empty()
+
+    // Asleep instead: at once, with nothing to call off.
+    let b = handing()
+    yes(mut b, 1000)
+    there_says(mut b, "{\"awake\":false}", 2000)
+    assert player_told(b) == told && !sent(b).contains("\"cmd\":\"show\"")
+
+    // Lost on the way: a failed status does not end the wait, or start the phone playing.
+    let c = handing()
+    yes(mut c, 1000)
+    c.effects = []
+    c.event(Event { t: "follow", ms: 2000 })
+    let poll = sent(c)
+    c.effects = []
+    c.event(Event { t: "lost", line: poll, status: "", ms: 3000 })
+    assert player_told(c).is_empty() && c.frame().awaiting
+
+    // Forgotten after the yes: it may be playing there.
+    let d = handing()
+    yes(mut d, 1000)
+    d.event(Event { t: "reply", line: "{\"id\":0,\"ok\":false,\"error\":\"not paired\"}", ms: 2000 })
+    assert player_told(d).ends_with("|unsure")
+
+    let gone = handing()
+    yes(mut gone, 1000)
+    gone.effects = []
+    gone.event(Event { t: "closing" })
+    assert player_told(gone).ends_with("|unsure") && !gone.frame().awaiting
+}
+
+test "while the TV has not shown it, the phone starts nothing else, and a new TV play ends the wait" {
+    let a = handing()
+    yes(mut a, 1000)
+    update(mut a, PITT)
+    a.effects = []
+    press(mut a, "resume", 0)
+    update(mut a, PITT)
+    press(mut a, "episode", 0)
+    answers(mut a, "tt1:1:1", "1080p")
+    press(mut a, "source", 0)
+    assert !asked(a).contains("\"op\":\"play\"") && a.note.contains("Waiting for BRAVIA")
+    press(mut a, "target", 0)
+    a.effects = []
+    press(mut a, "source", 0)
+    assert sent(a).contains("\"cmd\":\"play\"") && player_told(a) == "|" && !a.frame().awaiting
 }
 
 test "a TV that cannot take it leaves playback on this phone and says why" {
@@ -444,6 +530,7 @@ test "an earlier request's failure is not the answer to the player's" {
         a.event(Event { t: "lost", line: poll.clone(), status: status.clone() })
         assert player_told(a).is_empty()
         a.event(Event { t: "reply", line: "{\"id\":$id,\"ok\":true,\"data\":{}}" })
+        there_says(mut a, SHOWN_THERE, 1000)
         assert a.on_tv() && player_told(a) == "|"
     }
 }
@@ -489,7 +576,8 @@ test "a note about the TV goes after a while, on screen or not" {
 
     // Taken while the app was away, and looked at hours later.
     let b = handing()
-    b.event(Event { t: "reply", line: "{\"id\":${b.next_id - 1},\"ok\":true,\"data\":{}}", ms: 1000 })
+    yes(mut b, 1000)
+    there_says(mut b, SHOWN_THERE, 1000)
     b.event(Event { t: "hidden", ms: 2000 })
     assert b.note == "Continuing on BRAVIA"
     b.event(Event { t: "hidden", ms: 7_200_000 })

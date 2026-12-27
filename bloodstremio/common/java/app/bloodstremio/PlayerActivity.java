@@ -106,8 +106,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     /** Forward or back: the switch that leaving the app interrupted, else null. */
     private Boolean interrupted;
     private boolean switchingForward;
-    /** "Asking…", taken away when the answer comes: a toast waits its turn behind another. */
-    private Toast askingNote;
     private long tapped;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -352,13 +350,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             overlay.message(null);
         }
         player.pause();
-        askingNote = Toast.makeText(this, "Asking " + castTo + "…", Toast.LENGTH_SHORT);
-        askingNote.show();
+        // Stays up: the TV takes a moment to show the video, and this one stays paused until it does.
+        overlay.message("Asking " + castTo + "…");
         cast.accept(now);
     }
 
     /**
-     * The TV's answer to "Watch on TV": it took the video ({@code why} is empty), or why not. A TV that
+     * The end of "Watch on TV": the TV shows the video ({@code why} is empty), or why not. A TV that
      * may have taken it all the same leaves this one paused. UI thread.
      */
     static void answered(String why, boolean unsure) {
@@ -370,7 +368,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     }
 
     private void handed(String why, boolean unsure) {
-        if (askingNote != null) askingNote.cancel();
+        overlay.message(null);
         if (why.isEmpty()) {
             finish();
             return;
@@ -452,6 +450,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         skipTo = -1;
         skips = new PlayerSkips();
         overlay.reset(title, type.equals("series"));
+        if (asking) overlay.message("Asking " + castTo + "…");
         if (url.isEmpty()) {
             error = "no url";
             writeState();
@@ -583,7 +582,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             ahead = new Lookup(progress.next);
         }
         // Other messages (an error, "Finding…") keep the screen.
-        if (error == null && !switching) {
+        if (error == null && !switching && !asking) {
             boolean waiting = torrent != null && player.getPlaybackState() == Player.STATE_BUFFERING;
             if (waiting) overlay.message(torrent.status());
             else if (stalling) overlay.message(null);
