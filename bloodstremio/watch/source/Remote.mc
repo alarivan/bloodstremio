@@ -96,17 +96,18 @@ class Remote {
                 :headers => { "Bloodstremio" => _key },
                 :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
             },
-            method(:onAnswer)
+            (new Request(self, _sent)).method(:onAnswer)
         );
     }
 
-    function onAnswer(code as Number, data as Dictionary or String or Null) as Void {
-        if (asking == null) {
+    //! `number` is the request's: one given up on may still be answered, or say it was cancelled, later.
+    function onAnswer(number as Number, code as Number, data as Dictionary or String or Null) as Void {
+        if (asking == null || number != _sent) {
             return;
         }
         if (code == 200 && data instanceof Dictionary) {
             took = System.getTimer() - _sentAt;
-            if (data["ok"] != true) {
+            if (data["ok"] != true && !"play-pause".equals(asking)) {
                 steps = 0;
             }
             finish(data["text"] as String);
@@ -121,7 +122,6 @@ class Remote {
 
     function onLimit() as Void {
         fail("No answer from Bloodstremio on the phone");
-        // Answers at once, to a request that is over by now.
         Communications.cancelAllRequests();
     }
 
@@ -137,5 +137,20 @@ class Remote {
         asking = null;
         answer = text;
         next();
+    }
+}
+
+//! Knows which request an answer is to. Garmin's own `:context` is left out when a request is cancelled.
+class Request {
+    private var _remote as Remote;
+    private var _number as Number;
+
+    function initialize(remote as Remote, number as Number) {
+        _remote = remote;
+        _number = number;
+    }
+
+    function onAnswer(code as Number, data as Dictionary or String or Null) as Void {
+        _remote.onAnswer(_number, code, data);
     }
 }
