@@ -160,21 +160,8 @@ final class Stremio {
             for (int i = 0; i < n; i++) {
                 int at = i;
                 JSONArray group = groups.getJSONArray(i);
-                String[] urls = new String[group.length()];
-                for (int j = 0; j < urls.length; j++) urls[j] = group.getString(j);
                 done.submit(() -> {
-                    // The addon's own type first; its other types only if that comes back empty.
-                    for (String url : urls) {
-                        try {
-                            byte[] answer = Brain.digest(op, Http.get(url), about("id", id), bytes(now()));
-                            if (answer != null) {
-                                answers[at] = answer;
-                                break;
-                            }
-                        } catch (IOException e) {
-                            // Try its next type, then another addon may know it.
-                        }
-                    }
+                    answers[at] = ofAddon(op, group, id);
                     return at;
                 });
             }
@@ -223,25 +210,32 @@ final class Stremio {
             if (groups == null) return null;
             byte[] first = null;
             for (int i = 0; i < groups.length(); i++) {
-                JSONArray group = groups.getJSONArray(i);
-                for (int j = 0; j < group.length(); j++) {
-                    byte[] answer;
-                    try {
-                        answer = Brain.digest(op, Http.get(group.getString(j)), about("id", id), bytes(now()));
-                    } catch (IOException e) {
-                        continue; // another type or addon may know it
-                    }
-                    if (answer == null) continue;
-                    if (lists(answer, video)) return answer;
-                    if (first == null) first = answer;
-                    break; // its own type answered; its other types are not asked
-                }
+                byte[] answer = ofAddon(op, groups.getJSONArray(i), id);
+                if (answer == null) continue;
+                if (lists(answer, video)) return answer;
+                if (first == null) first = answer;
             }
             return first;
         } catch (JSONException e) {
             Log.w(TAG, "meta urls not understood");
             return null;
         }
+    }
+
+    /**
+     * One addon's record, or null: its own type first, its other types only after an empty answer or
+     * a 404. A slow or failing request is not repeated under another type, which may be another title.
+     */
+    private static byte[] ofAddon(int op, JSONArray group, String id) throws JSONException {
+        for (int j = 0; j < group.length(); j++) {
+            try {
+                byte[] answer = Brain.digest(op, Http.get(group.getString(j)), about("id", id), bytes(now()));
+                if (answer != null) return answer;
+            } catch (IOException e) {
+                if (!Http.missing(e)) break;
+            }
+        }
+        return null;
     }
 
     private static boolean lists(byte[] answer, String video) {

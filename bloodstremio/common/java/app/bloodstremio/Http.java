@@ -28,6 +28,11 @@ final class Http {
         return get(url, REPLY);
     }
 
+    /** Whether the failure was the server saying it has no such thing. */
+    static boolean missing(IOException e) {
+        return "status 404".equals(e.getMessage());
+    }
+
     static byte[] get(String url, int limit) throws IOException {
         HttpURLConnection c = open(url);
         // The platform follows redirects only within one scheme; an http addon may send us on to https.

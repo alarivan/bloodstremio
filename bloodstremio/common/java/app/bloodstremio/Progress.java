@@ -175,10 +175,13 @@ final class Progress {
         return update(title);
     }
 
-    /** The page a watched mark goes by, waited for: its positions are the preferred addon's. */
+    /**
+     * The page a watched mark goes by, waited for: its positions are the preferred addon's. One that
+     * does not list the episode (that addon failed for it) gives way to the page that does.
+     */
     private String markUpdate() {
         byte[] page = writePage();
-        return update(page == null ? title : page);
+        return update(page == null || current != null && episode(page, video) == null ? title : page);
     }
 
     private static String update(byte[] page) {
