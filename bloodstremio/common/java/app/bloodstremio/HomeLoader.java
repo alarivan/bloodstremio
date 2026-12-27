@@ -47,8 +47,8 @@ final class HomeLoader {
     private final ExecutorService net = Executors.newCachedThreadPool();
     /** Search catalogs, four at a time as before: many at once was load nobody asked for. */
     private final ExecutorService searchNet = Executors.newFixedThreadPool(4);
-    /** The hero's details, asked ahead: these may wait for each other. */
-    private final ExecutorService hero = Executors.newFixedThreadPool(2);
+    /** The hero's details, asked ahead: these may wait for each other. As many at a time as before. */
+    private final ExecutorService hero = Executors.newFixedThreadPool(4);
     /** For {@code load} alone: a dead addon's catalogs must not make a title wait. */
     private final ExecutorService loads = Executors.newFixedThreadPool(4);
     private final ExecutorService refresher = Executors.newSingleThreadExecutor();
