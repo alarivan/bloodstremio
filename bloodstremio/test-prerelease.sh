@@ -76,7 +76,31 @@ git --git-dir="$tmp/origin" update-ref refs/tags/v21-beta1 refs/heads/stale
 if pre main > "$tmp/output" 2>&1; then echo 'accepted conflicting tag' >&2; exit 1; fi
 grep -Fq 'local and remote refs/tags/v21-beta1 disagree' "$tmp/output"
 
+# GitHub's main is ahead of the local one.
+git --git-dir="$tmp/origin" update-ref refs/heads/main "$trial"
+if pre main > "$tmp/output" 2>&1; then echo "accepted a commit without GitHub's main" >&2; exit 1; fi
+grep -Fq "does not contain GitHub's main" "$tmp/output"
+git --git-dir="$tmp/origin" update-ref refs/heads/main refs/heads/stale
+
+# A full release that stopped after its "Version 21" commit, in either app.
+git --git-dir="$tmp/origin" update-ref -d refs/tags/v21-beta1
+stamp() { # app or phone, number
+    printf '    versionCode = %s\n    versionName = "%s"\n' "$2" "$2" > "bloodstremio/$1/build.gradle.kts"
+    git commit -qm "$1 at $2" "bloodstremio/$1/build.gradle.kts"
+}
+refused() {
+    if pre HEAD > "$tmp/output" 2>&1; then echo "accepted an unfinished release ($1)" >&2; exit 1; fi
+    grep -Fq "bloodstremio/$1/build.gradle.kts in" "$tmp/output"
+    grep -Fq 'is not at versionCode 20' "$tmp/output"
+}
+stamp app 21
+refused app
+stamp app 20
+stamp phone 21
+refused phone
+stamp app 21
+
 LATEST=v21
-rolled=$(pre main)
+rolled=$(pre HEAD)
 printf '%s\n' "$rolled" | grep -Eq '^v22-beta1: .*versionCode 21 on TV and phone'
 echo 'Pre-release allocation, tree isolation, and retry checks passed'

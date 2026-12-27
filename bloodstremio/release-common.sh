@@ -55,5 +55,6 @@ publish_apks() {
     fi
     # TV apps up to version 4 take the last .apk listed: the TV's goes up last, and only then is it public.
     gh release upload "$tag" "$out/$tv_apk" -R "$repo" --clobber
-    gh release edit "$tag" -R "$repo" --draft=false "$latest_flag"
+    # A draft carried on from an earlier run takes this run's notes.
+    gh release edit "$tag" -R "$repo" --draft=false "$latest_flag" --notes "$notes"
 }

@@ -11,6 +11,10 @@ if [ "${1:-}" = --dry-run ]; then dry_run=true; shift; fi
 source=$(git rev-parse --verify --end-of-options "$1^{commit}")
 notes=$2
 git merge-base --is-ancestor refs/heads/main "$source" || fail "$source does not contain main"
+# The local main may be behind. A commit of GitHub's that is unknown here is not in the source either.
+remote_main=$(git ls-remote origin refs/heads/main | cut -f1)
+[ -n "$remote_main" ] && git merge-base --is-ancestor "$remote_main" "$source" 2>/dev/null ||
+    fail "$source does not contain GitHub's main"
 
 if ! $dry_run; then
     # Two runs at once would take the same number.
@@ -70,9 +74,11 @@ tree=$(
     edits=$(version_edits "$code" "${tag#v}")
     for file in "bloodstremio/$gradle" "bloodstremio/$phone"; do
         git show "$source:$file" > "$tmp/original"
+        # Another number is a full release that was started and not finished.
+        grep -Eq "^[[:space:]]*versionCode = $code$" "$tmp/original" ||
+            fail "$file in $source is not at versionCode $code, the last release's: finish that release first"
         sed "$edits" "$tmp/original" > "$tmp/stamped"
-        grep -Eq "^[[:space:]]*versionCode = $code$" "$tmp/stamped" &&
-            grep -Eq "^[[:space:]]*versionName = \"${tag#v}\"$" "$tmp/stamped" || fail "could not stamp $file"
+        grep -Eq "^[[:space:]]*versionName = \"${tag#v}\"$" "$tmp/stamped" || fail "could not stamp $file"
         blob=$(git hash-object -w "$tmp/stamped")
         git update-index --cacheinfo "100644,$blob,$file"
     done
