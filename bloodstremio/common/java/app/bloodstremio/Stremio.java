@@ -15,10 +15,14 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Future;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -30,6 +34,10 @@ final class Stremio {
     static final String API = "https://api.strem.io/api/";
 
     private static volatile byte[] plan;
+    /** Meta addons are asked here: a dead one holds a thread until it times out, and nothing else. */
+    private static final ExecutorService asking = Executors.newCachedThreadPool();
+    /** How long an earlier meta addon still has once a later one has answered, with and without the video. */
+    private static final long GRACE_NS = 1_000_000_000L, OTHER_NS = 4_000_000_000L;
 
     private Stremio() {}
 
@@ -128,30 +136,69 @@ final class Stremio {
     /**
      * A title's record through the account's meta addons: op META_CARD or TITLE; null when none
      * knows it. Addons number episodes differently, so one listing {@code video} (the one the
-     * account or the player is at) wins over an earlier one that does not.
+     * account or the player is at) wins over an earlier one that does not. All are asked at once,
+     * and a slow one is not waited for long after another has answered.
      */
     static byte[] meta(Context context, int op, String kind, String id, String video) {
         byte[] p = plan(context);
         if (p == null) return null;
         byte[] urls = Brain.digest(Brain.META_URLS, p, about("kind", kind, "id", id), null);
         if (urls == null) return null;
-        byte[] first = null;
         try {
             JSONArray list = new JSONArray(text(urls));
-            for (int i = 0; i < list.length(); i++) {
+            int n = list.length();
+            byte[][] answers = new byte[n][];
+            boolean[] in = new boolean[n];
+            CompletionService<Integer> done = new ExecutorCompletionService<>(asking);
+            for (int i = 0; i < n; i++) {
+                int at = i;
+                String url = list.getString(i);
+                done.submit(() -> {
+                    try {
+                        answers[at] = Brain.digest(op, Http.get(url), about("id", id), bytes(now()));
+                    } catch (IOException e) {
+                        // Another addon may know it.
+                    }
+                    return at;
+                });
+            }
+            long until = 0;
+            for (int left = n; left > 0; left--) {
+                Future<Integer> next = until == 0 ? done.take() : done.poll(until - System.nanoTime(), TimeUnit.NANOSECONDS);
+                if (next == null) break;
                 try {
-                    byte[] answer = Brain.digest(op, Http.get(list.getString(i)), about("id", id), null);
-                    if (answer == null) continue;
-                    if (video.isEmpty() || text(answer).contains("\"" + video + "\"")) return answer;
-                    if (first == null) first = answer;
-                } catch (IOException e) {
-                    // The next addon may know it.
+                    in[next.get()] = true;
+                } catch (ExecutionException e) {
+                    Log.w(TAG, "meta not understood: " + e.getCause().getClass().getSimpleName());
+                }
+                boolean waiting = false;
+                for (int i = 0; i < n; i++) {
+                    if (!in[i]) waiting = true;
+                    else if (answers[i] != null) {
+                        boolean lists = lists(answers[i], video);
+                        if (lists && !waiting) return answers[i];
+                        long by = System.nanoTime() + (lists ? GRACE_NS : OTHER_NS);
+                        if (until == 0 || by - until < 0) until = by;
+                    }
                 }
             }
+            byte[] first = null;
+            for (int i = 0; i < n; i++) {
+                if (!in[i] || answers[i] == null) continue;
+                if (lists(answers[i], video)) return answers[i];
+                if (first == null) first = answers[i];
+            }
+            return first;
         } catch (JSONException e) {
             Log.w(TAG, "meta urls not understood");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-        return first;
+        return null;
+    }
+
+    private static boolean lists(byte[] answer, String video) {
+        return video.isEmpty() || text(answer).contains("\"" + video + "\"");
     }
 
     /** The replies to `urls`, fetched together, as one JSON array; a failed one is left out. */
@@ -181,20 +228,26 @@ final class Stremio {
         return all.toByteArray();
     }
 
-    /** Asks every stream addon at once; each answer goes to `to` as an update, failed ones empty. */
-    static void sources(Context context, String kind, String video, boolean links, ExecutorService pool, Consumer<byte[]> to) {
+    /**
+     * Asks every stream addon at once, or with {@code only} those of that id; each answer goes to
+     * `to` as an update, failed ones empty. Returns how many were asked.
+     */
+    static int sources(Context context, String kind, String video, boolean links, String only, ExecutorService pool,
+            Consumer<byte[]> to) {
+        int asked = 0;
         byte[] p = plan(context);
         byte[] found = p == null ? null : Brain.digest(Brain.STREAM_ADDONS, p, about("kind", kind, "video", video), null);
         try {
             JSONArray addons = found == null ? new JSONArray() : new JSONArray(text(found));
             int total = addons.length();
             if (total == 0) {
-                to.accept(bytes(new JSONObject().put("sources",
+                if (only == null) to.accept(bytes(new JSONObject().put("sources",
                         new JSONObject().put("video", video).put("rank", 0).put("total", 0)).toString()));
-                return;
+                return 0;
             }
             for (int i = 0; i < total; i++) {
                 JSONObject a = addons.getJSONObject(i);
+                if (only != null && !only.equals(a.optString("id"))) continue;
                 byte[] which = about("addon", a.optString("id"), "name", a.optString("name"), "video", video,
                         "rank", i, "total", total, "links", links || Options.get(context, "links").equals("on"),
                         "torrents", !Options.get(context, "torrents").equals("off"));
@@ -208,11 +261,13 @@ final class Stremio {
                     }
                     to.accept(batch != null ? batch : Brain.digest(Brain.SOURCES, bytes("{}"), which, null));
                 });
+                asked++;
             }
         } catch (JSONException e) {
             Log.w(TAG, "stream addons not understood");
         } catch (RejectedExecutionException e) {
             // The caller closed meanwhile.
         }
+        return asked;
     }
 }

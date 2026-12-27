@@ -84,6 +84,10 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private static final long COUNTDOWN_MS = 10_000;
     /** Where the countdown starts when nobody knows where the credits do. */
     private static final long NEAR_END_MS = 15_000;
+    /** How long a switch waits for its source's addon before the title screen offers the others. */
+    private static final long FIND_MS = 8_000;
+    /** How old an answer asked ahead may be before it is asked again. */
+    private static final long AHEAD_MS = 20 * 60_000;
 
     /** The phone's paired TV, offered in the player; empty without one. UI thread. */
     static String castTo = "";
@@ -97,8 +101,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private boolean askedPlaying;
     /** The TV was asked and has not said no: loading does not start the video, in a remade player either. */
     private boolean held;
-    /** Which next or previous episode lookup is the live one. */
-    private int lookups;
+    /** The next episode's source, asked for while this one plays; and the one a switch waits on. */
+    private Lookup ahead, wanted;
+    /** Forward or back: the switch that leaving the app interrupted, else null. */
+    private Boolean interrupted;
+    private boolean switchingForward;
     /** "Asking…", taken away when the answer comes: a toast waits its turn behind another. */
     private Toast askingNote;
     private long tapped;
@@ -135,6 +142,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         countEnd = 0;
         counting = false;
         playEpisode(true);
+    };
+    private final Runnable giveUp = () -> {
+        if (switching) choose(wanted);
     };
     private final ExecutorService net = Executors.newCachedThreadPool();
 
@@ -430,6 +440,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         binge = text(intent, "binge");
         error = null;
         switching = false;
+        ahead = wanted = null;
+        interrupted = null;
+        main.removeCallbacks(giveUp);
         main.removeCallbacks(countdownDone);
         counting = cancelled = offering = false;
         skipped = 0;
@@ -482,8 +495,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         if (torrent == null) {
             player.stop();
             error = refused != null ? refused : "bad torrent link";
-            overlay.message(title + "\n" + (refused != null ? refused : "This torrent link can't be read.")
-                    + "\nPress Back to pick another source.");
+            fail(refused != null ? refused : "This torrent link can't be read.");
             writeState();
             return false;
         }
@@ -562,8 +574,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             closeTorrent();
             stalling = false;
             error = Torrent.VPN_LOST;
-            overlay.message(title + "\n" + error + "\nPress Back to pick another source.");
+            fail(error);
             writeState();
+        }
+        // Asked while this episode plays, so that the switch does not wait.
+        if (!switching && progress != null && progress.next != null && player.isPlaying()
+                && (ahead == null || !ahead.fresh(progress.next))) {
+            ahead = new Lookup(progress.next);
         }
         // Other messages (an error, "Finding…") keep the screen.
         if (error == null && !switching) {
@@ -601,6 +618,49 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         tick();
     }
 
+    /**
+     * The same release of another episode, as this one's addon answers. Only that addon can have it,
+     * so no other is asked or waited for.
+     */
+    private final class Lookup {
+        final Progress.Episode episode;
+        private final long asked = SystemClock.elapsedRealtime();
+        /** Where the release is, once offered. */
+        String url;
+        /** Answers still to come. */
+        int owed;
+
+        Lookup(Progress.Episode episode) {
+            this.episode = episode;
+            if (binge.isEmpty()) return;
+            String wantAddon = addon, wantBinge = binge;
+            owed = Stremio.sources(PlayerActivity.this, type, episode.video, false, wantAddon, net,
+                    batch -> main.post(() -> take(batch, wantAddon, wantBinge)));
+        }
+
+        private void take(byte[] batch, String wantAddon, String wantBinge) {
+            owed--;
+            try {
+                JSONArray list = batch == null ? null
+                        : new JSONObject(Stremio.text(batch)).getJSONObject("sources").optJSONArray("list");
+                for (int i = 0; url == null && list != null && i < list.length(); i++) {
+                    JSONObject source = list.getJSONObject(i);
+                    if (source.optString("addon").equals(wantAddon) && source.optString("binge").equals(wantBinge)) {
+                        url = source.getString("url");
+                    }
+                }
+            } catch (JSONException e) {
+                Log.w(TAG, "sources not understood");
+            }
+            if (switching && wanted == this) advance();
+        }
+
+        /** Whether this still answers for {@code of}. */
+        boolean fresh(Progress.Episode of) {
+            return episode.video.equals(of.video) && SystemClock.elapsedRealtime() - asked < AHEAD_MS;
+        }
+    }
+
     /** The next or previous episode from the same release; without it, the title screen's sources. */
     private void playEpisode(boolean forward) {
         if (switching || asking) return;
@@ -609,39 +669,33 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         // Asked for here, so it starts.
         held = false;
         switching = true;
-        int lookup = ++lookups;
+        switchingForward = forward;
+        // Asked again if it failed: the addon may answer now.
+        wanted = ahead != null && ahead.fresh(next) && (ahead.url != null || ahead.owed > 0) ? ahead : new Lookup(next);
         tick();
         overlay.message("Finding " + next.tag + "…");
-        String wantAddon = addon, wantBinge = binge, series = meta, kind = type, shownName = title;
-        List<JSONObject> found = new ArrayList<>();
-        Stremio.sources(this, kind, next.video, false, net, batch -> main.post(() -> {
-            if (!switching || lookup != lookups || !series.equals(meta) || batch == null) return;
-            try {
-                JSONObject b = new JSONObject(Stremio.text(batch)).getJSONObject("sources");
-                JSONArray list = b.optJSONArray("list");
-                for (int i = 0; list != null && i < list.length(); i++) {
-                    JSONObject source = list.getJSONObject(i);
-                    if (!wantBinge.isEmpty() && source.optString("addon").equals(wantAddon)
-                            && source.optString("binge").equals(wantBinge)) {
-                        String label = shownName.replaceAll(" S\\d+E\\d+$", "") + " " + next.tag;
-                        load(new Intent().putExtra("url", source.getString("url")).putExtra("title", label)
-                                .putExtra("id", next.video).putExtra("meta", series).putExtra("type", kind)
-                                .putExtra("addon", wantAddon).putExtra("binge", wantBinge));
-                        return;
-                    }
-                }
-                found.add(b);
-                // Every addon answered and none has it: the viewer chooses.
-                if (found.size() >= b.optInt("total")) {
-                    Session.pending = Stremio.about("open", new JSONObject().put("id", series).put("kind", kind)
-                            .put("video", next.video));
-                    startActivity(getPackageManager().getLaunchIntentForPackage(getPackageName()));
-                    finish();
-                }
-            } catch (JSONException e) {
-                Log.w(TAG, "sources not understood");
-            }
-        }));
+        main.removeCallbacks(giveUp);
+        main.postDelayed(giveUp, FIND_MS);
+        advance();
+    }
+
+    /** Plays what the switch waits for, or gives up on it once its addon has nothing more to say. */
+    private void advance() {
+        if (wanted.url != null) {
+            String label = title.replaceAll(" S\\d+E\\d+$", "") + " " + wanted.episode.tag;
+            load(new Intent().putExtra("url", wanted.url).putExtra("title", label)
+                    .putExtra("id", wanted.episode.video).putExtra("meta", meta).putExtra("type", type)
+                    .putExtra("addon", addon).putExtra("binge", binge));
+        } else if (wanted.owed == 0) choose(wanted);
+    }
+
+    /** The release is not to be had: the viewer chooses, on the title screen. */
+    private void choose(Lookup lookup) {
+        switching = false;
+        main.removeCallbacks(giveUp);
+        Session.pending = Stremio.about("open", Stremio.object("id", meta, "kind", type, "video", lookup.episode.video));
+        startActivity(getPackageManager().getLaunchIntentForPackage(getPackageName()));
+        finish();
     }
 
     /**
@@ -957,8 +1011,14 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         // Nothing more is downloaded or shared behind an error.
         stalling = false;
         closeTorrent();
-        overlay.message(title + "\n" + why + "\nPress Back to pick another source.");
+        fail(why);
         writeState();
+    }
+
+    /** Why this video will not play, kept on screen; a switch under way keeps its note above it. */
+    private void fail(String why) {
+        overlay.fail(title + "\n" + why + "\nPress Back to pick another source.");
+        if (!switching) overlay.message(null);
     }
 
     /** What went wrong, for someone who does not read error codes (they are in the log). */
@@ -998,7 +1058,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                     error = "unsupported " + missing + " " + group.getTrackFormat(0).sampleMimeType;
                 }
             }
-            overlay.message(title + "\nThis TV cannot play the " + missing + " format");
+            overlay.fail(title + "\nThis TV cannot play the " + missing + " format");
+            if (!switching) overlay.message(null);
             writeState();
         }
     }
@@ -1041,12 +1102,27 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         } else if (torrent == null && url.startsWith("torrent:")) {
             // Stopping closed the torrent: the same one again, from where it was.
             error = null;
+            overlay.fail(null);
             overlay.message(null);
             if (open(player.getCurrentPosition())) {
                 chooseTracks();
                 player.prepare();
             }
         }
+        if (interrupted != null) {
+            boolean forward = interrupted;
+            interrupted = null;
+            playEpisode(forward);
+        }
+    }
+
+    /** The screen behind shows what was watched last, not what the player was opened with. */
+    @Override protected void onPause() {
+        super.onPause();
+        // Not over a title the player is about to open itself.
+        if (!isFinishing() || meta.isEmpty() || Session.current == null || Session.pending != null) return;
+        Session.current.deliver(Stremio.about("played", Stremio.object("id", meta, "video", id,
+                "position", Math.max(0, player.getCurrentPosition()), "duration", duration())));
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -1067,8 +1143,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     @Override protected void onStop() {
         started = false;
         main.removeCallbacks(heartbeat);
-        // An episode still being looked up must not start unseen.
-        switching = false;
+        // An episode still being looked up must not start unseen: coming back takes it up.
+        if (switching) {
+            switching = false;
+            interrupted = switchingForward;
+            main.removeCallbacks(giveUp);
+            overlay.message(null);
+        }
         player.pause();
         writeState();
         // Home may be all the viewer presses: what was watched must be saved now.

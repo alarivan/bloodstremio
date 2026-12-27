@@ -72,6 +72,8 @@ final class PlayerOverlay extends View {
     private final List<Choice> choices = new ArrayList<>();
     private String title = "", episode = "", minutes = "", times = "";
     private String subtitles = "Off", audio = "Audio", message;
+    /** Why the video will not play: stays, whatever else comes and goes. */
+    private String failure;
     /** The skip button ("Skip intro"), or with `upNext` the next episode's offer. null: none. */
     private String action, upNext;
     private boolean series, previous, next, playing, visible, panel, touched, counting;
@@ -120,7 +122,7 @@ final class PlayerOverlay extends View {
     void reset(String name, boolean isSeries) {
         removeCallbacks(timeout);
         visible = panel = previous = next = false;
-        action = upNext = message = null;
+        action = upNext = message = failure = null;
         barTime = panelTime = 0;
         Matcher match = EPISODE.matcher(name);
         boolean tagged = match.matches();
@@ -141,7 +143,8 @@ final class PlayerOverlay extends View {
         fraction = duration > 0 ? Math.min(1, (float) pos / duration) : 0;
         buffered = duration > 0 ? Math.min(1, (float) player.getBufferedPosition() / duration) : 0;
         times = duration > 0 ? clock(pos) + "   /   " + clock(duration) : clock(pos);
-        minutes = duration > 0 ? (Math.max(0, duration - pos) / 60000) + " min left" : "";
+        // Rounded up: "0 min left" only at the end.
+        minutes = duration > 0 ? (Math.max(0, duration - pos) + 59_999) / 60_000 + " min left" : "";
         invalidate();
     }
 
@@ -173,6 +176,7 @@ final class PlayerOverlay extends View {
     }
 
     void message(String say) { message = say; invalidate(); }
+    void fail(String why) { failure = why; invalidate(); }
     boolean controls() { return visible; }
     boolean picking() { return panel; }
     int focus() { return focus; }
@@ -441,8 +445,9 @@ final class PlayerOverlay extends View {
             drawPanel(c);
             c.restore();
         }
-        if (message != null) {
-            String[] lines = message.split("\n");
+        String say = message != null ? message : failure;
+        if (say != null) {
+            String[] lines = say.split("\n");
             float tall = 32 + lines.length * 21, top = (H - tall) / 2;
             rect(c, W / 2 - 300, top, 600, tall, 12, 0xf0141419);
             for (int i = 0; i < lines.length; i++) label(c, lines[i], W / 2, top + 14 + i * 21, 16, WHITE, Paint.Align.CENTER, 560);

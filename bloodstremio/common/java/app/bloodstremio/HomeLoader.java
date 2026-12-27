@@ -43,7 +43,10 @@ final class HomeLoader {
     private final Session session;
     private final Activity screen;
     private final File cache;
-    private final ExecutorService net = Executors.newFixedThreadPool(4);
+    /** What the viewer asked for, never queued behind a slow addon's earlier request. */
+    private final ExecutorService net = Executors.newCachedThreadPool();
+    /** The hero's details, asked ahead: these may wait for each other. */
+    private final ExecutorService hero = Executors.newFixedThreadPool(2);
     /** For {@code load} alone: a dead addon's catalogs must not make a title wait. */
     private final ExecutorService loads = Executors.newFixedThreadPool(4);
     private final ExecutorService refresher = Executors.newSingleThreadExecutor();
@@ -52,6 +55,8 @@ final class HomeLoader {
     private static final ExecutorService writer = Executors.newSingleThreadExecutor();
     /** Held over every write of an account's data and over clearing it, so a late answer cannot bring it back. */
     private static final Object DISK = new Object();
+    /** Writes the cache in the order shown; a slow refresh must not keep a title's page from the player. */
+    private static final ExecutorService disk = Executors.newSingleThreadExecutor();
     /** Counts account changes; only the UI thread adds to it. */
     private static volatile int account;
     /** UI thread only. */
@@ -143,6 +148,7 @@ final class HomeLoader {
     void close() {
         closed = true;
         net.shutdownNow();
+        hero.shutdownNow();
         loads.shutdownNow();
         refresher.shutdownNow();
         finder.shutdownNow();
@@ -273,7 +279,7 @@ final class HomeLoader {
             case "sources":
                 int of = account;
                 boolean links = e.optString("label").equals("links");
-                net.execute(() -> Stremio.sources(screen, kind, video, links, net, batch -> {
+                net.execute(() -> Stremio.sources(screen, kind, video, links, null, net, batch -> {
                     if (of == account) session.deliver(batch);
                 }));
                 break;
@@ -339,7 +345,7 @@ final class HomeLoader {
     /** Fetches what the hero shows of a title. */
     private void meta(String kind, String id) {
         int of = account;
-        net.execute(() -> {
+        hero.execute(() -> {
             byte[] card = Stremio.meta(screen, Brain.META_CARD, kind, id, "");
             if (card != null) keep("meta-" + Http.name(id), card, of);
         });
@@ -355,7 +361,7 @@ final class HomeLoader {
         // Asked again while still waiting (back from the player), an older answer must not come last.
         int turn = asked.merge(id, 1, Integer::sum);
         net.execute(() -> {
-            File cached = new File(cache, "title-" + Http.name(id));
+            File cached = titleFile(screen, id);
             byte[] shown = null;
             try {
                 shown = Http.read(cached);
@@ -365,15 +371,23 @@ final class HomeLoader {
             }
             JSONObject item;
             String video = "";
+            long offset = 0;
             try {
                 item = new JSONObject(Stremio.text(Stremio.library(key, id)));
                 JSONArray result = item.getJSONArray("result");
                 JSONObject state = result.length() > 0 ? result.getJSONObject(0).optJSONObject("state") : null;
                 // Android's optString reads a JSON null as "null".
                 if (state != null && !state.isNull("video_id")) video = state.optString("video_id");
+                if (state != null) offset = state.optLong("timeOffset");
             } catch (IOException | JSONException e) {
                 Log.w(TAG, "title state not fetched: " + e.getClass().getSimpleName());
                 item = null;
+            }
+            // A film, or an episode part-way through that the cached page lists: nothing a newer page
+            // could say changes what plays, so it does not wait for one.
+            if (shown != null && item != null && asked.get(id) == turn
+                    && (kind.equals("movie") || offset > 0 && Stremio.text(shown).contains("\"" + video + "\""))) {
+                mine(item, shown, id, of);
             }
             byte[] fresh = Stremio.meta(screen, Brain.TITLE, kind, id, video);
             if (fresh != null) keep(cached.getName(), fresh, of);
@@ -387,7 +401,7 @@ final class HomeLoader {
         try {
             String[] chosen = Account.choice(screen, id);
             item.put("addon", chosen[0]).put("binge", chosen[1]);
-            byte[] mine = Brain.digest(Brain.MINE, page, bytes(item.toString()), null);
+            byte[] mine = Brain.digest(Brain.MINE, page, bytes(item.toString()), bytes(Stremio.now()));
             if (mine != null && of == account) session.deliver(mine);
         } catch (JSONException e) {
             throw new IllegalStateException(e);
@@ -471,8 +485,13 @@ final class HomeLoader {
         screen.runOnUiThread(() -> {
             if (of != account || closed) return;
             session.deliver(update);
-            refresher.execute(() -> write(name, update, of));
+            disk.execute(() -> write(name, update, of));
         });
+    }
+
+    /** Where a title's page is cached: the player reads it too. */
+    static File titleFile(Context context, String id) {
+        return new File(context.getFilesDir(), "home/title-" + Http.name(id));
     }
 
     private void write(String name, byte[] data, int of) {
