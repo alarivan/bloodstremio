@@ -15,7 +15,8 @@ class WatchApp extends Application.AppBase {
         var remote = new Remote();
         var listener = new Listener(remote);
         _listener = listener;
-        return [new RemoteView(remote, listener), new RemoteDelegate(remote, listener)];
+        var view = new RemoteView(remote, listener);
+        return [view, new RemoteDelegate(remote, view, listener)];
     }
 
     //! Newer watches (not the Forerunner 265) say when the system hides the whole app; on every watch
@@ -42,16 +43,19 @@ class WatchApp extends Application.AppBase {
     }
 }
 
-//! A tap or the action button plays and pauses; a swipe up or the UP button is louder, down is quieter.
-//! A swipe up is Garmin's "next page", as the DOWN button is, so those two are told apart here.
-//! Holding UP opens the setting.
+//! A tap in the middle or the action button plays and pauses; a tap on plus, a swipe up or the UP button
+//! is louder; minus, down is quieter. Holding UP opens the setting. A swipe up is Garmin's "next page", as
+//! the DOWN button is, so those two are told apart here; `onSelect` is left alone, so that a tap comes
+//! with its place.
 class RemoteDelegate extends WatchUi.BehaviorDelegate {
     private var _remote as Remote;
+    private var _view as RemoteView;
     private var _listener as Listener;
 
-    function initialize(remote as Remote, listener as Listener) {
+    function initialize(remote as Remote, view as RemoteView, listener as Listener) {
         BehaviorDelegate.initialize();
         _remote = remote;
+        _view = view;
         _listener = listener;
     }
 
@@ -60,8 +64,13 @@ class RemoteDelegate extends WatchUi.BehaviorDelegate {
         return true;
     }
 
-    function onSelect() as Boolean {
-        _remote.press();
+    function onTap(event as ClickEvent) as Boolean {
+        var way = _view.controlAt(event.getCoordinates()[1]);
+        if (way == 0) {
+            _remote.press();
+        } else {
+            _remote.turn(way);
+        }
         return true;
     }
 
@@ -72,6 +81,10 @@ class RemoteDelegate extends WatchUi.BehaviorDelegate {
 
     function onKey(event as KeyEvent) as Boolean {
         var key = event.getKey();
+        if (key == WatchUi.KEY_ENTER) {
+            _remote.press();
+            return true;
+        }
         return turn(key == WatchUi.KEY_UP, key == WatchUi.KEY_DOWN);
     }
 

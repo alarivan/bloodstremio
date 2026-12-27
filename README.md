@@ -95,12 +95,12 @@ and the TV stops. The phone and the TV must be signed in to the same Stremio acc
 With Garmin Connect on the phone and a TV paired, turn on **Settings → Garmin watch** on the phone. A
 notification stays while it is on. It works with the phone locked, and starts again by itself after the phone
 restarts or the app is updated. The watch app is not in Garmin's store: [build it](#for-developers) and copy it to
-`GARMIN/Apps` on the watch over USB. Open it on the watch: plus is louder, minus quieter, and the middle shows
-whether the film plays or is paused.
+`GARMIN/Apps` on the watch over USB. Open it on the watch: plus is louder,
+minus quieter, and the middle shows whether the film plays or is paused.
 
-- **Tap** the screen, or press the watch's action button, to play or pause. Only a film that is on the TV's screen
+- **Tap the middle**, or press the watch's action button, to play or pause. Only a film that is on the TV's screen
   pauses or resumes; to resume, the TV's app has to be newer than version 17.
-- **Swipe up** for louder and **down** for quieter, one step each, or press UP and DOWN. The volume works whenever the
+- **Tap plus or minus**, swipe up or down, or press UP and DOWN for louder and quieter, one step each. The volume works whenever the
   TV is on, also in other apps.
 - **Fist bump** (off until you turn it on): hold UP, then tap or press START. With it on, rest your arm and bump
   your fist forward three times quickly to play or pause. It listens only while the app's screen is in front, and

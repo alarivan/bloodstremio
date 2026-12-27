@@ -1,9 +1,11 @@
 import Toybox.Graphics;
 import Toybox.Lang;
+import Toybox.System;
 import Toybox.WatchUi;
 
-//! Louder, play and pause, quieter, one above the other, each where it is swiped or tapped. A faint pill
-//! is behind the one that acted last. Sizes are those of a 416 pixel screen, scaled to this one.
+//! Louder, play and pause, quieter, one above the other, each where it is tapped. A faint pill
+//! is behind the one that acted last, red once the TV did it. Sizes are those of a 416 pixel screen, scaled
+//! to this one.
 class RemoteView extends WatchUi.View {
     private var _remote as Remote;
     private var _listener as Listener;
@@ -21,6 +23,17 @@ class RemoteView extends WatchUi.View {
     //! Something is over the view, or it closes. A screen that only dims does not call this.
     function onHide() as Void {
         _listener.shown(false);
+    }
+
+    //! What a tap this far down the screen is on: louder (1), quieter (-1), or play and pause (0). Where
+    //! a message shows, only the signs themselves change the volume.
+    function controlAt(y as Number) as Number {
+        var message = _remote.error != null && _remote.asking == null;
+        var u = System.getDeviceSettings().screenWidth / 416.0;
+        if (y < (message ? 96 : 150) * u) {
+            return 1;
+        }
+        return y > (message ? 316 : 266) * u ? -1 : 0;
     }
 
     function onUpdate(dc as Dc) as Void {
@@ -43,7 +56,7 @@ class RemoteView extends WatchUi.View {
             draw.pill(y, 124 + 26 * waiting, 80);
         }
         var x = 208 - (waiting > 0 ? waiting * 10 + 4 : 0);
-        draw.color(live ? Draw.RED : Draw.WHITE);
+        draw.color(live && _remote.asking == null ? Draw.RED : Draw.WHITE);
         if (way > 0) {
             draw.plus(x, y, 40);
         } else {
@@ -55,7 +68,7 @@ class RemoteView extends WatchUi.View {
 
     //! What the phone last said the film does; both while it has not.
     private function middle(draw as Draw) as Void {
-        if ("play-pause".equals(_remote.asking)) {
+        if (_remote.queued || "play-pause".equals(_remote.asking)) {
             draw.pill(208, 170, 116);
             draw.color(Draw.WHITE);
             draw.dots(184, 208, 3, 6, 24);

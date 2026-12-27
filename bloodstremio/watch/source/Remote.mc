@@ -16,7 +16,8 @@ class Remote {
     private const LIMIT_MS = 20000;
     // Volume steps that may still follow, so many swipes do not run on for long.
     private const MOST_STEPS = 5;
-    // A bump and a tap or swipe this close together are one wish, not two commands.
+    // A bump and a tap on play and pause (or START) this close together are one wish, not two commands.
+    // The volume is a wish of its own: nothing holds it back, and it holds nothing back.
     private const TAP_AFTER_BUMP_MS = 1500;
     private const BUMP_AFTER_TOUCH_MS = 2000;
 
@@ -31,7 +32,11 @@ class Remote {
     //! Volume steps still to ask for, up or (below zero) down.
     var steps as Number = 0;
 
-    private var _press as Boolean = false;
+    //! A play or pause not sent yet: a volume step is on its way.
+    var queued as Boolean = false;
+
+    // The play or pause waiting or on its way is a bump's: if it comes to nothing, a tap need not wait.
+    private var _byBump as Boolean = false;
     private var _touchedAt as Number? = null;
     private var _bumpedAt as Number? = null;
     private var _sent as Number = 0;
@@ -66,7 +71,7 @@ class Remote {
             return;
         }
         _touchedAt = now;
-        playPause();
+        playPause(false);
     }
 
     //! A fist bump: what a tap does.
@@ -76,24 +81,24 @@ class Remote {
         if (touched != null && now - touched < BUMP_AFTER_TOUCH_MS) {
             return;
         }
-        if (playPause()) {
-            _bumpedAt = now;
-        }
+        playPause(true);
     }
 
     //! Plays or pauses. Asked again before the first has its answer it would undo it, so that does nothing.
-    private function playPause() as Boolean {
-        if (_press || "play-pause".equals(asking)) {
-            return false;
+    private function playPause(byBump as Boolean) as Void {
+        if (queued || "play-pause".equals(asking)) {
+            return;
         }
-        _press = true;
+        queued = true;
+        _byBump = byBump;
+        if (byBump) {
+            _bumpedAt = System.getTimer();
+        }
         next();
-        return true;
     }
 
     //! One step louder (1) or quieter (-1).
     function turn(way as Number) as Void {
-        _touchedAt = System.getTimer();
         if (steps * way < MOST_STEPS) {
             steps += way;
         }
@@ -102,8 +107,8 @@ class Remote {
 
     private function next() as Void {
         if (asking == null) {
-            if (_press) {
-                _press = false;
+            if (queued) {
+                queued = false;
                 send("play-pause");
             } else if (steps != 0) {
                 var up = steps > 0;
@@ -149,6 +154,8 @@ class Remote {
                 refused(text);
                 if (!"play-pause".equals(asking)) {
                     steps = 0;
+                } else if (_byBump) {
+                    _bumpedAt = null;
                 }
             }
             finish();
@@ -168,8 +175,11 @@ class Remote {
 
     //! The phone did not get to it, so what waits behind it would come too late.
     private function fail(text as String) as Void {
+        if (_byBump && (queued || "play-pause".equals(asking))) {
+            _bumpedAt = null;
+        }
         steps = 0;
-        _press = false;
+        queued = false;
         refused(text);
         finish();
     }

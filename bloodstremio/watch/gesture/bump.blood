@@ -83,7 +83,7 @@ fn settle(mut b: Bump, now: i32, x: i32, y: i32, z: i32) {
     b.since = now
 }
 
-/// Notes when the arm last lay still, whichever way it lay.
+/// Notes when the arm last lay still, whichever way it lay, and forgets the swings before that.
 fn rest(mut b: Bump, now: i32, x: i32, y: i32, z: i32) {
     b.x_low = std.num.min(b.x_low, x)
     b.x_high = std.num.max(b.x_high, x)
@@ -96,6 +96,11 @@ fn rest(mut b: Bump, now: i32, x: i32, y: i32, z: i32) {
     } else if now.wrapping_sub(b.since) >= LAIN {
         b.lain = true
         b.still = now
+        // What moved before the arm came to rest is over: a swing is counted from here.
+        b.way = 0
+        b.low = x
+        b.high = x
+        b.swings = 0
     }
 }
 

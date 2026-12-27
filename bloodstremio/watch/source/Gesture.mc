@@ -209,6 +209,10 @@ module Gesture {
             if (((s1 - s0[7]) >= 200)) {
                 s0[8] = true;
                 s0[9] = s1;
+                s0[12] = 0;
+                s0[13] = s2;
+                s0[14] = s2;
+                s0[15] = 0;
             }
         }
         return null;
@@ -232,7 +236,7 @@ module Gesture {
             s0[14] = s6;
             var r7 = s0[14];
             var r9 = r7 - s1;
-            if (((r7 ^ s1) & (r7 ^ r9)) < 0) { b_trap("integer_overflow", 106); }
+            if (((r7 ^ s1) & (r7 ^ r9)) < 0) { b_trap("integer_overflow", 111); }
             if ((r9 >= 1300)) {
                 s0[12] = (-1);
                 s0[13] = s1;
@@ -250,7 +254,7 @@ module Gesture {
             s0[13] = s7;
             var r29 = s0[13];
             var r30 = s1 - r29;
-            if (((s1 ^ r29) & (s1 ^ r30)) < 0) { b_trap("integer_overflow", 110); }
+            if (((s1 ^ r29) & (s1 ^ r30)) < 0) { b_trap("integer_overflow", 115); }
             if ((r30 >= 1300)) {
                 s0[12] = 1;
                 s0[14] = s1;

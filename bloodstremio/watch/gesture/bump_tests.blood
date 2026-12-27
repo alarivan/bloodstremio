@@ -50,6 +50,16 @@ test "one blow, a slow wave, a small shake and an arm that never rests are not a
     assert heard(mut busy, mut at, KNOCKS) == 0
 }
 
+test "a swing left over from before the arm came to rest does not count" {
+    let b = start()
+    let at: i32 = 0
+    let _ = heard(mut b, mut at, LYING)
+    // One blow, and the arm comes to rest again a little further over.
+    assert heard(mut b, mut at, [1200, 0, 0, 0, 0, 0, 0, 0, 0]) == 0
+    // There and back once: two swings, not the three the old blow would have made of them.
+    assert heard(mut b, mut at, [-200, 1200, -200, 0, 0]) == 0
+}
+
 test "the hardest blow a watch can report does not end the app" {
     let b = start()
     let at: i32 = 0
