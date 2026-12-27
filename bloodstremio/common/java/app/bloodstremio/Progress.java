@@ -48,6 +48,10 @@ final class Progress {
     private volatile byte[] title;
     /** The page the addons give now; set before any account write needs it. */
     private final Future<byte[]> page;
+    /** The addon order's own page for writes; watched marks are stored by its episode list. */
+    private final Future<byte[]> preferred;
+    /** The preferred page, once waited for: touched only on `io`. */
+    private byte[] wrote;
     // Touched only on `io`.
     private byte[] item;
     private boolean first = true, dirty;
@@ -71,6 +75,9 @@ final class Progress {
             return fresh;
         });
         page = asking;
+        FutureTask<byte[]> writing = new FutureTask<>(() ->
+                Stremio.metaPreferred(context, Brain.TITLE, type, meta, video));
+        preferred = writing;
         // The cached page is read before the account item, which may be new and need its name.
         io.execute(() -> {
             try {
@@ -81,6 +88,22 @@ final class Progress {
             fetch();
         });
         metas.execute(asking);
+        metas.execute(writing);
+    }
+
+    /** The page writes go by; null when the addons gave none, so a cached page stands in. */
+    private byte[] writePage() {
+        if (wrote != null) return wrote;
+        byte[] fresh = null;
+        try {
+            fresh = preferred.get();
+        } catch (ExecutionException e) {
+            Log.w(TAG, "preferred title not fetched: " + e.getCause().getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        wrote = fresh;
+        return fresh;
     }
 
     /** For a new library item: its name and poster come from the page, waited for here. */
@@ -148,7 +171,8 @@ final class Progress {
     }
 
     private String titleUpdate() {
-        byte[] page = title;
+        byte[] page = writePage();
+        if (page == null) page = title;
         return page == null ? "{}" : Stremio.text(page);
     }
 

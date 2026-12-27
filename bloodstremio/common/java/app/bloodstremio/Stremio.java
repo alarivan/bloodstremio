@@ -211,6 +211,37 @@ final class Stremio {
         return null;
     }
 
+    /**
+     * The same record, waited for in the account's addon order as v20 did: for anything that writes
+     * watched marks, whose positions in the episode list must come from the preferred addon.
+     */
+    static byte[] metaPreferred(Context context, int op, String kind, String id, String video) {
+        try {
+            JSONArray groups = metaGroups(context, kind, id);
+            if (groups == null) return null;
+            byte[] first = null;
+            for (int i = 0; i < groups.length(); i++) {
+                JSONArray group = groups.getJSONArray(i);
+                for (int j = 0; j < group.length(); j++) {
+                    byte[] answer;
+                    try {
+                        answer = Brain.digest(op, Http.get(group.getString(j)), about("id", id), bytes(now()));
+                    } catch (IOException e) {
+                        continue; // another type or addon may know it
+                    }
+                    if (answer == null) continue;
+                    if (lists(answer, video)) return answer;
+                    if (first == null) first = answer;
+                    break; // its own type answered; its other types are not asked
+                }
+            }
+            return first;
+        } catch (JSONException e) {
+            Log.w(TAG, "meta urls not understood");
+            return null;
+        }
+    }
+
     private static boolean lists(byte[] answer, String video) {
         return video.isEmpty() || text(answer).contains("\"" + video + "\"");
     }

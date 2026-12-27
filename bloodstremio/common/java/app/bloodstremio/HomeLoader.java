@@ -479,7 +479,7 @@ final class HomeLoader {
                         int colon = what.indexOf(':');
                         if (colon < 0) return;
                         String video = what.substring(colon + 1);
-                        byte[] page = Stremio.meta(screen, Brain.TITLE, kind, id, video);
+                        byte[] page = Stremio.metaPreferred(screen, Brain.TITLE, kind, id, video);
                         if (page == null) return;
                         changed = Brain.digest(Brain.MARK_EPISODE, item,
                                 bytes(what.substring(0, colon) + "\n" + video + "\n" + Stremio.text(page)), now);
