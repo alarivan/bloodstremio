@@ -5,8 +5,9 @@ import Toybox.Timer;
 import Toybox.WatchUi;
 
 //! The time, large in the middle; louder above it, quieter below, and play and pause under it, the two one
-//! button. A faint pill is behind the control that acted last, red once the TV did it. Sizes are those of a
-//! 416 pixel screen, scaled to this one.
+//! button, showing what the film does; beside it, small, the TV's Back and OK. A faint pill is behind play and
+//! pause, and behind louder or quieter when it acted last; its sign turns red once the TV did it. Sizes are
+//! those of a 416 pixel screen, scaled to this one.
 class RemoteView extends WatchUi.View {
     private var _remote as Remote;
     private var _listener as Listener;
@@ -20,6 +21,7 @@ class RemoteView extends WatchUi.View {
 
     function onShow() as Void {
         _listener.shown(true);
+        _remote.look();
     }
 
     //! Something is over the view, or it closes. A screen that only dims does not call this.
@@ -28,24 +30,38 @@ class RemoteView extends WatchUi.View {
         _listener.shown(false);
     }
 
-    //! What a tap this far down the screen is on: louder (1), quieter (-1), or play and pause (0). The same
-    //! whatever shows, so a tap on its way does not change its meaning when a message appears.
-    function controlAt(y as Number) as Number {
+    //! What a tap here is on: :louder, :quieter, :play (and pause), :back or :ok, each point on one only. The
+    //! same whatever shows, so a tap on its way does not change its meaning when a message appears.
+    function controlAt(x as Number, y as Number) as Symbol {
         var u = System.getDeviceSettings().screenWidth / 416.0;
         if (y < 112 * u) {
-            return 1;
+            return :louder;
         }
-        return y > 318 * u ? -1 : 0;
+        if (y > 318 * u) {
+            return :quieter;
+        }
+        if (y >= 220 * u) {
+            if (x < 120 * u) {
+                return :back;
+            }
+            if (x > 296 * u) {
+                return :ok;
+            }
+        }
+        return :play;
     }
 
     function onUpdate(dc as Dc) as Void {
         var draw = new Draw(dc);
-        var message = _remote.asking == null ? _remote.error : null;
-        draw.words(150, Graphics.FONT_NUMBER_HOT, time());
+        var message = _remote.error;
+        draw.words(208, 150, Graphics.FONT_NUMBER_HOT, time());
         step(draw, 52, 1, message == null);
         step(draw, 364, -1, message == null);
         if (message == null) {
             button(draw);
+            draw.color(Draw.WHITE);
+            draw.chevron(72, 262, 36);
+            draw.words(344, 262, Graphics.FONT_SMALL, "OK");
         } else {
             new WatchUi.TextArea({
                 :text => message,
@@ -84,7 +100,7 @@ class RemoteView extends WatchUi.View {
             draw.pill(y, 120 + 17 * waiting, 64);
         }
         var x = 208 - (waiting > 0 ? waiting * 10 + 3 : 0);
-        draw.color(live && _remote.asking == null ? Draw.RED : Draw.WHITE);
+        draw.color(live && _remote.done ? Draw.RED : Draw.WHITE);
         if (way > 0) {
             draw.plus(x, y, 36);
         } else {
@@ -96,18 +112,15 @@ class RemoteView extends WatchUi.View {
 
     //! Play and pause: what the phone last said the film does, both while it has not.
     private function button(draw as Draw) as Void {
-        if (_remote.queued || "play-pause".equals(_remote.asking)) {
+        if ("play-pause".equals(_remote.queued) || "play-pause".equals(_remote.asking)) {
             draw.pill(262, 156, 92);
             draw.color(Draw.WHITE);
             draw.dots(180, 262, 3, 8, 28);
             return;
         }
         var playing = _remote.playing;
-        var live = _remote.live == 0;
-        if (live) {
-            draw.pill(262, playing == null ? 180 : 156, 92);
-        }
-        draw.color(live && playing != null ? Draw.RED : Draw.WHITE);
+        draw.pill(262, playing == null ? 176 : 156, 92);
+        draw.color(_remote.live == 0 && _remote.done && playing != null ? Draw.RED : Draw.WHITE);
         if (playing == null) {
             draw.play(182.4, 262, 54);
             draw.pause(240, 262, 47);

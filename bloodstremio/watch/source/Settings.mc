@@ -14,12 +14,12 @@ class SettingsView extends WatchUi.View {
     function onUpdate(dc as Dc) as Void {
         var draw = new Draw(dc);
         var on = _listener.on;
-        draw.words(114, Graphics.FONT_SMALL, "Fist bump");
+        draw.words(208, 114, Graphics.FONT_SMALL, "Fist bump");
         draw.color(on ? Draw.RED : Draw.FAINT);
         draw.bar(208, 208, 156, 84, 42);
         draw.color(Draw.WHITE);
         draw.circle(on ? 244 : 172, 208, 32);
-        draw.words(304, Graphics.FONT_SMALL, on ? "On" : "Off");
+        draw.words(208, 304, Graphics.FONT_SMALL, on ? "On" : "Off");
     }
 }
 

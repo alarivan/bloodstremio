@@ -78,7 +78,20 @@ class Draw {
         bar(x, y, s, s * 0.14, s * 0.07);
     }
 
-    function words(y as Numeric, font as Graphics.FontDefinition, text as String) as Void {
-        _dc.drawText(208 * _u, y * _u, font, text, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+    //! Pointing left, with round ends.
+    function chevron(x as Numeric, y as Numeric, s as Numeric) as Void {
+        var left = x - s * 0.22;
+        var right = x + s * 0.22;
+        var half = s / 2.0;
+        _dc.setPenWidth((s / 6.0 * _u).toNumber());
+        _dc.drawLine(left * _u, y * _u, right * _u, (y - half) * _u);
+        _dc.drawLine(left * _u, y * _u, right * _u, (y + half) * _u);
+        circle(left, y, s / 12.0);
+        circle(right, y - half, s / 12.0);
+        circle(right, y + half, s / 12.0);
+    }
+
+    function words(x as Numeric, y as Numeric, font as Graphics.FontDefinition, text as String) as Void {
+        _dc.drawText(x * _u, y * _u, font, text, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 }

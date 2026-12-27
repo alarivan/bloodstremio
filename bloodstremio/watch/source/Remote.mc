@@ -1,4 +1,5 @@
 import Toybox.Application;
+import Toybox.Attention;
 import Toybox.Communications;
 import Toybox.Cryptography;
 import Toybox.Lang;
@@ -14,6 +15,9 @@ class Remote {
     private const URL = "http://127.0.0.1:47401/";
     // `WATCH_GIVES_UP` there: longer than a request can still be acted on.
     private const LIMIT_MS = 20000;
+    // How long what went wrong stays in the button's place.
+    private const SHOWN_MS = 4000;
+    private const LOOK_MS = 3000;
     // Volume steps that may still follow, so many swipes do not run on for long.
     private const MOST_STEPS = 5;
     // A bump and a tap on play and pause (or START) this close together are one wish, not two commands.
@@ -23,17 +27,21 @@ class Remote {
 
     //! The request on its way, or null.
     var asking as String? = null;
-    //! What the phone last confirmed: true while the film plays. Null before that and after an error.
+    //! What the film does, as last heard from the phone: true while it plays. Null while that is not known.
     var playing as Boolean? = null;
-    //! The control that acted last: play and pause (0), louder (1) or quieter (-1).
+    //! The control that acted last: play and pause (0), louder (1), quieter (-1), or the TV's OK or Back (2),
+    //! which nothing marks.
     var live as Number = 0;
-    //! Why the last one did nothing, or null.
+    //! The TV did what that control asked.
+    var done as Boolean = false;
+    //! Why the last one did nothing, for a few seconds, or null.
     var error as String? = null;
     //! Volume steps still to ask for, up or (below zero) down.
     var steps as Number = 0;
 
-    //! A play or pause not sent yet: a volume step is on its way.
-    var queued as Boolean = false;
+    //! The tap not sent yet, another request being on its way: "play-pause", "ok" or "back". One waits at
+    //! most, so a second OK never runs after what was not seen.
+    var queued as String? = null;
 
     // The play or pause waiting or on its way is a bump's: if it comes to nothing, a tap need not wait.
     private var _byBump as Boolean = false;
@@ -84,12 +92,29 @@ class Remote {
         playPause(true);
     }
 
+    //! Asks what the film does, which changes nothing. Nothing is said if there is no answer, and a
+    //! command does not wait for it.
+    function look() as Void {
+        if (asking == null) {
+            error = null;
+            request("state");
+        }
+    }
+
+    //! The TV remote's OK ("ok") or Back ("back").
+    function key(what as String) as Void {
+        if (queued == null) {
+            queued = what;
+            next();
+        }
+    }
+
     //! Plays or pauses. Asked again before the first has its answer it would undo it, so that does nothing.
     private function playPause(byBump as Boolean) as Void {
-        if (queued || "play-pause".equals(asking)) {
+        if (queued != null || "play-pause".equals(asking)) {
             return;
         }
-        queued = true;
+        queued = "play-pause";
         _byBump = byBump;
         if (byBump) {
             _bumpedAt = System.getTimer();
@@ -106,10 +131,11 @@ class Remote {
     }
 
     private function next() as Void {
-        if (asking == null) {
-            if (queued) {
-                queued = false;
-                send("play-pause");
+        if (asking == null || "state".equals(asking)) {
+            var tap = queued;
+            if (tap != null) {
+                queued = null;
+                send(tap);
             } else if (steps != 0) {
                 var up = steps > 0;
                 steps += up ? -1 : 1;
@@ -120,10 +146,17 @@ class Remote {
     }
 
     private function send(what as String) as Void {
-        asking = what;
-        live = "volume-up".equals(what) ? 1 : ("volume-down".equals(what) ? -1 : 0);
+        live = "volume-up".equals(what) ? 1 : ("volume-down".equals(what) ? -1 : ("play-pause".equals(what) ? 0 : 2));
+        done = false;
         error = null;
+        request(what);
+    }
+
+    private function request(what as String) as Void {
+        asking = what;
         _sent++;
+        // It may be waiting to clear a message or to look again.
+        _timer.stop();
         _timer.start(method(:onLimit), LIMIT_MS, false);
         Communications.makeWebRequest(
             URL + what,
@@ -142,57 +175,121 @@ class Remote {
         if (asking == null || number != _sent) {
             return;
         }
-        if (code == 200 && data instanceof Dictionary) {
-            var text = data["text"] as String;
-            if (data["ok"] == true) {
-                if ("Playing".equals(text)) {
-                    playing = true;
-                } else if ("Paused".equals(text)) {
-                    playing = false;
-                }
+        var answered = code == 200 && data instanceof Dictionary;
+        if (answered) {
+            learn(data as Dictionary);
+        }
+        if ("state".equals(asking)) {
+            finish();
+        } else if (answered) {
+            var ok = (data as Dictionary)["ok"] == true;
+            var pressed = "ok".equals(asking) || "back".equals(asking);
+            if (ok) {
+                done = true;
+                buzz(true);
             } else {
-                refused(text);
-                if (!"play-pause".equals(asking)) {
+                refused((data as Dictionary)["text"] as String);
+                if (pressed) {
+                    // The TV's screen is not as he thinks: the next key would act on something unseen.
+                    if (!"play-pause".equals(queued)) {
+                        queued = null;
+                    }
+                } else if (!"play-pause".equals(asking)) {
                     steps = 0;
                 } else if (_byBump) {
                     _bumpedAt = null;
                 }
             }
             finish();
+            // What OK or Back starts or closes may not be done when the TV answers: looked at again in a moment.
+            if (ok && pressed && asking == null) {
+                _timer.start(method(:look), LOOK_MS, false);
+            }
         } else if (code == Communications.BLE_CONNECTION_UNAVAILABLE) {
-            fail("Phone not connected");
+            fail("Connect your phone");
         } else if (code == 403) {
             fail("Update Bloodstremio on the phone");
         } else {
-            fail("No answer from Bloodstremio on the phone (" + code + ")");
+            fail("Open Bloodstremio on your phone");
+        }
+    }
+
+    //! What the answer says the film does. An answer may teach nothing, and then what showed still holds;
+    //! the phone app of version 18 says it only in what it did.
+    private function learn(data as Dictionary) as Void {
+        var film = data["film"] as String?;
+        if (film == null) {
+            var text = data["text"] as String;
+            if (data["ok"] != true) {
+                playing = null;
+            } else if ("Playing".equals(text)) {
+                playing = true;
+            } else if ("Paused".equals(text)) {
+                playing = false;
+            }
+        } else if ("playing".equals(film)) {
+            playing = true;
+        } else if ("paused".equals(film)) {
+            playing = false;
+        } else if ("unknown".equals(film)) {
+            playing = null;
         }
     }
 
     function onLimit() as Void {
-        fail("No answer from Bloodstremio on the phone");
+        if ("state".equals(asking)) {
+            finish();
+        } else {
+            fail("Open Bloodstremio on your phone");
+        }
         Communications.cancelAllRequests();
     }
 
     //! The phone did not get to it, so what waits behind it would come too late.
     private function fail(text as String) as Void {
-        if (_byBump && (queued || "play-pause".equals(asking))) {
+        if (_byBump && ("play-pause".equals(queued) || "play-pause".equals(asking))) {
             _bumpedAt = null;
         }
         steps = 0;
-        queued = false;
+        queued = null;
+        playing = null;
         refused(text);
         finish();
     }
 
+    //! Nothing is marked as done, so that nothing looks as if it had worked.
     private function refused(text as String) as Void {
         error = text;
-        playing = null;
+        live = 0;
+        buzz(false);
+    }
+
+    //! One short buzz when the TV did it, two long ones when it did not.
+    private function buzz(confirmed as Boolean) as Void {
+        if (!(Attention has :vibrate)) {
+            return;
+        }
+        if (confirmed) {
+            Attention.vibrate([new Attention.VibeProfile(60, 80)]);
+        } else {
+            var long = new Attention.VibeProfile(100, 220);
+            Attention.vibrate([long, new Attention.VibeProfile(0, 150), long]);
+        }
     }
 
     private function finish() as Void {
         _timer.stop();
         asking = null;
         next();
+        // The one timer: while nothing is on its way it takes what went wrong off the screen.
+        if (asking == null && error != null) {
+            _timer.start(method(:onShown), SHOWN_MS, false);
+        }
+    }
+
+    function onShown() as Void {
+        error = null;
+        WatchUi.requestUpdate();
     }
 }
 

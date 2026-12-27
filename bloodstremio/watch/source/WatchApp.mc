@@ -45,7 +45,8 @@ class WatchApp extends Application.AppBase {
 }
 
 //! A tap in the middle or the action button plays and pauses; a tap on plus, a swipe up or the UP button
-//! is louder; minus, down is quieter. Holding UP opens the setting. A swipe up is Garmin's "next page", as
+//! is louder; minus, down is quieter; a tap on the chevron or on OK is the TV's Back or OK. The watch's own
+//! BACK button leaves the app. Holding UP opens the setting. A swipe up is Garmin's "next page", as
 //! the DOWN button is, so those two are told apart here; `onSelect` is left alone, so that a tap comes
 //! with its place.
 class RemoteDelegate extends WatchUi.BehaviorDelegate {
@@ -66,11 +67,14 @@ class RemoteDelegate extends WatchUi.BehaviorDelegate {
     }
 
     function onTap(event as ClickEvent) as Boolean {
-        var way = _view.controlAt(event.getCoordinates()[1]);
-        if (way == 0) {
+        var at = event.getCoordinates();
+        var what = _view.controlAt(at[0], at[1]);
+        if (what == :play) {
             _remote.press();
+        } else if (what == :louder || what == :quieter) {
+            _remote.turn(what == :louder ? 1 : -1);
         } else {
-            _remote.turn(way);
+            _remote.key(what == :back ? "back" : "ok");
         }
         return true;
     }

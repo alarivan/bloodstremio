@@ -92,21 +92,25 @@ and the TV stops. The phone and the TV must be signed in to the same Stremio acc
 
 ## The TV from a Garmin watch (a test)
 
-With Garmin Connect on the phone and a TV paired, turn on **Settings → Garmin watch** on the phone. A
-notification stays while it is on. It works with the phone locked, and starts again by itself after the phone
-restarts or the app is updated. The watch app is not in Garmin's store: [build it](#for-developers) and copy it to
-`GARMIN/Apps` on the watch over USB. Open it on the watch: the time is large in the middle,
-plus above it is louder, minus below quieter, and the button under the time shows whether the film plays or is paused.
+With Garmin Connect on the phone and a TV paired, turn on **Settings → Garmin watch** on the phone (the row appears
+once both are there). A notification stays while it is on. It works with the phone locked, and starts again by itself
+after the phone restarts or the app is updated. The watch app is not in Garmin's store: [build it](#for-developers) and
+copy it to `GARMIN/Apps` on the watch over USB. Open it on the watch: the time is large in the middle, plus above it is
+louder, minus below quieter, and the button under the time shows whether the film plays or is paused (both signs when
+the watch cannot know). One short buzz means the TV did it; two long ones mean it did not, with a few words on what
+to do.
 
 - **Tap the middle**, or press the watch's action button, to play or pause. Only a film that is on the TV's screen
   pauses or resumes; to resume, the TV's app has to be newer than version 17.
 - **Tap plus or minus**, swipe up or down, or press UP and DOWN for louder and quieter, one step each. The volume works whenever the
   TV is on, also in other apps.
+- **Tap the arrowhead or OK** beside the button for the TV remote's Back and OK, anywhere in Bloodstremio and nowhere
+  else; the TV's app has to be newer than version 18. The watch's own BACK button leaves the watch app.
 - **Fist bump** (off until you turn it on): hold UP, then tap or press START. With it on, rest your arm and bump
   your fist forward three times quickly to play or pause. It listens only while the app's screen is in front, and
   off means the motion sensor is not used.
 
-After you turn the setting on, the phone keeps to the first sender it hears from, so tap your watch right away.
+After you turn the setting on, the phone keeps to the first sender it hears from, so open the app on your watch right away.
 If the watch then says to turn the setting off and on, another watch or an app on the phone was first.
 
 ## Smarter mode
@@ -141,9 +145,9 @@ The first time, Android asks you to let Bloodstremio install apps.
   by simple rules. Titles it has to search for go to your addons. The microphone button keeps the audio
   on the phone: Hex or Android's on-device recognizer turns it into text.
 - The TV listens on your network only while a phone is paired or being paired. The connection is encrypted and tied to
-  the code you scanned. A paired phone can play, control playback, show titles and screens and change
-  playback and look settings; it cannot touch the account, pairing or updates. **Settings →
-  Phone remote → Remove paired phones** forgets them.
+  the code you scanned. A paired phone can play, control playback, show titles and screens, change playback and
+  look settings, and press OK and Back in Bloodstremio. OK does to whatever is selected what it does on the TV's remote,
+  so a paired phone can change what you can there. **Settings → Phone remote → Remove paired phones** forgets them.
 
 ---
 
