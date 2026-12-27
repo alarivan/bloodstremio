@@ -11,8 +11,11 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 
 /**
  * One playback's place in the account, with Stremio's cadence: the item is fetched, edited by
@@ -43,6 +46,8 @@ final class Progress {
     volatile Episode next, previous;
     volatile Episode current;
     private volatile byte[] title;
+    /** The page the addons give now; set before any account write needs it. */
+    private final Future<byte[]> page;
     // Touched only on `io`.
     private byte[] item;
     private boolean first = true, dirty;
@@ -60,19 +65,34 @@ final class Progress {
         this.meta = meta;
         this.video = video;
         this.label = label;
-        metas.execute(this::load);
-        io.execute(this::fetch);
+        FutureTask<byte[]> asking = new FutureTask<>(() -> {
+            byte[] fresh = Stremio.meta(context, Brain.TITLE, type, meta, video);
+            if (fresh != null) io.execute(() -> take(fresh));
+            return fresh;
+        });
+        page = asking;
+        // The cached page is read before the account item, which may be new and need its name.
+        io.execute(() -> {
+            try {
+                take(Http.read(HomeLoader.titleFile(context, meta)));
+            } catch (IOException ignored) {
+                // Not cached.
+            }
+            fetch();
+        });
+        metas.execute(asking);
     }
 
-    private void load() {
-        // The page the title screen cached: next and previous are known without waiting for an addon.
+    /** For a new library item: its name and poster come from the page, waited for here. */
+    private void await() {
+        byte[] fresh = null;
         try {
-            take(Http.read(HomeLoader.titleFile(context, meta)));
-        } catch (IOException ignored) {
-            // Not cached.
+            fresh = page.get();
+        } catch (ExecutionException e) {
+            Log.w(TAG, "title not fetched: " + e.getCause().getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-        byte[] fresh = Stremio.meta(context, Brain.TITLE, type, meta, video);
-        // A page that numbers episodes differently must not take away the known neighbours.
         if (fresh != null) take(fresh);
     }
 
@@ -97,10 +117,11 @@ final class Progress {
             byte[] found = latest();
             if (found == null) {
                 // Not in the account yet: the temporary entry Stremio makes for something played.
+                if (title == null) await();
                 String name = label, poster = "";
-                byte[] page = title;
-                if (page != null) {
-                    JSONObject card = new JSONObject(Stremio.text(page)).getJSONObject("title").getJSONObject("card");
+                byte[] shown = title;
+                if (shown != null) {
+                    JSONObject card = new JSONObject(Stremio.text(shown)).getJSONObject("title").getJSONObject("card");
                     name = card.optString("name", label);
                     poster = card.optString("poster");
                 }
