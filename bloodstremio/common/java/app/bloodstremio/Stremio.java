@@ -151,22 +151,38 @@ final class Stremio {
         // The focused poster's card is asked as v20 did: stop at the first answer, one request usual.
         if (op == Brain.META_CARD) return metaPreferred(context, op, kind, id, "");
         try {
-            JSONArray groups = metaGroups(context, kind, id);
-            if (groups == null) return null;
-            int n = groups.length();
-            byte[][] answers = new byte[n][];
-            boolean[] in = new boolean[n];
-            CompletionService<Integer> done = new ExecutorCompletionService<>(asking);
-            for (int i = 0; i < n; i++) {
+            return ask(context, op, kind, id, video).quickest();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    /** One title's record, asked of every meta addon once: both the quickest answer and the addon order's. */
+    static final class Asked {
+        private final String video;
+        private final byte[][] answers;
+        private final List<Future<Integer>> addons = new ArrayList<>();
+        private final CompletionService<Integer> done = new ExecutorCompletionService<>(asking);
+
+        private Asked(int op, JSONArray groups, String id, String video) {
+            this.video = video;
+            answers = new byte[groups.length()][];
+            for (int i = 0; i < answers.length; i++) {
                 int at = i;
-                JSONArray group = groups.getJSONArray(i);
-                done.submit(() -> {
-                    answers[at] = ofAddon(op, group, id);
+                JSONArray group = groups.optJSONArray(i);
+                addons.add(done.submit(() -> {
+                    answers[at] = group == null ? null : ofAddon(op, group, id);
                     return at;
-                });
+                }));
             }
+        }
+
+        /** The first answer worth having, as {@link #meta} describes. Once. */
+        byte[] quickest() throws InterruptedException {
+            boolean[] in = new boolean[answers.length];
             long until = 0;
-            for (int left = n; left > 0; left--) {
+            for (int left = answers.length; left > 0; left--) {
                 Future<Integer> next = until == 0 ? done.take() : done.poll(until - System.nanoTime(), TimeUnit.NANOSECONDS);
                 if (next == null) break;
                 try {
@@ -175,7 +191,7 @@ final class Stremio {
                     Log.w(TAG, "meta not understood: " + e.getCause().getClass().getSimpleName());
                 }
                 boolean waiting = false;
-                for (int i = 0; i < n; i++) {
+                for (int i = 0; i < answers.length; i++) {
                     if (!in[i]) waiting = true;
                     else if (answers[i] != null) {
                         boolean lists = lists(answers[i], video);
@@ -186,24 +202,46 @@ final class Stremio {
                 }
             }
             byte[] first = null;
-            for (int i = 0; i < n; i++) {
+            for (int i = 0; i < answers.length; i++) {
                 if (!in[i] || answers[i] == null) continue;
                 if (lists(answers[i], video)) return answers[i];
                 if (first == null) first = answers[i];
             }
             return first;
-        } catch (JSONException e) {
-            Log.w(TAG, "meta urls not understood");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         }
-        return null;
+
+        /**
+         * The answer in the account's addon order, waited for as v20 did: for anything that writes
+         * watched marks, whose positions in the episode list must come from the preferred addon.
+         */
+        byte[] inOrder() throws InterruptedException {
+            byte[] first = null;
+            for (int i = 0; i < answers.length; i++) {
+                try {
+                    addons.get(i).get();
+                } catch (ExecutionException e) {
+                    continue;
+                }
+                if (answers[i] == null) continue;
+                if (lists(answers[i], video)) return answers[i];
+                if (first == null) first = answers[i];
+            }
+            return first;
+        }
     }
 
-    /**
-     * The same record, waited for in the account's addon order as v20 did: for anything that writes
-     * watched marks, whose positions in the episode list must come from the preferred addon.
-     */
+    /** Sends the requests; with no account plan there are none and both answers are null. */
+    static Asked ask(Context context, int op, String kind, String id, String video) {
+        JSONArray groups = null;
+        try {
+            groups = metaGroups(context, kind, id);
+        } catch (JSONException e) {
+            Log.w(TAG, "meta urls not understood");
+        }
+        return new Asked(op, groups == null ? new JSONArray() : groups, id, video);
+    }
+
+    /** The same record asked one addon at a time, stopping at the first that will do. */
     static byte[] metaPreferred(Context context, int op, String kind, String id, String video) {
         try {
             JSONArray groups = metaGroups(context, kind, id);

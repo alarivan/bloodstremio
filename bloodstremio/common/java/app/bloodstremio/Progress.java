@@ -69,14 +69,16 @@ final class Progress {
         this.meta = meta;
         this.video = video;
         this.label = label;
+        // One set of requests answers both.
+        FutureTask<Stremio.Asked> asked = new FutureTask<>(() ->
+                Stremio.ask(context, Brain.TITLE, type, meta, video));
         FutureTask<byte[]> asking = new FutureTask<>(() -> {
-            byte[] fresh = Stremio.meta(context, Brain.TITLE, type, meta, video);
+            byte[] fresh = asked.get().quickest();
             if (fresh != null) io.execute(() -> take(fresh));
             return fresh;
         });
         page = asking;
-        FutureTask<byte[]> writing = new FutureTask<>(() ->
-                Stremio.metaPreferred(context, Brain.TITLE, type, meta, video));
+        FutureTask<byte[]> writing = new FutureTask<>(() -> asked.get().inOrder());
         preferred = writing;
         // The cached page is read before the account item, which may be new and need its name.
         io.execute(() -> {
@@ -87,6 +89,7 @@ final class Progress {
             }
             fetch();
         });
+        metas.execute(asked);
         metas.execute(asking);
         metas.execute(writing);
     }
