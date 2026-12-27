@@ -39,8 +39,7 @@ class Remote {
     //! Volume steps still to ask for, up or (below zero) down.
     var steps as Number = 0;
 
-    //! The tap not sent yet, another request being on its way: "play-pause", "ok" or "back". One waits at
-    //! most, so a second OK never runs after what was not seen.
+    //! The tap not sent yet, another request being on its way: "play-pause", "ok" or "back".
     var queued as String? = null;
 
     // The play or pause waiting or on its way is a bump's: if it comes to nothing, a tap need not wait.
@@ -103,15 +102,21 @@ class Remote {
 
     //! The TV remote's OK ("ok") or Back ("back").
     function key(what as String) as Void {
-        if (queued == null) {
+        if (!busy()) {
             queued = what;
             next();
         }
     }
 
+    //! A play or pause, OK or Back is waiting or on its way: what the TV shows is about to change, and another
+    //! of these would act on a screen not seen yet (a second OK would confirm what the first asks about).
+    private function busy() as Boolean {
+        return queued != null || "play-pause".equals(asking) || "ok".equals(asking) || "back".equals(asking);
+    }
+
     //! Plays or pauses. Asked again before the first has its answer it would undo it, so that does nothing.
     private function playPause(byBump as Boolean) as Void {
-        if (queued != null || "play-pause".equals(asking)) {
+        if (busy()) {
             return;
         }
         queued = "play-pause";
@@ -189,15 +194,12 @@ class Remote {
                 buzz(true);
             } else {
                 refused((data as Dictionary)["text"] as String);
-                if (pressed) {
-                    // The TV's screen is not as he thinks: the next key would act on something unseen.
-                    if (!"play-pause".equals(queued)) {
-                        queued = null;
+                if ("play-pause".equals(asking)) {
+                    if (_byBump) {
+                        _bumpedAt = null;
                     }
-                } else if (!"play-pause".equals(asking)) {
+                } else if (!pressed) {
                     steps = 0;
-                } else if (_byBump) {
-                    _bumpedAt = null;
                 }
             }
             finish();

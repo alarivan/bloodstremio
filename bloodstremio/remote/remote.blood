@@ -9,6 +9,9 @@ pub const PORT: u64 = 47400
 /// A request is one line no longer than this.
 pub const MAX_LINE: u64 = 4096
 const MAX_SECONDS: i64 = 86400
+/// How old, in milliseconds, the status an OK or Back answers may be. One held up on the way (a Wi-Fi
+/// stall) would press a screen nobody has seen; a phone sends it right after asking.
+const KEY_FRESH: u64 = 3000
 
 /// `title` is a title's id, `video` an episode's; `addon` and `binge` name the source picked on the
 /// phone, and `seconds` is where to start or how far to seek. `screen` and `set` name what in
@@ -30,6 +33,8 @@ pub struct Request {
     pub language: str = ""
     pub action: str = ""
     pub seconds: i64 = 0
+    /// `ok` and `back`: the [[Status]]'s `at` the sender last got.
+    pub at: u64 = 0
 }
 
 /// The answer to a request, with the command's result in `data` beside these fields.
@@ -75,6 +80,8 @@ pub struct Status {
     pub playing: Option<Playing> = .None
     /// False while the TV is in standby: nothing can be started on it.
     pub awake: bool = true
+    /// The TV's own clock when it said this, in milliseconds. A TV up to version 18 does not say.
+    pub at: u64 = 0
 }
 
 pub struct Invalid {
@@ -109,8 +116,9 @@ fn is_text(s: str, max: u64) -> bool { s.len() >= 1 && s.len() <= max && all(s, 
 
 pub fn is_name(s: str) -> bool { s.len() >= 1 && s.len() <= 40 && all(s, { c => alnum(c) || c == ' ' || c == '-' || c == '_' || c == '.' }) }
 
-/// A request the TV may act on, else why not. Unknown commands and malformed fields are refused.
-pub fn check(r: Request) fails { Invalid } {
+/// A request the TV may act on at `now` (its clock, as [[Status]]'s `at`), else why not. Unknown commands
+/// and malformed fields are refused.
+pub fn check(r: Request, now: u64) fails { Invalid } {
     if r.cmd == "pair" {
         if !is_key(r.secret, 16, 64) || !is_name(r.name) { fail invalid("bad pairing request") }
         return
@@ -135,8 +143,8 @@ pub fn check(r: Request) fails { Invalid } {
             "mute" => {}
             "unmute" => {}
             // The TV remote's own two keys, pressed while Bloodstremio is on the screen.
-            "ok" => {}
-            "back" => {}
+            "ok" => if r.at > now || now - r.at > KEY_FRESH { fail invalid("too late") }
+            "back" => if r.at > now || now - r.at > KEY_FRESH { fail invalid("too late") }
             "seek" => if r.seconds == 0 || r.seconds > MAX_SECONDS || r.seconds < -MAX_SECONDS { fail invalid("bad seek") }
             _ => fail invalid("unknown control")
         }
@@ -167,11 +175,11 @@ pub fn check(r: Request) fails { Invalid } {
     }
 }
 
-pub fn parse(line: [u8]) -> Request fails { Invalid } {
+pub fn parse(line: [u8], now: u64) -> Request fails { Invalid } {
     if line.len() > MAX_LINE { fail invalid("request too long") }
     let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => fail invalid("not text") }
     let r = std.json.decode<Request>(text) catch { std.json.Bad { .. } => fail invalid("not a request") }
-    check(r)?
+    check(r, now)?
     r
 }
 

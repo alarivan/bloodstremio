@@ -123,9 +123,9 @@ fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "" }
 /// The ops only the TV has, for its phone remote; the rest are the core's.
 fn tv_answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad } {
     match op {
-        // A phone's request line: as sent when the TV may act on it, else why not.
+        // A phone's request line: as sent when the TV may act on it, else why not. `now` is the TV's clock.
         24 => try {
-            std.json.encode(bloodstremio.remote.parse(a)?)
+            std.json.encode(bloodstremio.remote.parse(a, std.num.parse_u64(now) ?? 0)?)
         } catch {
             bloodstremio.remote.Invalid { why } => "{\"invalid\":${std.json.encode(why)}}"
         }

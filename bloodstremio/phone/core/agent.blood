@@ -723,7 +723,8 @@ fn ask_tv(mut a: App, move r: bloodstremio.remote.Request) -> str {
     if !a.paired() { return problem("No TV is paired. The viewer can scan the TV's code in Settings.") }
     r.token = a.saved.token.clone()
     let why = ""
-    try { bloodstremio.remote.check(r)? } catch { bloodstremio.remote.Invalid { why: said } => why = said.clone() }
+    // The clock is for OK and Back alone, which the model is not offered.
+    try { bloodstremio.remote.check(r, 0)? } catch { bloodstremio.remote.Invalid { why: said } => why = said.clone() }
     if !why.is_empty() { return problem("The TV cannot take that: $why.") }
     let cmd = r.cmd.clone()
     a.agent.request = a.next_id

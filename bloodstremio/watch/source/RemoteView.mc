@@ -60,8 +60,17 @@ class RemoteView extends WatchUi.View {
         if (message == null) {
             button(draw);
             draw.color(Draw.WHITE);
-            draw.chevron(72, 262, 36);
-            draw.words(344, 262, Graphics.FONT_SMALL, "OK");
+            // Three dots stand for the key while it is on its way; no other OK or Back is taken then.
+            if (sent("back")) {
+                draw.dots(58, 262, 3, 4.5, 14);
+            } else {
+                draw.chevron(72, 262, 36);
+            }
+            if (sent("ok")) {
+                draw.dots(330, 262, 3, 4.5, 14);
+            } else {
+                draw.words(344, 262, Graphics.FONT_SMALL, "OK");
+            }
         } else {
             new WatchUi.TextArea({
                 :text => message,
@@ -108,6 +117,10 @@ class RemoteView extends WatchUi.View {
         }
         draw.color(Draw.WHITE);
         draw.dots(x + 37, y, waiting, 4, 19);
+    }
+
+    private function sent(what as String) as Boolean {
+        return what.equals(_remote.asking) || what.equals(_remote.queued);
     }
 
     //! Play and pause: what the phone last said the film does, both while it has not.

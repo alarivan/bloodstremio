@@ -4,25 +4,40 @@ const TOKEN: str = "abcdefghijklmnopqrstuvwxyzABCDEF0123456789-"
 
 fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 
-fn refused(line: str) -> str {
+fn refused_at(line: str, now: u64) -> str {
     try {
-        let _ = parse(bytes(line).view_of())?
+        let _ = parse(bytes(line).view_of(), now)?
     } catch {
         Invalid { why } => return why
     }
     ""
 }
 
+fn refused(line: str) -> str { refused_at(line, 1000) }
+
 fn with(rest: str) -> str { "{\"cmd\":$rest,\"token\":\"$TOKEN\"}" }
 
 test "well-formed requests pass" {
     for line in [with("\"status\""), with("\"play\",\"title\":\"tt0903747\",\"kind\":\"series\",\"video\":\"tt0903747:1:2\",\"binge\":\"1080p|WEB-DL\",\"seconds\":90"),
-        with("\"control\",\"action\":\"seek\",\"seconds\":-30"), with("\"control\",\"action\":\"volume_up\""), with("\"control\",\"action\":\"mute\""), with("\"control\",\"action\":\"unmute\""), with("\"control\",\"action\":\"ok\""), with("\"control\",\"action\":\"back\""), with("\"subtitles\",\"language\":\"en\""),
+        with("\"control\",\"action\":\"seek\",\"seconds\":-30"), with("\"control\",\"action\":\"volume_up\""), with("\"control\",\"action\":\"mute\""), with("\"control\",\"action\":\"unmute\""), with("\"control\",\"action\":\"ok\",\"at\":1000"), with("\"control\",\"action\":\"back\",\"at\":1"), with("\"subtitles\",\"language\":\"en\""),
         with("\"show\",\"title\":\"kitsu:7442\",\"kind\":\"anime\""), with("\"screen\",\"action\":\"search\",\"name\":\"the bear\""),
         with("\"set\",\"action\":\"hide\",\"name\":\"meta:movie:top\""), with("\"set\",\"action\":\"torrents\",\"name\":\"on\""),
         "{\"cmd\":\"pair\",\"secret\":\"abcdefghijklmnop\",\"name\":\"Galaxy S26 Ultra\"}"] {
         assert refused(line) == ""
     }
+}
+
+test "OK and Back answer a status seen just before, or are not pressed" {
+    for key in ["ok", "back"] {
+        let line = with("\"control\",\"action\":\"$key\",\"at\":5000")
+        for now in [5000u64, 5040, 8000] { assert refused_at(line, now) == "" }
+        // Held up on the way, or from before the TV restarted.
+        for now in [8001u64, 35000, 4999, 0] { assert refused_at(line, now) == "too late" }
+        assert refused_at(with("\"control\",\"action\":\"$key\""), 5000) == "too late"
+    }
+    // Nothing else is bound to a time: an older phone's requests carry none.
+    assert refused_at(with("\"control\",\"action\":\"pause\""), 90000) == ""
+    assert refused_at(with("\"control\",\"action\":\"volume_up\""), 90000) == ""
 }
 
 test "everything else is refused" {

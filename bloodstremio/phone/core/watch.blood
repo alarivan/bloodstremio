@@ -76,6 +76,8 @@ pub struct Watch {
     action: str = ""
     /// What the film does, as far as this request has learned ([[WatchAnswer]]).
     film: str = ""
+    /// The TV's clock at its last status, which OK and Back must quote.
+    tv_at: u64 = 0
     /// The answer to `asked`, for a repeat of it.
     done: str = ""
     request: u64 = 0
@@ -255,9 +257,10 @@ fn answered(mut w: Watch, e: WatchEvent) {
         if !unseen.is_empty() { finish(mut w, false, unseen, e.ms); return }
         w.action = if playing.paused { "resume" } else { "pause" }
     }
+    w.tv_at = status.at
     w.waiting = .Control
     let action = w.action.clone()
-    tell_tv(mut w, bloodstremio.remote.Request { cmd: "control", action })
+    tell_tv(mut w, bloodstremio.remote.Request { cmd: "control", action, at: w.tv_at })
 }
 
 /// Gives up on the TV: `why`, unless it was told already and may have done it.

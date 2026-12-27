@@ -138,6 +138,17 @@ test "OK and Back are pressed on the TV, which answers with what the film does t
     }
 }
 
+test "OK and Back quote the TV's clock, so one held up on the way is not pressed" {
+    for path in ["ok", "back"] {
+        let w = Watch {}
+        let _ = turn(mut w, path, 1, "1000-1", 0)
+        let sent = told(mut w, status(1, ",\"at\":81234"), 5)
+        assert sent[0].line.contains("\"at\":81234")
+        // What the TV says to one that arrived late.
+        assert did(told(mut w, "{\"id\":0,\"ok\":false,\"error\":\"too late\",\"close\":true}", 9)).contains("\"text\":\"Try again\"")
+    }
+}
+
 test "a volume step the TV did not take, being at that end, is not called done" {
     for (path, text) in [("volume-up", "Already at full volume"), ("volume-down", "The volume is at zero")] {
         let w = Watch {}

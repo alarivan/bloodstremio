@@ -3,6 +3,8 @@ package app.bloodstremio;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
@@ -17,6 +19,8 @@ import android.view.inputmethod.InputMethodManager;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -46,9 +50,14 @@ final class RemoteCommands {
         this.context = context;
     }
 
+    /** Blood's check of a request line, at this moment: an OK or Back grows too old. */
+    private static JSONObject check(byte[] line) throws JSONException {
+        byte[] checked = Brain.digest(Brain.REMOTE, line, null, Stremio.bytes(Long.toString(SystemClock.elapsedRealtime())));
+        return checked == null ? new JSONObject().put("invalid", "not a request") : new JSONObject(Stremio.text(checked));
+    }
+
     JSONObject answer(byte[] line) throws JSONException {
-        byte[] checked = Brain.digest(Brain.REMOTE, line, null, null);
-        JSONObject r = checked == null ? new JSONObject().put("invalid", "not a request") : new JSONObject(Stremio.text(checked));
+        JSONObject r = check(line);
         if (r.has("invalid")) return refuse(0, r.getString("invalid"));
         long id = r.getLong("id");
         String cmd = r.getString("cmd");
@@ -59,7 +68,7 @@ final class RemoteCommands {
         }
         if (!Phones.knows(context, r.getString("token"))) return refuse(id, "not paired");
         try {
-            JSONObject data = run(cmd, r);
+            JSONObject data = run(cmd, r, line);
             return ok(id).put("data", data);
         } catch (Cannot e) {
             return new JSONObject().put("id", id).put("ok", false).put("error", e.getMessage());
@@ -74,7 +83,7 @@ final class RemoteCommands {
         return new JSONObject().put("id", id).put("ok", false).put("error", why).put("close", true);
     }
 
-    private JSONObject run(String cmd, JSONObject r) throws JSONException, Cannot {
+    private JSONObject run(String cmd, JSONObject r, byte[] line) throws JSONException, Cannot {
         switch (cmd) {
             case "status": return status();
             case "play":
@@ -83,7 +92,7 @@ final class RemoteCommands {
                         .put("addon", r.getString("addon")).put("binge", r.getString("binge"))
                         .put("position", r.getLong("seconds") * 1000)));
                 break;
-            case "control": return control(r.getString("action"), r.getLong("seconds"), "");
+            case "control": return control(r.getString("action"), r.getLong("seconds"), "", line);
             case "show":
                 show(new JSONObject().put("open", new JSONObject().put("id", r.getString("title"))
                         .put("kind", r.getString("kind")).put("video", r.getString("video"))));
@@ -92,8 +101,8 @@ final class RemoteCommands {
                 show(new JSONObject().put("screen", r.getString("action")).put("query", r.getString("name")));
                 break;
             case "set": set(r.getString("action"), r.getString("name")); break;
-            case "subtitles": control("sub_lang", 0, r.getString("language")); break;
-            case "audio": control("audio_lang", 0, r.getString("language")); break;
+            case "subtitles": control("sub_lang", 0, r.getString("language"), line); break;
+            case "audio": control("audio_lang", 0, r.getString("language"), line); break;
             default: throw new Cannot("unknown command");
         }
         return new JSONObject();
@@ -151,10 +160,29 @@ final class RemoteCommands {
         AudioManager audio = context.getSystemService(AudioManager.class);
         if (audio.isVolumeFixed()) throw new Cannot("This TV's volume can only be changed on the sound system.");
         int now = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
-        boolean limit = change == AudioManager.ADJUST_RAISE && now == audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        boolean end = change == AudioManager.ADJUST_RAISE && now == audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                 || change == AudioManager.ADJUST_LOWER && now == audio.getStreamMinVolume(AudioManager.STREAM_MUSIC);
+        boolean limit = end && stepSetsVolume(audio);
         audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, change, AudioManager.FLAG_SHOW_UI);
         return limit ? new JSONObject().put("limit", true) : new JSONObject();
+    }
+
+    /**
+     * Whether the step Android keeps is what sets how loud it is. From Android 10 on, over HDMI it may be
+     * the other device that sets it (CEC), and the step then stays at one end whatever is heard.
+     */
+    private static boolean stepSetsVolume(AudioManager audio) {
+        if (Build.VERSION.SDK_INT < 29) return true;
+        // Where the film's sound goes; before Android 13, everywhere it could.
+        List<AudioDeviceInfo> outputs = Build.VERSION.SDK_INT >= 33
+                ? audio.getAudioDevicesForAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                : Arrays.asList(audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS));
+        for (AudioDeviceInfo output : outputs) {
+            int type = output.getType();
+            if (type == AudioDeviceInfo.TYPE_HDMI || type == AudioDeviceInfo.TYPE_HDMI_ARC
+                    || type == AudioDeviceInfo.TYPE_HDMI_EARC) return false;
+        }
+        return true;
     }
 
     /**
@@ -162,9 +190,11 @@ final class RemoteCommands {
      * goes into the window's own input path, as one from a keyboard on the screen would: it can reach no
      * other app. Injecting it as the system's would need a permission from Android 14 on.
      */
-    private JSONObject press(int key) throws JSONException, Cannot {
+    private JSONObject press(int key, byte[] line) throws JSONException, Cannot {
         if (!awake()) throw new Cannot("Turn the TV on first.");
         boolean pressed = onMain(() -> {
+            // A busy screen may have kept this waiting.
+            if (check(line).has("invalid")) throw new Cannot("too late");
             Activity screen = focused(PlayerActivity.current) ? PlayerActivity.current
                     : focused(HomeActivity.current) ? HomeActivity.current : null;
             if (screen == null) return false;
@@ -189,14 +219,14 @@ final class RemoteCommands {
         return screen != null && screen.hasWindowFocus();
     }
 
-    private JSONObject control(String action, long seconds, String value) throws JSONException, Cannot {
+    private JSONObject control(String action, long seconds, String value, byte[] line) throws JSONException, Cannot {
         switch (action) {
             case "volume_up": return volume(AudioManager.ADJUST_RAISE);
             case "volume_down": return volume(AudioManager.ADJUST_LOWER);
             case "mute": return volume(AudioManager.ADJUST_TOGGLE_MUTE);
             case "unmute": return volume(AudioManager.ADJUST_UNMUTE);
-            case "ok": return press(KeyEvent.KEYCODE_DPAD_CENTER);
-            case "back": return press(KeyEvent.KEYCODE_BACK);
+            case "ok": return press(KeyEvent.KEYCODE_DPAD_CENTER, line);
+            case "back": return press(KeyEvent.KEYCODE_BACK, line);
         }
         String cmd = action.equals("seek") ? "seekby" : action;
         boolean starts = cmd.equals("resume") || cmd.equals("next") || cmd.equals("previous");
@@ -220,7 +250,7 @@ final class RemoteCommands {
             return o;
         });
         try {
-            return out.put("awake", awake());
+            return out.put("awake", awake()).put("at", SystemClock.elapsedRealtime());
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }

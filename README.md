@@ -97,8 +97,8 @@ once both are there). A notification stays while it is on. It works with the pho
 after the phone restarts or the app is updated. The watch app is not in Garmin's store: [build it](#for-developers) and
 copy it to `GARMIN/Apps` on the watch over USB. Open it on the watch: the time is large in the middle, plus above it is
 louder, minus below quieter, and the button under the time shows whether the film plays or is paused (both signs when
-the watch cannot know). One short buzz means the TV did it; two long ones mean it did not, with a few words on what
-to do.
+the watch cannot know). One short buzz means the TV did it; two long ones mean it did not, or that the watch could
+not tell, with a few words on what to do.
 
 - **Tap the middle**, or press the watch's action button, to play or pause. Only a film that is on the TV's screen
   pauses or resumes; to resume, the TV's app has to be newer than version 17.
@@ -211,6 +211,8 @@ It reaches the TV over ADB and expects `adb` at `~/Android/Sdk/platform-tools/ad
 
 - `search`, `episodes`, `sources` find things; `play`, `pause`, `seek`, `status` control playback.
 - `next` follows the last `play` made with this command, not what was started with the remote.
+- `ok` and `back` are the TV remote's keys, pressed only while Bloodstremio is on the TV's screen. `ok` acts on
+  whatever is selected: only when asked.
 - `add`, `remove`, `forget`, `watched`, `unwatched` change the person's real Stremio library: only when asked.
 - Never print anything under `~/.config/bloodstremio`: it holds the account key.
 
