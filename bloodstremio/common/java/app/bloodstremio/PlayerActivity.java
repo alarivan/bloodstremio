@@ -1073,8 +1073,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                     error = "unsupported " + missing + " " + group.getTrackFormat(0).sampleMimeType;
                 }
             }
-            overlay.fail(title + "\nThis TV cannot play the " + missing + " format");
-            if (!switching) overlay.message(null);
+            // A track warning does not stop the picture: it is not the permanent failure message.
+            overlay.message(title + "\nThis TV cannot play the " + missing + " format");
             writeState();
         }
     }
