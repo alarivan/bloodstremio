@@ -395,7 +395,7 @@ test "a TV that cannot take it leaves playback on this phone and says why" {
     }
     for (status, want) in [("", "Couldn't reach BRAVIA.|"), ("sent", "No answer from BRAVIA: it may be playing there.|unsure")] {
         let a = handing()
-        a.event(Event { t: "lost", status: status.clone() })
+        a.event(Event { t: "lost", line: sent(a), status: status.clone() })
         assert !a.on_tv() && player_told(a) == want
     }
     // Forgotten by the TV, found out by the player's request or by one before it.
@@ -432,6 +432,70 @@ fn asked_tv() -> App {
 
 const IDLE: str = "{\"awake\":true}"
 
+test "an earlier request's failure is not the answer to the player's" {
+    for status in ["", "sent"] {
+        let a = with_home(true)
+        press(mut a, "target", 0)
+        a.event(Event { t: "tick" })
+        let poll = sent(a)
+        a.effects = []
+        a.event(Event { t: "handoff", line: "{\"meta\":\"tt1\",\"kind\":\"series\",\"video\":\"tt1:1:1\"}" })
+        let id = a.next_id - 1
+        a.event(Event { t: "lost", line: poll.clone(), status: status.clone() })
+        assert player_told(a).is_empty()
+        a.event(Event { t: "reply", line: "{\"id\":$id,\"ok\":true,\"data\":{}}" })
+        assert a.on_tv() && player_told(a) == "|"
+    }
+}
+
+test "while the player waits, the phone starts no other video; a screen closing answers it" {
+    let a = handing()
+    press(mut a, "resume", 0)
+    update(mut a, PITT)
+    a.effects = []
+    press(mut a, "episode", 0)
+    answers(mut a, "tt1:1:1", "1080p")
+    press(mut a, "source", 0)
+    assert !asked(a).contains("\"op\":\"play\"") && a.note.contains("Waiting for BRAVIA")
+    a.event(Event { t: "reply", line: "{\"id\":1,\"ok\":false,\"error\":\"Turn the TV on first.\"}" })
+    a.effects = []
+    press(mut a, "source", 0)
+    assert asked(a).contains("\"op\":\"play\"")
+
+    let b = handing()
+    b.effects = []
+    b.event(Event { t: "closing" })
+    assert player_told(b) == "No answer from BRAVIA: it may be playing there.|unsure"
+    b.effects = []
+    b.event(Event { t: "closing" })
+    assert player_told(b).is_empty()
+
+    // Pairing another TV gives the answer up: the phone plays again.
+    let c = handing()
+    c.event(Event { t: "link", url: "bloodstremio://pair?v=1&h=192.168.1.66&p=47400&f=zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz&s=abcdefghijklmnop&n=Other" })
+    press(mut c, "pair", 0)
+    assert c.handing == 0
+}
+
+test "a note about the TV goes after a while, on screen or not" {
+    let a = handing()
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":false,\"error\":\"Turn the TV on first.\"}", ms: 1000 })
+    // The TV's standby is why: it does not take the reason away.
+    a.event(Event { t: "tick", ms: 2000 })
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{\"awake\":false}}", ms: 3000 })
+    assert a.note == "Turn the TV on first."
+    a.event(Event { t: "tick", ms: 21_000 })
+    assert a.note.is_empty()
+
+    // Taken while the app was away, and looked at hours later.
+    let b = handing()
+    b.event(Event { t: "reply", line: "{\"id\":${b.next_id - 1},\"ok\":true,\"data\":{}}", ms: 1000 })
+    b.event(Event { t: "hidden", ms: 2000 })
+    assert b.note == "Continuing on BRAVIA"
+    b.event(Event { t: "hidden", ms: 7_200_000 })
+    assert b.note.is_empty()
+}
+
 test "what the TV was asked to play is not claimed once it plays, sleeps, is lost or never starts" {
     for data in ["{\"awake\":true,\"playing\":{\"id\":\"tt1:1:1\",\"title\":\"The Pitt\"}}", "{\"awake\":false}"] {
         let a = asked_tv()
@@ -446,14 +510,8 @@ test "what the TV was asked to play is not claimed once it plays, sleeps, is los
     let slow = asked_tv()
     status_reply(mut slow, IDLE)
     assert slow.note.starts_with("Playing ")
-    for _ in 0..CLAIM_SECONDS { status_reply(mut slow, IDLE) }
+    slow.event(Event { t: "tick", ms: NOTE_MS })
     assert slow.note.is_empty()
-
-    // Seen, then left: not there on return.
-    let left = asked_tv()
-    status_reply(mut left, IDLE)
-    left.event(Event { t: "hidden" })
-    assert left.note.is_empty()
 
     // Neither pairing nor the switch says anything plays.
     let fresh = with_home(true)
@@ -474,6 +532,16 @@ test "the watch row says when notifications are off, and a tap leads to allowing
     press(mut a, "watch", 0)
     assert !a.saved.watch
     a.saved.watch = true
+    // A taken port is said first, and there is nothing to allow until it is free.
+    a.watch_blocked = true
+    let f = a.frame()
+    let shown = ""
+    for b in f.blocks { for i in b.items { shown.push("${i.t}\n") } }
+    assert shown.contains("On, but blocked") && !shown.contains("notifications off")
+    press(mut a, "watch", 0)
+    assert !a.saved.watch
+    a.saved.watch = true
+    a.watch_blocked = false
     a.event(Event { t: "garmin", garmin: true })
     press(mut a, "watch", 0)
     assert !a.saved.watch

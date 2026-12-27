@@ -42,8 +42,8 @@ final class TvLink {
     interface Listener {
         void line(String reply);
 
-        /** A request got no answer; {@code sent}: it had gone to the TV, which may act on it. */
-        void lost(boolean sent);
+        /** The request {@code line} got no answer; {@code sent}: it had gone to the TV, which may act on it. */
+        void lost(String line, boolean sent);
 
         void found(String host, int port);
     }
@@ -100,6 +100,15 @@ final class TvLink {
         });
     }
 
+    /**
+     * Before a request that must get an answer of its own: a new connection, on which what was sent is
+     * known to have arrived, and no earlier request's failure drops it. UI thread.
+     */
+    void fresh() {
+        failures = new AtomicInteger();
+        io.execute(this::drop);
+    }
+
     /** What comes of it is dropped if another TV is meant by then. */
     void send(String line) {
         String pin = wanted;
@@ -133,7 +142,7 @@ final class TvLink {
                 drop();
                 boolean gone = sent;
                 main.post(() -> {
-                    if (Objects.equals(pin, wanted)) listener.lost(gone);
+                    if (Objects.equals(pin, wanted)) listener.lost(line, gone);
                 });
             }
         });

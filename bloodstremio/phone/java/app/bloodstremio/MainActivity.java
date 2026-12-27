@@ -61,6 +61,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * The phone's screen: blocks the brain draws, stacked in a page, a sheet and the TV's controls above
@@ -76,6 +77,11 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private long app;
     private Session session;
     private TvLink link;
+    /** The player's "Watch on TV". */
+    private final Consumer<String> askTv = playing -> {
+        link.fresh();
+        event("handoff", "line", playing);
+    };
     private AgentClient agent;
     private Pictures pictures;
     private ScrollView scroll;
@@ -191,11 +197,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         event("start", "width", width, "text", name(), "saved", preferences().getString("tv", ""),
                 "line", agent.setup(), "status", agent.hasKey() ? "key" : "", "now", now(),
                 "garmin", WatchService.hasGarmin(this), "muted", muted());
-        PlayerActivity.cast = playing -> {
-            // A fresh connection: on one the TV has since dropped, a request looks sent though it never arrived.
-            link.pause();
-            event("handoff", "line", playing);
-        };
+        PlayerActivity.cast = askTv;
         session = new Session(this);
         session.start();
         open(getIntent());
@@ -481,7 +483,9 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
 
     @Override protected void onDestroy() {
         unlock();
-        PlayerActivity.cast = null;
+        // A newer screen may have taken the player's button over.
+        if (PlayerActivity.cast == askTv) PlayerActivity.cast = null;
+        event("closing");
         voice.cancel();
         agent.close();
         link.close();
@@ -512,10 +516,12 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private void event(String type, Object... pairs) {
         // A callback can still come in after the screen is gone.
         if (app == 0) return;
-        Object[] fields = new Object[pairs.length + 2];
+        Object[] fields = new Object[pairs.length + 4];
         fields[0] = "t";
         fields[1] = type;
-        System.arraycopy(pairs, 0, fields, 2, pairs.length);
+        fields[2] = "ms";
+        fields[3] = SystemClock.elapsedRealtime();
+        System.arraycopy(pairs, 0, fields, 4, pairs.length);
         byte[] out = Core.step(app, Stremio.about(fields));
         if (out == null) return;
         try {
@@ -683,8 +689,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         event("reply", "line", reply);
     }
 
-    @Override public void lost(boolean sent) {
-        event("lost", "status", sent ? "sent" : "");
+    @Override public void lost(String line, boolean sent) {
+        event("lost", "line", line, "status", sent ? "sent" : "");
     }
 
     @Override public void found(String host, int port) {

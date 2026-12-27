@@ -23,7 +23,7 @@ pub struct Saved {
 /// `start` (width, saved, text: the phone's name, line: the agent's setup, status: `key` when one is
 /// kept, now, garmin: Garmin Connect is on this phone, muted: the watch's notification is not allowed), `garmin` (garmin, muted: each time it comes back to the screen), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen, or locked with the TV's controls up; status: `blocked` when the watch's port is taken), `hidden` (it left the screen), `control` (line: `volume_up` or
 /// `volume_down` from the phone's buttons, `pause` or `resume` from the lock screen), `tap`
-/// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost` (status: `sent` when the request had gone to the TV),
+/// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost` (line: the request that got no answer, status: `sent` when it had gone to the TV), `closing` (the screen is being destroyed),
 /// `found` (host, port), `agent` (port: the request, status: the HTTP status, text: the body), `agent_key` (status: `key`
 /// when one is kept), `typed`
 /// (block: `url` or `model`, text), `handoff` (line: what the player was playing), `back`.
@@ -45,6 +45,8 @@ pub struct Event {
     pub now: str = ""
     pub garmin: bool = false
     pub muted: bool = false
+    /// The host's clock, in milliseconds, running while the phone sleeps.
+    pub ms: u64 = 0
 }
 
 /// What the host is to do: `loader` (`text` is a TV effect for the shared loader), `browse`
@@ -103,9 +105,12 @@ pub struct App {
     pub muted: bool = false
     /// The request the player's "Watch on TV" waits for, 0 when none.
     handing: u64 = 0
-    /// A note saying what the TV is about to play, and the seconds it has left to start.
-    claimed: str = ""
-    claim_left: u64 = 0
+    /// The last event's clock.
+    ms: u64 = 0
+    /// The note about the TV that goes by itself, when, and whether what the TV does ends it sooner.
+    told: str = ""
+    told_until: u64 = 0
+    claiming: bool = false
     /// Another app has [[WATCH_PORT]]: no watch gets through.
     pub watch_blocked: bool = false
     /// What this phone calls itself to the TV.
@@ -195,22 +200,31 @@ pub fn switch_target(mut a: App) {
     save(mut a)
 }
 
-/// How long a TV has to show what it was asked to play.
-const CLAIM_SECONDS: u64 = 20
+/// How long a note about the TV stays.
+const NOTE_MS: u64 = 20_000
 
-/// A note of what the TV was asked to play. It goes once the TV shows it (the controls name it
-/// then), sleeps, is lost or has not started in [[CLAIM_SECONDS]].
-fn claim(mut a: App, note: str) {
+/// A note about the TV: old news after [[NOTE_MS]], on screen or not.
+fn tell(mut a: App, note: str) {
     a.note = note.clone()
-    a.claimed = note.clone()
-    a.claim_left = CLAIM_SECONDS
+    a.told = note.clone()
+    a.told_until = a.ms + NOTE_MS
+    a.claiming = false
 }
 
-fn unclaim(mut a: App) {
-    if !a.claimed.is_empty() && a.note == a.claimed { a.note = "" }
-    a.claimed = ""
-    a.claim_left = 0
+/// A note of what the TV was asked to play. It also goes once the TV shows it (the controls name it
+/// then), sleeps or is lost.
+fn claim(mut a: App, note: str) {
+    tell(mut a, note)
+    a.claiming = true
 }
+
+fn untell(mut a: App) {
+    if !a.told.is_empty() && a.note == a.told { a.note = "" }
+    a.told = ""
+    a.claiming = false
+}
+
+fn unclaim(mut a: App) { if a.claiming { untell(mut a) } }
 
 pub fn forget_tv(mut a: App, why: str) {
     a.saved = Saved { hide_ask: a.saved.hide_ask }
@@ -219,7 +233,7 @@ pub fn forget_tv(mut a: App, why: str) {
     a.playing = .None
     a.online = false
     a.page = .None
-    a.note = why.clone()
+    tell(mut a, why)
     save(mut a)
 }
 
@@ -277,6 +291,8 @@ pub fn back(mut a: App) {
 }
 
 pub fn App.event(mut a: App, e: Event) {
+    if e.ms > 0 { a.ms = e.ms }
+    if !a.told.is_empty() && a.ms >= a.told_until { untell(mut a) }
     match e.t {
         "width" => if e.width > 200.0 { a.width = e.width }
         "start" => {
@@ -323,24 +339,18 @@ pub fn App.event(mut a: App, e: Event) {
         }
         "reply" => reply(mut a, e.line)
         "lost" => {
-            a.online = false
-            unclaim(mut a)
-            let pairing = waiting(a, "pair")
-            // A status poll failing with nothing shown is only a TV that is off.
-            let missed = a.on_tv() && a.playing is .Some
-            for k in a.pending.keys_view() { if a.pending.lookup(k) is .Some(c) && c != "status" { missed = true } }
-            if missed { a.note = "Couldn't reach ${a.saved.name}." }
-            a.playing = .None
-            a.pending = Map.new<u64, str>()
-            if pairing { a.note = "Couldn't reach the TV. Is your phone on the same Wi-Fi?"; unpaired(mut a) }
-            if a.on_tv() || a.handing != 0 { effect(mut a, "find") }
-            if a.handing != 0 {
-                // Sent and unanswered, the TV may be starting it: the player here must not play on.
-                let unsure = e.status == "sent"
-                handed(mut a, if unsure { "No answer from ${a.saved.name}: it may be playing there." } else { "Couldn't reach ${a.saved.name}." }, unsure)
+            let failed = std.json.decode<bloodstremio.remote.Request>(e.line) catch { std.json.Bad { .. } => bloodstremio.remote.Request {} }
+            if a.handing != 0 && failed.id != a.handing {
+                // An earlier request's: the player's own is still on its way, and gets its own answer.
+                a.pending = Map.new<u64, str>()
+                a.pending.insert(a.handing, "play")
+            } else {
+                lost(mut a, e.status == "sent")
             }
             agent_tv_reply(mut a, false, "Lost the connection to the TV; it may or may not have done it.", "")
         }
+        // Nothing else will answer a player still waiting on this screen.
+        "closing" => if a.handing != 0 { handed(mut a, no_answer(a), true) }
         "found" => if a.paired() && bloodstremio.remote.is_home_address(e.host) && e.port > 0 && e.port < 65536 {
             a.saved.host = e.host.clone()
             a.saved.port = e.port
@@ -352,9 +362,6 @@ pub fn App.event(mut a: App, e: Event) {
         // Off screen nothing is asked of the TV: what it was playing is not to be trusted after.
         "hidden" => {
             a.live = false
-            // Seen on screen already, it would be old news on return. One not yet seen stays: the
-            // player closes onto it.
-            if a.claim_left < CLAIM_SECONDS { unclaim(mut a) }
             // A start carried from the TV is off: it could no longer stop the TV.
             if !a.tv.title.asked_binge.is_empty() || a.tv.title.asked_position > 1000 { a.tv.title.play_now = false }
             if !a.tv.title.play_now { a.tv.title.asked_position = 0 }
@@ -380,6 +387,11 @@ fn deliver(mut a: App) {
         // The TV's home shows details of the focused poster; the phone has no such place.
         if asked.op == "meta" { continue }
         let e = asked
+        // The TV may still take the player's video: nothing else starts here until it has answered.
+        if e.op == "play" && !a.on_tv() && a.handing != 0 {
+            a.note = "Waiting for ${a.saved.name} to answer."
+            continue
+        }
         let starts = e.op == "play" || e.op == "open"
         if starts {
             played = e.id.clone()
@@ -465,11 +477,28 @@ fn searched(mut a: App) {
     a.note = if a.tv.search.rows.is_empty() { "Nothing found for \"${c.title}\"" } else { "Tap the one you meant" }
 }
 
-fn tick(mut a: App) {
-    if a.claim_left > 0 {
-        a.claim_left -= 1
-        if a.claim_left == 0 { unclaim(mut a) }
+/// A request got no answer: the TV is off, gone or silent.
+fn lost(mut a: App, sent: bool) {
+    a.online = false
+    unclaim(mut a)
+    let pairing = waiting(a, "pair")
+    // A status poll failing with nothing shown is only a TV that is off.
+    let missed = a.on_tv() && a.playing is .Some
+    for k in a.pending.keys_view() { if a.pending.lookup(k) is .Some(c) && c != "status" { missed = true } }
+    if missed { tell(mut a, "Couldn't reach ${a.saved.name}.") }
+    a.playing = .None
+    a.pending = Map.new<u64, str>()
+    if pairing { tell(mut a, "Couldn't reach the TV. Is your phone on the same Wi-Fi?"); unpaired(mut a) }
+    if a.on_tv() || a.handing != 0 { effect(mut a, "find") }
+    if a.handing != 0 {
+        // Sent and unanswered, the TV may be starting it: the player here must not play on.
+        handed(mut a, if sent { no_answer(a) } else { "Couldn't reach ${a.saved.name}." }, sent)
     }
+}
+
+fn no_answer(a: App) -> str { "No answer from ${a.saved.name}: it may be playing there." }
+
+fn tick(mut a: App) {
     // Asked while playing here too: a title the TV is playing carries on from the same source.
     if a.paired() && !waiting(a, "status") { send(mut a, bloodstremio.remote.Request { cmd: "status" }) }
 }
@@ -624,7 +653,7 @@ fn handoff(mut a: App, line: str) {
 /// Tells the waiting player whether the TV took its video.
 fn handed(mut a: App, why: str, unsure: bool) {
     a.handing = 0
-    a.note = why.clone()
+    tell(mut a, why)
     a.effects.push(Effect { op: "handed", line: why.clone(), text: if unsure { "unsure" } else { "" } })
 }
 
@@ -647,7 +676,7 @@ fn reply(mut a: App, line: str) {
     }
     if !r.ok {
         // A refused pairing says nothing about the TV already paired.
-        if cmd == "pair" { a.note = move error; unpaired(mut a); return }
+        if cmd == "pair" { tell(mut a, error); unpaired(mut a); return }
         if r.error == "not paired" {
             // Whichever request found out, nothing will answer the player's now.
             let waits = a.handing != 0
@@ -656,8 +685,8 @@ fn reply(mut a: App, line: str) {
             return
         }
         a.online = true
-        a.note = move error
-        if handover { handed(mut a, a.note.clone(), false) }
+        tell(mut a, error)
+        if handover { handed(mut a, error, false) }
         return
     }
     a.online = true
@@ -673,7 +702,7 @@ fn reply(mut a: App, line: str) {
         a.offer = .None
         a.page = .None
         save(mut a)
-        a.note = "Paired with ${a.saved.name}"
+        tell(mut a, "Paired with ${a.saved.name}")
         return
     }
     if cmd == "status" {

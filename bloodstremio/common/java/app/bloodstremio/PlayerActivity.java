@@ -89,8 +89,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     static String castTo = "";
     /** Takes what the player is showing to the phone's screen, which answers with {@link #handed}. UI thread. */
     static Consumer<String> cast;
-    /** "Watch on TV" waits, paused, for the TV's answer; whether it was playing. */
+    /**
+     * "Watch on TV" waits for the TV's answer, and nothing plays here meanwhile; whether it was playing.
+     * Another video loaded ends the wait: the answer is not for it.
+     */
     private boolean asking, askedPlaying;
+    /** Which next or previous episode lookup is the live one. */
+    private int lookups;
     /** "Asking…", taken away when the answer comes: a toast waits its turn behind another. */
     private Toast askingNote;
     private long tapped;
@@ -325,7 +330,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         asking = true;
         askedPlaying = player.getPlayWhenReady();
-        // Paused while asking, so that the two never play at once.
+        // An episode still being looked up must not start over the question.
+        if (switching) {
+            switching = false;
+            overlay.message(null);
+        }
         player.pause();
         askingNote = Toast.makeText(this, "Asking " + castTo + "…", Toast.LENGTH_SHORT);
         askingNote.show();
@@ -337,14 +346,19 @@ public final class PlayerActivity extends Activity implements Player.Listener {
      * may have taken it all the same leaves this one paused. UI thread.
      */
     void handed(String why, boolean unsure) {
-        if (askingNote != null) askingNote.cancel();
+        // Left, or showing another video since: the app's screen says what came of it.
+        if (!asking || isFinishing()) return;
+        asking = false;
+        askingNote.cancel();
         if (why.isEmpty()) {
             finish();
             return;
         }
-        if (asking && askedPlaying && !unsure && started && !isFinishing()) player.play();
-        asking = false;
         Toast.makeText(this, why, Toast.LENGTH_LONG).show();
+        if (unsure || !askedPlaying || !started) return;
+        // It ran out while the next episode was being looked up: that is taken up again.
+        if (player.getPlaybackState() == Player.STATE_ENDED) onPlaybackStateChanged(Player.STATE_ENDED);
+        else player.play();
     }
 
     /** One of the controls, by OK or a tap. */
@@ -573,16 +587,17 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     /** The next or previous episode from the same release; without it, the title screen's sources. */
     private void playEpisode(boolean forward) {
-        if (switching) return;
+        if (switching || asking) return;
         Progress.Episode next = progress == null ? null : forward ? progress.next : progress.previous;
         if (next == null) return;
         switching = true;
+        int lookup = ++lookups;
         tick();
         overlay.message("Finding " + next.tag + "…");
         String wantAddon = addon, wantBinge = binge, series = meta, kind = type, shownName = title;
         List<JSONObject> found = new ArrayList<>();
         Stremio.sources(this, kind, next.video, false, net, batch -> main.post(() -> {
-            if (!switching || !series.equals(meta) || batch == null) return;
+            if (!switching || lookup != lookups || !series.equals(meta) || batch == null) return;
             try {
                 JSONObject b = new JSONObject(Stremio.text(batch)).getJSONObject("sources");
                 JSONArray list = b.optJSONArray("list");
@@ -883,13 +898,18 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             tick();
         }
         // Ended while the next episode, already asked for, is still being looked up: wait for it.
-        if (state == Player.STATE_ENDED && !switching) {
+        if (state == Player.STATE_ENDED && !switching && !asking) {
             if (autoplay && !cancelled && progress != null && progress.next != null) playEpisode(true);
             else finish();
         }
     }
 
     @Override public void onPlayWhenReadyChanged(boolean play, int reason) {
+        // Whatever asked to play: the TV may be about to.
+        if (play && asking) {
+            player.pause();
+            return;
+        }
         writeState();
         leaving = play;
         if (started) flash();
@@ -996,7 +1016,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         super.onStart();
         started = true;
         main.post(heartbeat);
-        if (refused != null) {
+        if (refused != null && !asking) {
             load(refused);
         } else if (torrent == null && url.startsWith("torrent:")) {
             // Stopping closed the torrent: the same one again, from where it was.

@@ -453,9 +453,10 @@ fn settings_tab(mut a: App, mut f: Frame) {
     row(mut a, mut b, y, "TV", if a.paired() { "Forget ${a.saved.name}" } else { "Scan its code" }, if a.paired() { "forget" } else { "scan" }, 0)
     y += 52.0
     if a.garmin && a.paired() {
-        // Without its notification nothing on the phone shows that a watch can reach the TV.
-        let muted = a.saved.watch && a.muted
-        row(mut a, mut b, y, "Garmin watch", if !a.saved.watch { "Off" } else if muted { "On, notifications off" } else if a.watch_blocked { "On, but blocked" } else { "On" }, if muted { "allow_notify" } else { "watch" }, 0)
+        // Without its notification nothing on the phone shows that a watch can reach the TV. A taken
+        // port comes first: no watch gets through at all then.
+        let muted = a.saved.watch && a.muted && !a.watch_blocked
+        row(mut a, mut b, y, "Garmin watch", if !a.saved.watch { "Off" } else if a.watch_blocked { "On, but blocked" } else if muted { "On, notifications off" } else { "On" }, if muted { "allow_notify" } else { "watch" }, 0)
         y += 52.0
         if muted {
             row(mut a, mut b, y, "Turn Garmin watch off", "", "watch", 0)
@@ -742,6 +743,7 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
             a.note = "Pairing…"
             // Answers still owed by another TV will not come.
             a.pending = Map.new<u64, str>()
+            a.handing = 0
             send(mut a, bloodstremio.remote.Request { cmd: "pair", secret: o.secret.clone(), name: a.device.clone() })
         }
         "browse" => a.effects.push(Effect { op: "browse", text: "https://${a.tv.signin.link}" })
