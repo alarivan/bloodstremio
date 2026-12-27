@@ -34,11 +34,16 @@ class Recorder {
     private var _part as Number = 0;
     private var _cue as Number = 0;
     private var _gyro as Boolean = false;
+    private var _heard as Number = 0;
+    //! Of those, with the gyroscope's.
+    private var _turned as Number = 0;
+    private var _heardAt as Number = 0;
+    private var _full as Boolean = false;
+    private var _lasted as Number = 0;
 
     // The part being filled.
     private var _batches as Number = 0;
-    private var _times as String = "";
-    private var _counts as String = "";
+    private var _listed as String = "";
     private var _cues as String = "";
     private var _accel as ByteArray = []b;
     private var _turn as ByteArray = []b;
@@ -58,14 +63,14 @@ class Recorder {
 
     function title() as String {
         if (recording) {
-            return "START to stop";
+            return _mode == SPEED ? "Please wait" : "START to stop";
         }
         return "Part " + (_mode + 1) + " of 3";
     }
 
     function text() as String {
-        if (recording && _mode != SPEED && _part == 0 && _batches == 0 && System.getTimer() - _began > 6000) {
-            return "No motion comes from the watch";
+        if (trouble() && recording) {
+            return still() ? "No motion comes from the watch" : "No gyroscope.\nSTART to stop";
         }
         if (recording && _mode == MOVEMENT) {
             return _cue == 0 ? "Wait for the buzz" : _cue + " of " + TIMES;
@@ -83,6 +88,28 @@ class Recorder {
         return _mode == MOVEMENT ? "Your movement,\nonce at each buzz.\nSTART begins" : "Ordinary things.\nSTART begins";
     }
 
+    //! Something the recording needs is not there.
+    function trouble() as Boolean {
+        if (_mode == SPEED) {
+            return false;
+        }
+        return recording ? still() || turnless() : _done.length() > 0 && (_full || turnless() || gaps());
+    }
+
+    private function still() as Boolean {
+        return System.getTimer() - _heardAt > 6000;
+    }
+
+    //! It may take a batch or two to start.
+    private function turnless() as Boolean {
+        return _heard - _turned > 2;
+    }
+
+    //! Whether batches are missing: one comes each second.
+    private function gaps() as Boolean {
+        return _heard < _lasted - 3;
+    }
+
     function turn(by as Number) as Void {
         if (recording) {
             return;
@@ -94,7 +121,10 @@ class Recorder {
 
     function toggle() as Void {
         if (recording) {
-            stop();
+            // The speed test ends by itself.
+            if (_mode != SPEED) {
+                stop();
+            }
             return;
         }
         recording = true;
@@ -112,6 +142,10 @@ class Recorder {
         _began = System.getTimer();
         _part = 0;
         _cue = 0;
+        _heard = 0;
+        _turned = 0;
+        _heardAt = _began;
+        _full = false;
         empty();
         listen();
         _timer.start(method(:onCue), _mode == MOVEMENT ? CUE_MS : 1000, true);
@@ -119,11 +153,11 @@ class Recorder {
 
     //! With the gyroscope where the watch gives both, else without.
     private function listen() as Void {
-        var accelerometer = { :enabled => true, :sampleRate => RATE };
+        var accelerometer = { :enabled => true, :sampleRate => RATE, :includeTimestamps => true };
         _gyro = true;
         try {
             Sensor.registerSensorDataListener(method(:onMotion),
-                { :period => 1, :accelerometer => accelerometer, :gyroscope => { :enabled => true, :sampleRate => RATE } });
+                { :period => 1, :accelerometer => accelerometer, :gyroscope => { :enabled => true, :sampleRate => RATE, :includeTimestamps => true } });
         } catch (e) {
             _gyro = false;
             Sensor.registerSensorDataListener(method(:onMotion), { :period => 1, :accelerometer => accelerometer });
@@ -149,8 +183,14 @@ class Recorder {
         }
         var accel = data.accelerometerData;
         var turn = data.gyroscopeData;
-        _times += System.getTimer() + " ";
-        _counts += (accel == null ? 0 : accel.x.size()) + " ";
+        _heardAt = System.getTimer();
+        _heard++;
+        // A batch may be handed over late: the watch's own times of its first and last sample as well.
+        _listed += _heardAt + "," + span(accel == null ? 0 : accel.x.size(), accel == null ? null : accel.timestamp)
+            + "," + span(turn == null ? 0 : turn.x.size(), turn == null ? null : turn.timestamp) + " ";
+        if (turn != null && turn.x.size() > 0) {
+            _turned++;
+        }
         if (accel != null) {
             pack(_accel, accel.x, accel.y, accel.z, 1);
         }
@@ -162,6 +202,13 @@ class Recorder {
         if (_batches == PART) {
             keep();
         }
+    }
+
+    private function span(count as Number, times as Array<Number>?) as String {
+        if (times == null || times.size() == 0) {
+            return count + ",,";
+        }
+        return count + "," + times[0] + "," + times[times.size() - 1];
     }
 
     //! x, y and z of each sample as 16-bit numbers, low byte first.
@@ -178,20 +225,25 @@ class Recorder {
     }
 
     private function keep() as Void {
-        outbox.put({
+        // What does not fit ends the recording; the parts before it are safe.
+        if (!outbox.put({
             "kind" => _mode == MOVEMENT ? "movement" : "ordinary",
             "take" => _take,
             "part" => _part,
             "began" => _began,
             "gyro" => _gyro,
-            "times" => _times,
-            "counts" => _counts,
+            "batches" => _listed,
             "cues" => _cues,
             "accel" => text64(_accel),
             "turn" => text64(_turn)
-        });
+        })) {
+            _full = true;
+        }
         _part++;
         empty();
+        if (_full) {
+            stop();
+        }
     }
 
     private function text64(bytes as ByteArray) as String {
@@ -206,8 +258,7 @@ class Recorder {
 
     private function empty() as Void {
         _batches = 0;
-        _times = "";
-        _counts = "";
+        _listed = "";
         _cues = "";
         _accel = []b;
         _turn = []b;
@@ -218,14 +269,32 @@ class Recorder {
             return;
         }
         recording = false;
-        if (_mode == SPEED) {
-            _speed.stop();
-        } else {
+        if (_mode != SPEED) {
             _timer.stop();
             Sensor.unregisterSensorDataListener();
-            keep();
-            _done = "Done.\nSTART: another\nDOWN: next part";
+            _lasted = (System.getTimer() - _began) / 1000;
+            if (!_full) {
+                keep();
+            }
+            if (_full) {
+                _done = "The watch is full.\nWait until all is sent";
+            } else if (_heard == 0) {
+                _done = "Nothing recorded.\nSTART: again";
+            } else if (gaps()) {
+                _done = "Only " + _heard + " of " + _lasted + " s recorded.\nSTART: again";
+            } else {
+                _done = (turnless() ? "No gyroscope, " : "Done, ") + _heard + " s.\nSTART: another\nDOWN: next part";
+            }
         }
         WatchUi.requestUpdate();
+    }
+
+    //! The app ends.
+    function close() as Void {
+        if (recording && _mode == SPEED) {
+            _speed.interrupt();
+        } else {
+            stop();
+        }
     }
 }

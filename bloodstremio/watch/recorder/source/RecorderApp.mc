@@ -22,7 +22,7 @@ class RecorderApp extends Application.AppBase {
     function onStop(state as Dictionary?) as Void {
         var recorder = _recorder;
         if (recorder != null) {
-            recorder.stop();
+            recorder.close();
         }
     }
 }
@@ -73,7 +73,7 @@ class RecorderView extends WatchUi.View {
         dc.drawText(width / 2, height * 0.15, Graphics.FONT_XTINY, _recorder.title(), middle);
         new WatchUi.TextArea({
             :text => _recorder.text(),
-            :color => _recorder.recording ? Graphics.COLOR_GREEN : Graphics.COLOR_WHITE,
+            :color => _recorder.trouble() ? Graphics.COLOR_YELLOW : (_recorder.recording ? Graphics.COLOR_GREEN : Graphics.COLOR_WHITE),
             :font => [Graphics.FONT_LARGE, Graphics.FONT_MEDIUM, Graphics.FONT_SMALL, Graphics.FONT_TINY, Graphics.FONT_XTINY],
             :justification => middle,
             :locX => width * 0.1,
@@ -81,6 +81,8 @@ class RecorderView extends WatchUi.View {
             :width => width * 0.8,
             :height => height * 0.52
         }).draw(dc);
-        dc.drawText(width / 2, height * 0.83, Graphics.FONT_XTINY, _recorder.outbox.status(), middle);
+        if (!_recorder.recording) {
+            dc.drawText(width / 2, height * 0.83, Graphics.FONT_XTINY, _recorder.outbox.status(), middle);
+        }
     }
 }

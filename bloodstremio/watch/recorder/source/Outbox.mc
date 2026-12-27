@@ -1,6 +1,7 @@
 import Toybox.Application;
 import Toybox.Communications;
 import Toybox.Lang;
+import Toybox.System;
 import Toybox.Timer;
 import Toybox.WatchUi;
 
@@ -10,9 +11,13 @@ class Outbox {
     // `PORT` in receive.py.
     private const URL = "http://127.0.0.1:47402/motion";
 
+    // Garmin Connect may never answer a request.
+    private const LIMIT_MS = 20000;
+
     private var _first as Number;
     private var _next as Number;
     private var _sending as Boolean = false;
+    private var _sentAt as Number = 0;
     private var _problem as Number = 0;
     private var _timer as Timer.Timer = new Timer.Timer();
 
@@ -24,14 +29,33 @@ class Outbox {
         _timer.start(method(:send), 5000, true);
     }
 
-    function put(part as Dictionary<Application.Storage.KeyType, Application.Storage.ValueType>) as Void {
-        Application.Storage.setValue("part" + _next, part as Application.Storage.ValueType);
+    //! False when the watch has no room for it.
+    function put(part as Dictionary<Application.Storage.KeyType, Application.Storage.ValueType>) as Boolean {
+        if (!save("part" + _next, part as Application.Storage.ValueType) || !save("next", _next + 1)) {
+            return false;
+        }
         _next++;
-        Application.Storage.setValue("next", _next);
         send();
+        return true;
+    }
+
+    function save(key as String, value as Application.Storage.ValueType) as Boolean {
+        try {
+            Application.Storage.setValue(key, value);
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
     function send() as Void {
+        if (_sending && System.getTimer() - _sentAt > LIMIT_MS) {
+            // Calls onSent, on the spot.
+            _sending = false;
+            Communications.cancelAllRequests();
+            _problem = Communications.NETWORK_REQUEST_TIMED_OUT;
+            WatchUi.requestUpdate();
+        }
         if (_sending || _first == _next) {
             return;
         }
@@ -41,6 +65,7 @@ class Outbox {
             return;
         }
         _sending = true;
+        _sentAt = System.getTimer();
         Communications.makeWebRequest(
             URL,
             part as Dictionary<Object, Object>,
@@ -54,6 +79,10 @@ class Outbox {
     }
 
     function onSent(code as Number, data as Dictionary or String or Null) as Void {
+        // One given up on.
+        if (!_sending) {
+            return;
+        }
         _sending = false;
         _problem = code == 200 ? 0 : code;
         if (code == 200) {
@@ -66,7 +95,7 @@ class Outbox {
     private function drop() as Void {
         Application.Storage.deleteValue("part" + _first);
         _first++;
-        Application.Storage.setValue("first", _first);
+        save("first", _first);
     }
 
     function status() as String {

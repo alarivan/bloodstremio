@@ -36,21 +36,31 @@ class SpeedTest {
             return "Testing " + (_step + 1) + " of " + STEPS + "\nkeep moving\nyour wrist";
         }
         if (unfinished()) {
-            return "That one ended the app.\nSTART goes on";
+            return "Not finished.\nSTART goes on";
         }
         return _results.length() > 0 ? "Done, thank you" : "Speed test,\n30 seconds.\nSTART begins";
     }
 
-    //! The last test ended with the app.
+    //! The app ended in the middle of it.
     function unfinished() as Boolean {
-        return Application.Storage.getValue("trying") != null;
+        return Application.Storage.getValue("trying") != null || Application.Storage.getValue("again") != null;
+    }
+
+    //! The app is being closed, which is nothing the step did: it is done again. What there is goes out.
+    function interrupt() as Void {
+        _recorder.outbox.save("again", _step);
+        Application.Storage.deleteValue("trying");
+        quiet();
+        send();
     }
 
     function start() as Void {
         var trying = Application.Storage.getValue("trying");
+        var again = Application.Storage.getValue("again");
         var results = Application.Storage.getValue("results");
         _results = results instanceof String ? results : "";
-        _step = 0;
+        _step = again instanceof Number ? again : 0;
+        Application.Storage.deleteValue("again");
         if (trying instanceof Number) {
             note(trying, "ends the app");
             _step = trying + 1;
@@ -65,7 +75,7 @@ class SpeedTest {
 
     private function note(step as Number, what as String) as Void {
         _results += name(step) + ": " + what + "; ";
-        Application.Storage.setValue("results", _results);
+        _recorder.outbox.save("results", _results);
     }
 
     private function run() as Void {
@@ -76,7 +86,7 @@ class SpeedTest {
         _calls = 0;
         _samples = 0;
         _last = null;
-        Application.Storage.setValue("trying", _step);
+        _recorder.outbox.save("trying", _step);
         if (_step >= PERIODS.size()) {
             _poll.start(method(:onPoll), 50, true);
         }
@@ -138,15 +148,16 @@ class SpeedTest {
         Sensor.unregisterSensorDataListener();
     }
 
-    private function finish() as Void {
+    private function send() as Void {
         _recorder.outbox.put({ "kind" => "speed", "take" => Time.now().value(), "results" => _results });
-        _recorder.stop();
     }
 
-    function stop() as Void {
+    private function finish() as Void {
         _timer.stop();
         quiet();
+        send();
         Application.Storage.deleteValue("trying");
         Application.Storage.deleteValue("results");
+        _recorder.stop();
     }
 }
