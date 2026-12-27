@@ -98,6 +98,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
      * Android may destroy and make again. Another video opened ends the wait: the answer is not for it.
      */
     private static boolean asking;
+    /** What the waiting player says about "Watch on TV"; kept across a remade player. */
+    private static String waitingNote = "";
     private boolean askedPlaying;
     /** The TV was asked and has not said no: loading does not start the video, in a remade player either. */
     private boolean held;
@@ -215,7 +217,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 .put("paused", !player.getPlayWhenReady())
                 .put("action", counting || offering ? "next" : skipTo >= 0 ? "skip" : "")
                 .put("meta", meta).put("addon", addon).put("binge", binge).put("account", Account.tag(this))
-                .put("shown", started);
+                .put("shown", started).put("rendered", pictured);
     }
 
     @Override protected void onCreate(Bundle saved) {
@@ -272,8 +274,12 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         registerReceiver(control, new IntentFilter(CONTROL), Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED);
         // Restored after Android ended the process: what was playing then, not what it was started with.
         Bundle was = saved == null ? null : saved.getBundle("playing");
-        if (was == null) asking = false;
-        else held = was.getBoolean("held");
+        if (was == null) {
+            asking = false;
+            waitingNote = "";
+        } else {
+            held = was.getBoolean("held");
+        }
         load(was == null ? getIntent() : new Intent().putExtras(was));
     }
 
@@ -355,23 +361,32 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         player.pause();
         // Stays up: the TV takes a moment to show the video, and this one stays paused until it does.
-        overlay.message("Asking " + castTo + "…");
+        waitingNote = "Asking " + castTo + "…";
+        overlay.waiting(waitingNote);
         cast.accept(now);
     }
 
     /**
-     * The end of "Watch on TV": the TV shows the video ({@code why} is empty), or why not. A TV that
-     * may have taken it all the same leaves this one paused. UI thread.
+     * News for the waiting player. `mode`: "waiting" after 20 s without the film, "unsure" to stay
+     * paused with the reason, else the TV refused it or cannot be reached and playing goes on here.
+     * UI thread.
      */
-    static void answered(String why, boolean unsure) {
+    static void answered(String why, String mode) {
         if (!asking) return;
+        if (mode.equals("waiting")) {
+            waitingNote = why;
+            if (current != null && !current.isFinishing()) current.overlay.waiting(why);
+            return;
+        }
         asking = false;
+        waitingNote = "";
         // Left, or showing another video since: the app's screen says what came of it. Destroyed
         // meanwhile, the player comes back paused.
-        if (current != null && !current.isFinishing()) current.handed(why, unsure);
+        if (current != null && !current.isFinishing()) current.handed(why, mode.equals("unsure"));
     }
 
     private void handed(String why, boolean unsure) {
+        overlay.waiting(null);
         overlay.message(null);
         if (why.isEmpty()) {
             finish();
@@ -387,6 +402,27 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         // It ran out while the next episode was being looked up: that is taken up again.
         else if (player.getPlaybackState() == Player.STATE_ENDED) onPlaybackStateChanged(Player.STATE_ENDED);
         else player.play();
+    }
+
+    /** Play here, chosen by the viewer: stop waiting and tell the phone not to watch the TV for it. */
+    private void playHere() {
+        cancelWait();
+        held = false;
+        if (refused != null) load(refused);
+        else if (player.getPlaybackState() == Player.STATE_ENDED) {
+            player.seekTo(0);
+            player.play();
+        } else {
+            player.play();
+        }
+        flash();
+    }
+
+    private void cancelWait() {
+        asking = false;
+        waitingNote = "";
+        overlay.waiting(null);
+        if (cast != null) cast.accept("cancel");
     }
 
     /** One of the controls, by OK or a tap. */
@@ -418,7 +454,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         super.onNewIntent(intent);
         if (intent.hasExtra("url")) {
             setIntent(intent);
+            if (asking) cancelWait();
             asking = held = false;
+            waitingNote = "";
             load(intent);
         }
     }
@@ -455,7 +493,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         skipTo = -1;
         skips = new PlayerSkips();
         overlay.reset(title, type.equals("series"));
-        if (asking) overlay.message("Asking " + castTo + "…");
+        if (asking) overlay.waiting(waitingNote.isEmpty() ? "Asking " + castTo + "…" : waitingNote);
         if (url.isEmpty()) {
             error = "no url";
             writeState();
@@ -923,8 +961,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             case KeyEvent.KEYCODE_ENTER:
                 if (!first) return true;
                 // Pressed twice to start a video, the second OK arrives here before the picture: it
-                // is not a pause. One the arrows led to is meant.
-                if (!pictured && !overlay.steered()) return true;
+                // is not a pause. One the arrows led to is meant. While waiting for the TV, the
+                // first OK is the viewer asking to play here.
+                if (!pictured && !overlay.steered() && !asking) return true;
                 if (!shown) {
                     if (counting || offering || skipTo >= 0) act();
                     else {
@@ -948,7 +987,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     }
 
     private void toggle() {
-        if (switching || asking) return;
+        if (switching) return;
+        if (asking) {
+            playHere();
+            return;
+        }
         if (player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED) player.pause();
         else if (player.getPlaybackState() == Player.STATE_ENDED) { player.seekTo(0); player.play(); }
         else player.play();
@@ -1134,6 +1177,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     /** The screen behind shows what was watched last, not what the player was opened with. */
     @Override protected void onPause() {
         super.onPause();
+        if (isFinishing() && asking) cancelWait();
         reportPlayed();
     }
 

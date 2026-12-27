@@ -79,6 +79,10 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private TvLink link;
     /** The player's "Watch on TV". */
     private final Consumer<String> askTv = playing -> {
+        if ("cancel".equals(playing)) {
+            event("handoff_cancel");
+            return;
+        }
         link.fresh();
         event("handoff", "line", playing);
     };
@@ -595,7 +599,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
                 startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
                 break;
-            case "handed": PlayerActivity.answered(e.getString("line"), !e.getString("text").isEmpty()); break;
+            case "handed": PlayerActivity.answered(e.getString("line"), e.getString("text")); break;
             case "scan": scan(); break;
             case "agent_http": agent.post(e.getString("host"), e.getString("text"), e.getLong("port")); break;
             case "save_agent": agent.setSetup(e.getString("text")); break;

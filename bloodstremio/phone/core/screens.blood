@@ -658,7 +658,7 @@ pub fn App.frame(mut a: App) -> Frame {
     a.shown = []
     let f = Frame {}
     f.volume = a.on_tv() && a.playing is .Some
-    f.awaiting = a.show_by != 0
+    f.awaiting = a.waiting_show
     if a.on_tv() && a.playing is .Some(now) {
         f.tv_title = now.title.clone()
         f.tv_paused = now.paused
@@ -747,7 +747,9 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
             // Answers still owed by another TV will not come.
             a.pending = Map.new<u64, str>()
             a.handing = 0
+            a.waiting_show = false
             a.show_by = 0
+            a.show_pos = .None
             send(mut a, bloodstremio.remote.Request { cmd: "pair", secret: o.secret.clone(), name: a.device.clone() })
         }
         "browse" => a.effects.push(Effect { op: "browse", text: "https://${a.tv.signin.link}" })

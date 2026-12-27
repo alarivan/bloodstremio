@@ -74,6 +74,8 @@ final class PlayerOverlay extends View {
     private String subtitles = "Off", audio = "Audio", message;
     /** Why the video will not play: stays, whatever else comes and goes. */
     private String failure;
+    /** Watch on TV's note: stays over the picture until the wait ends, controls or not. */
+    private String waiting;
     /** The skip button ("Skip intro"), or with `upNext` the next episode's offer. null: none. */
     private String action, upNext;
     private boolean series, previous, next, playing, visible, panel, touched, counting;
@@ -122,7 +124,7 @@ final class PlayerOverlay extends View {
     void reset(String name, boolean isSeries) {
         removeCallbacks(timeout);
         visible = panel = previous = next = false;
-        action = upNext = message = failure = null;
+        action = upNext = message = failure = waiting = null;
         barTime = panelTime = 0;
         Matcher match = EPISODE.matcher(name);
         boolean tagged = match.matches();
@@ -177,6 +179,7 @@ final class PlayerOverlay extends View {
 
     void message(String say) { message = say; invalidate(); }
     void fail(String why) { failure = why; invalidate(); }
+    void waiting(String say) { waiting = say; invalidate(); }
     boolean controls() { return visible; }
     boolean picking() { return panel; }
     /** Whether the arrows have moved the focus since the controls came up. */
@@ -447,7 +450,7 @@ final class PlayerOverlay extends View {
             drawPanel(c);
             c.restore();
         }
-        String say = message != null ? message : failure;
+        String say = waiting != null ? waiting : message != null ? message : failure;
         if (say != null) {
             String[] lines = say.split("\n");
             float tall = 32 + lines.length * 21, top = (H - tall) / 2;

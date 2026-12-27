@@ -65,6 +65,8 @@ pub struct Playing {
     pub account: str = ""
     /// Whether the player is what the TV shows. A TV up to version 17 does not say.
     pub shown: Option<bool> = .None
+    /// Whether the first frame has been shown. A TV up to version 20 does not say.
+    pub rendered: Option<bool> = .None
 }
 
 /// A fingerprint of a signed-in email, to tell accounts apart without sending the address.

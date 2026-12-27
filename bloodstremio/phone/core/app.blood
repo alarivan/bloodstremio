@@ -105,13 +105,17 @@ pub struct App {
     pub muted: bool = false
     /// The request the player's "Watch on TV" waits for, 0 when none.
     handing: u64 = 0
-    /// After the TV's yes, which comes before it has a source: until when the player waits to see the
-    /// video there, 0 when it does not; only statuses asked from `show_from` on count.
+    /// After the TV's yes the player waits for the TV's status to show the video, and keeps looking
+    /// until it does or the viewer presses Play here.
+    pub waiting_show: bool = false
+    /// When to say the TV hasn't started it yet, 0 once said or not waiting.
     pub show_by: u64 = 0
+    /// Only status replies to requests sent from `show_from` on count, never one asked before the yes.
     show_from: u64 = 0
-    /// What the TV was asked for, and the request calling it off again.
+    /// The last position seen for the expected video, to tell an unknown-length stream is playing.
+    show_pos: Option<u64> = .None
+    /// What the TV was asked for.
     expected: Handoff = Handoff {}
-    calloff: u64 = 0
     /// The last event's clock.
     ms: u64 = 0
     /// The note about the TV that goes by itself, when, and whether what the TV does ends it sooner.
@@ -164,8 +168,11 @@ fn send(mut a: App, move r: bloodstremio.remote.Request) {
     a.next_id += 1
     a.pending.insert(r.id, r.cmd.clone())
     a.effects.push(Effect { op: "send", line: std.json.encode(r) })
-    // Told to show something else, the TV will not show what the player waits for.
-    if a.show_by != 0 && (r.cmd == "play" || r.cmd == "show" || r.cmd == "screen") { handed(mut a, "", false) }
+    // Another command that changes what the TV shows ends the wait as unsure; the player keeps its film.
+    if r.id != a.handing && (a.handing != 0 || a.waiting_show)
+        && (r.cmd == "play" || r.cmd == "show" || r.cmd == "screen") {
+        handed(mut a, "The TV was asked to show something else.", true)
+    }
 }
 
 fn waiting(a: App, cmd: str) -> bool {
@@ -239,7 +246,9 @@ pub fn forget_tv(mut a: App, why: str) {
     a.saved = Saved { hide_ask: a.saved.hide_ask }
     a.pending = Map.new<u64, str>()
     a.handing = 0
+    a.waiting_show = false
     a.show_by = 0
+    a.show_pos = .None
     a.playing = .None
     a.online = false
     a.page = .None
@@ -303,7 +312,6 @@ pub fn back(mut a: App) {
 pub fn App.event(mut a: App, e: Event) {
     if e.ms > 0 { a.ms = e.ms }
     if !a.told.is_empty() && a.ms >= a.told_until { untell(mut a) }
-    if a.show_by != 0 && a.ms >= a.show_by { not_shown(mut a, true) }
     match e.t {
         "width" => if e.width > 200.0 { a.width = e.width }
         "start" => {
@@ -361,9 +369,11 @@ pub fn App.event(mut a: App, e: Event) {
             agent_tv_reply(mut a, false, "Lost the connection to the TV; it may or may not have done it.", "")
         }
         // Nothing else will answer a player still waiting on this screen.
-        "closing" => if a.handing != 0 || a.show_by != 0 { handed(mut a, no_answer(a), true) }
+        "closing" => if a.handing != 0 || a.waiting_show { handed(mut a, no_answer(a), true) }
         // Once a second while the player waits over this screen.
-        "follow" => if a.show_by != 0 { tick(mut a) }
+        "follow" => if a.waiting_show { tick(mut a) }
+        // Pressing Play on this phone ends the wait; nothing is sent to the TV.
+        "handoff_cancel" => cancel_handoff(mut a)
         "found" => if a.paired() && bloodstremio.remote.is_home_address(e.host) && e.port > 0 && e.port < 65536 {
             a.saved.host = e.host.clone()
             a.saved.port = e.port
@@ -384,6 +394,8 @@ pub fn App.event(mut a: App, e: Event) {
         "control" => if !waiting(a, "control") { control(mut a, e.line, 0) }
         _ => {}
     }
+    // After whatever came: a reply before the clock may have shown the video, and then the clock is moot.
+    if a.waiting_show && a.show_by != 0 && a.ms >= a.show_by { not_started(mut a) }
     deliver(mut a)
     // A pairing ends with the page asking about it.
     if a.page != .Confirm { drop_pairing(mut a) }
@@ -401,7 +413,7 @@ fn deliver(mut a: App) {
         if asked.op == "meta" { continue }
         let e = asked
         // The TV may still take the player's video: nothing else starts here until it has answered.
-        if e.op == "play" && !a.on_tv() && (a.handing != 0 || a.show_by != 0) {
+        if e.op == "play" && !a.on_tv() && (a.handing != 0 || a.waiting_show) {
             let why = "Waiting for ${a.saved.name} to answer."
             a.note = why.clone()
             agent_unplayed(mut a, e.id, why)
@@ -413,6 +425,8 @@ fn deliver(mut a: App) {
             label = e.label.clone()
         }
         if starts && a.on_tv() {
+            // Another command for the TV ends a wait as unsure before its note is claimed.
+            if a.handing != 0 || a.waiting_show { handed(mut a, "The TV was asked to show something else.", true) }
             claim(mut a, "${if e.op == "open" { "Opening" } else { "Playing" }} ${e.label} on ${a.saved.name}")
             request = a.next_id
             send(mut a, bloodstremio.remote.Request {
@@ -658,7 +672,9 @@ fn handoff(mut a: App, line: str) {
         return
     }
     a.note = ""
+    a.waiting_show = false
     a.show_by = 0
+    a.show_pos = .None
     a.handing = a.next_id
     a.expected = h.clone()
     send(mut a, bloodstremio.remote.Request {
@@ -667,38 +683,50 @@ fn handoff(mut a: App, line: str) {
     })
 }
 
-/// How long the TV has, after its yes, to show the video.
+/// How long the TV has, after its yes, before the phone says it has not started yet.
 const SHOW_MS: u64 = 20_000
 
-/// The TV has not shown the video: the player stays where it is, paused, and the TV is told to show
-/// the title without playing, so that it does not start late.
-fn not_shown(mut a: App, awake: bool) {
+/// Pressing Play here overrides the wait: the phone plays, and nobody tells the TV to stop.
+fn cancel_handoff(mut a: App) {
+    if a.handing != 0 { let _ = a.pending.remove(a.handing) }
+    a.handing = 0
+    a.waiting_show = false
     a.show_by = 0
-    if awake {
-        a.calloff = a.next_id
-        send(mut a, bloodstremio.remote.Request {
-            cmd: "show", title: a.expected.meta.clone(), kind: a.expected.kind.clone(), video: a.expected.video.clone()
-        })
-    }
-    handed(mut a, "${a.saved.name} didn't start it. Press Play to watch here.", true)
+    a.show_pos = .None
+    a.expected = Handoff {}
+}
+
+/// After 20 s without the video the player says so, stays paused, and keeps waiting quietly.
+fn not_started(mut a: App) {
+    a.show_by = 0
+    let why = "${a.saved.name} hasn't started it yet. Press Play to watch here."
+    a.effects.push(Effect { op: "handed", line: why, text: "waiting" })
 }
 
 /// A status while the player waits: playback moves there once the TV shows the video.
-fn follow_show(mut a: App, id: u64, awake: bool) {
-    if a.show_by == 0 || id < a.show_from { return }
-    if !awake { not_shown(mut a, false); return }
-    let .Some(p) = a.playing else { return }
-    if p.id != a.expected.video || p.duration == 0 || (p.shown is .Some(up) && !up) { return }
+fn follow_show(mut a: App, id: u64) {
+    if !a.waiting_show || id < a.show_from { return }
+    let .Some(p) = a.playing else { a.show_pos = .None; return }
+    if p.id != a.expected.video || (p.shown is .Some(up) && !up) { a.show_pos = .None; return }
+    let moved = a.show_pos is .Some(before) && p.position != before
+    a.show_pos = .Some(p.position)
+    // A new TV says when the first frame was shown; an older one counts a stream of unknown length
+    // once its position moves. Without either, it may still be loading.
+    if p.rendered is .Some(false) { return }
+    if p.duration == 0 && !(p.rendered is .Some(true)) && !moved { return }
     a.saved.on_tv = true
     save(mut a)
     handed(mut a, "", false)
     claim(mut a, "Continuing on ${a.saved.name}")
 }
 
-/// Tells the waiting player whether the TV took its video.
+/// Tells the waiting player the TV took the video, or why it will not show it.
 fn handed(mut a: App, why: str, unsure: bool) {
     a.handing = 0
+    a.waiting_show = false
     a.show_by = 0
+    a.show_pos = .None
+    a.expected = Handoff {}
     tell(mut a, why)
     a.effects.push(Effect { op: "handed", line: why.clone(), text: if unsure { "unsure" } else { "" } })
 }
@@ -710,8 +738,6 @@ fn reply(mut a: App, line: str) {
     let awaited = a.agent.wait == "tv" && a.agent.request == id
     // A late answer to a request given up on is nothing.
     let .Some(cmd) = a.pending.remove(id) else { return }
-    // Whether the TV could still be called off changes nothing said here.
-    if id == a.calloff { a.online = true; return }
     let handover = id == a.handing
     let older = r.error == "unknown command" || r.error == "unknown control"
     let error: str = if older { "The TV's app is older than this: update it." } else { r.error.clone() }
@@ -728,10 +754,10 @@ fn reply(mut a: App, line: str) {
         if r.error == "not paired" {
             // Whichever request found out, nothing will answer the player's now. After its yes the TV
             // may be playing.
-            let waits = a.handing != 0
-            let said_yes = a.show_by != 0
+            let waits = a.handing != 0 || a.waiting_show
+            let said_yes = a.waiting_show
             forget_tv(mut a, "This TV no longer knows this phone. Scan its code again.")
-            if waits || said_yes { handed(mut a, a.note.clone(), said_yes) }
+            if waits { handed(mut a, a.note.clone(), said_yes) }
             return
         }
         a.online = true
@@ -742,8 +768,10 @@ fn reply(mut a: App, line: str) {
     a.online = true
     if handover {
         a.handing = 0
+        a.waiting_show = true
         a.show_by = a.ms + SHOW_MS
         a.show_from = a.next_id
+        a.show_pos = .None
     }
     if cmd == "pair" {
         let .Some(o) = a.offer else { return }
@@ -756,9 +784,8 @@ fn reply(mut a: App, line: str) {
     }
     if cmd == "status" {
         let status = std.json.decode<bloodstremio.remote.Status>(data_of(line)) catch { std.json.Bad { .. } => return }
-        let awake = status.awake
         show_playing(mut a, move status)
-        follow_show(mut a, id, awake)
+        follow_show(mut a, id)
         return
     }
     if !waiting(a, "status") { send(mut a, bloodstremio.remote.Request { cmd: "status" }) }
