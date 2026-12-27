@@ -62,10 +62,12 @@ test "Stremio's own bitmap decodes" {
 
 test "stopping in the credits moves on; earlier it stays" {
     let near = progress(bytes(ITEM).view_of(), play("tt1:1:1", 95000, true), NOW)?
-    let done = stopped(bytes(near).view_of(), "tt1:1:2", NOW)?
+    let done = stopped(bytes(near).view_of(), .Some("tt1:1:2"), NOW)?
     assert state_str(done, "video_id")? == "tt1:1:2" && state_u64(done, "timeOffset")? == 1
-    assert state_u64(stopped(bytes(ITEM).view_of(), "tt1:1:2", NOW)?, "timeOffset")? == 1000
-    assert state_u64(stopped(bytes(near).view_of(), "", NOW)?, "timeOffset")? == 0
+    assert state_u64(stopped(bytes(ITEM).view_of(), .Some("tt1:1:2"), NOW)?, "timeOffset")? == 1000
+    assert state_u64(stopped(bytes(near).view_of(), .Some(""), NOW)?, "timeOffset")? == 0
+    assert stopped(bytes(near).view_of(), .None, NOW)? == ""
+    assert state_u64(stopped(bytes(ITEM).view_of(), .None, NOW)?, "timeOffset")? == 1000
 }
 
 test "library changes set Stremio's flags; a played unsaved title stays hidden" {

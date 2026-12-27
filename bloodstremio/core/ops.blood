@@ -112,7 +112,22 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
                 position_ms: report.position, duration_ms: report.duration, jumped: report.jumped
             }, now)?
         }
-        15 => account.stopped(a, utf8(p), now)?
+        // Playback closed: `p` the video id, a newline and the title update of op 6. A film (or
+        // anything that is its own video) has nothing after it; an episode needs a page listing it.
+        15 => {
+            let text = utf8(p)
+            let split = text.find("\n") catch { std.NotFound { .. } => return "" }
+            let video = text[0..split].clone()
+            let u = std.json.decode<Update>(text[split + 1..text.len()].clone())?
+            let item = std.json.Cursor.new(a)
+            let next: Option<str> = .None
+            if item.str_or("type", "")? == "movie" || item.str_or("_id", "")? == video {
+                next = .Some("")
+            } else if u.title is .Some(page) {
+                for e in page.videos { if e.id == video { next = .Some(neighbour_video(page, video, 1, now)) } }
+            }
+            account.stopped(a, next, now)?
+        }
         // Drop from Continue Watching; `p` "seen" when new episodes held it there.
         20 => {
             let dropped = account.dismiss(a, now)?

@@ -150,6 +150,20 @@ test "a stream with a wrongly typed field is left out, not the addon's others" {
     assert !batch.failed && batch.list.len() == 1 && batch.list[0].url == "https://x/2"
 }
 
+test "closing a film in its credits drops it from Continue Watching; an episode needs a page to move on" {
+    let film = "{\"_id\":\"tt5\",\"type\":\"movie\",\"state\":{\"video_id\":\"tt5\",\"timeOffset\":99000,\"duration\":100000}}"
+    let done = answer(15, bytes(film).view_of(), bytes("tt5\n{}").view_of(), "2026-12-24T00:00:00.000Z")?
+    assert done.contains("\"timeOffset\":0")
+    let series = "{\"_id\":\"tt1\",\"type\":\"series\",\"state\":{\"video_id\":\"tt1:1:1\",\"timeOffset\":99000,\"duration\":100000}}"
+    let unknown = answer(15, bytes(series).view_of(), bytes("tt1:1:1\n{}").view_of(), "2026-12-24T00:00:00.000Z")?
+    assert unknown == ""
+    let page = std.json.encode(Update { title: .Some(Title { card: Card { id: "tt1", kind: "series" }, videos: [
+        Episode { id: "tt1:1:1", season: 1, number: 1 }, Episode { id: "tt1:1:2", season: 1, number: 2 }
+    ] }) })
+    let moved = answer(15, bytes(series).view_of(), bytes("tt1:1:1\n$page").view_of(), "2026-12-24T00:00:00.000Z")?
+    assert moved.contains("\"video_id\":\"tt1:1:2\"") && moved.contains("\"timeOffset\":1")
+}
+
 test "an episode still to air is not next" {
     let page = Title { card: Card { id: "tt1" }, videos: [
         Episode { id: "a", season: 1, number: 1, released: "2026-12-15T00:00:00.000Z" },

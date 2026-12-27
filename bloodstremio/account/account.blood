@@ -91,18 +91,20 @@ pub fn carry(latest: [u8], played: [u8], times: u64, video_id: str, videos: [str
     rewrite(latest, changes, flags.view_of(), now)?
 }
 
-/// Playback closed. `next_video` is the following episode's id, empty when there is none.
-pub fn stopped(item: [u8], next_video: str, now: str) -> str fails { std.json.Bad } {
+/// Playback closed. `next_video` is the following episode's id, empty when there is none and
+/// `.None` when nobody can say: a finish then writes nothing, as moving nowhere would reset the place.
+pub fn stopped(item: [u8], next_video: Option<str>, now: str) -> str fails { std.json.Bad } {
     let s = state_of(item)?
     let offset = s.u64_or("timeOffset", 0)?
     let duration = s.u64_or("duration", 0)?
     let changes: Vec<Change> = []
     if duration > 0 && offset > duration / 100 * CREDITS_PERCENT {
-        if next_video == "" {
+        let .Some(next) = next_video else { return "" }
+        if next == "" {
             changes.push(number("timeOffset", 0))
         } else {
             let overall = std.u64.saturating_add(s.u64_or("overallTimeWatched", 0)?, s.u64_or("timeWatched", 0)?)
-            changes.push(text("video_id", next_video))
+            changes.push(text("video_id", next))
             changes.push(number("overallTimeWatched", overall))
             changes.push(number("timeWatched", 0))
             changes.push(number("flaggedWatched", 0))
