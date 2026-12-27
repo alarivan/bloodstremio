@@ -673,24 +673,38 @@ pub fn meta_card(reply: [u8], id: str) -> Option<Card> fails { std.json.Bad } {
     .Some(move card)
 }
 
-fn add_url(mut out: Vec<str>, url: str) { if !out.contains(url) { out.push(url.clone()) } }
 
-/// Where to ask for a title, in Stremio's order: the account's meta addons as installed, each with
-/// the title's own type first and then the others it might be filed under; Cinemeta last for IMDb
-/// ids, when it is not one of them.
-pub fn meta_urls(addons: Vec<Service>, kind: str, id: str) -> Vec<str> {
-    let out: Vec<str> = []
+fn has_url(groups: [Vec<str>], url: str) -> bool {
+    for g in groups { if g.contains(url) { return true } }
+    false
+}
+
+/// Where to ask for a title, one group per addon in installed order: the title's own type first,
+/// then the other types it might be filed under; Cinemeta last for IMDb ids, when it is not one.
+pub fn meta_groups(addons: Vec<Service>, kind: str, id: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
     if id == "" || id.contains("/") || id.contains("?") || id.contains("#") || id.contains(" ") || has_control(id) { return out }
     for a in addons {
         if !accepts(a.prefixes, id) { continue }
+        let group: Vec<str> = []
         for k in [kind.clone(), "series", "anime", "movie"] {
             if a.types.len() > 0 && !a.types.contains(k) { continue }
-            add_url(mut out, "${a.base}/meta/$k/$id.json")
+            let url = "${a.base}/meta/$k/$id.json"
+            if !group.contains(url.clone()) && !has_url(out, url.clone()) { group.push(move url) }
         }
+        if group.len() > 0 { out.push(move group) }
     }
     if id.starts_with("tt") && !id.contains(":") {
-        add_url(mut out, "$CINEMETA/meta/$kind/$id.json")
+        let url = "$CINEMETA/meta/$kind/$id.json"
+        if !has_url(out, url.clone()) { out.push([move url]) }
     }
+    out
+}
+
+/// The same addresses in one list, in the order they are asked.
+pub fn meta_urls(addons: Vec<Service>, kind: str, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for group in meta_groups(addons, kind, id) { for url in group { out.push(url.clone()) } }
     out
 }
 

@@ -133,31 +133,45 @@ final class Stremio {
         }
     }
 
-    /**
-     * A title's record through the account's meta addons: op META_CARD or TITLE; null when none
-     * knows it. Addons number episodes differently, so one listing {@code video} (the one the
-     * account or the player is at) wins over an earlier one that does not. All are asked at once,
-     * and a slow one is not waited for long after another has answered.
-     */
-    static byte[] meta(Context context, int op, String kind, String id, String video) {
+    /** The account's meta addons in installed order, each with its type addresses in the order tried. */
+    private static JSONArray metaGroups(Context context, String kind, String id) throws JSONException {
         byte[] p = plan(context);
         if (p == null) return null;
         byte[] urls = Brain.digest(Brain.META_URLS, p, about("kind", kind, "id", id), null);
-        if (urls == null) return null;
+        return urls == null ? null : new JSONArray(text(urls));
+    }
+
+    /**
+     * A title's record through the account's meta addons: op META_CARD or TITLE; null when none
+     * knows it. One addon's other types are asked only when its own type gave no page; addons are
+     * asked together, and a slow one is not waited for long once another has answered. Addons
+     * number episodes differently, so one listing {@code video} wins over one that does not.
+     */
+    static byte[] meta(Context context, int op, String kind, String id, String video) {
         try {
-            JSONArray list = new JSONArray(text(urls));
-            int n = list.length();
+            JSONArray groups = metaGroups(context, kind, id);
+            if (groups == null) return null;
+            int n = groups.length();
             byte[][] answers = new byte[n][];
             boolean[] in = new boolean[n];
             CompletionService<Integer> done = new ExecutorCompletionService<>(asking);
             for (int i = 0; i < n; i++) {
                 int at = i;
-                String url = list.getString(i);
+                JSONArray group = groups.getJSONArray(i);
+                String[] urls = new String[group.length()];
+                for (int j = 0; j < urls.length; j++) urls[j] = group.getString(j);
                 done.submit(() -> {
-                    try {
-                        answers[at] = Brain.digest(op, Http.get(url), about("id", id), bytes(now()));
-                    } catch (IOException e) {
-                        // Another addon may know it.
+                    // The addon's own type first; its other types only if that comes back empty.
+                    for (String url : urls) {
+                        try {
+                            byte[] answer = Brain.digest(op, Http.get(url), about("id", id), bytes(now()));
+                            if (answer != null) {
+                                answers[at] = answer;
+                                break;
+                            }
+                        } catch (IOException e) {
+                            // Try its next type, then another addon may know it.
+                        }
                     }
                     return at;
                 });

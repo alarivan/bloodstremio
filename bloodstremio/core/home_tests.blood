@@ -99,6 +99,21 @@ test "a title is asked from the account's meta addons in installed order, then C
     assert card.id == "mal:7" && card.background == "https://b"
 }
 
+
+test "meta groups keep each addon's own type ahead of its other types, in installed order" {
+    let addons: Vec<Service> = [
+        Service { base: "https://a.example", id: "a", types: ["movie", "series"] },
+        Service { base: "https://b.example", id: "b", types: ["series"] }
+    ]
+    let groups = meta_groups(addons, "series", "tt7")
+    assert groups.len() == 3
+    assert groups[0][0] == "https://a.example/meta/series/tt7.json"
+    assert groups[0][1] == "https://a.example/meta/movie/tt7.json"
+    assert groups[1].len() == 1 && groups[1][0] == "https://b.example/meta/series/tt7.json"
+    // Cinemeta comes last, for IMDb ids alone.
+    assert groups[2].len() == 1 && groups[2][0] == "https://v3-cinemeta.strem.io/meta/series/tt7.json"
+    assert std.text.join(meta_urls([Service { base: "https://a.example", id: "a", types: ["series"] }], "series", "tt7"), " ") == "https://a.example/meta/series/tt7.json https://v3-cinemeta.strem.io/meta/series/tt7.json"
+}
 test "only web pictures are kept, from addons and from the library" {
     let reply = r#"{"meta":{"id":"tt1","type":"series","name":"N","poster":"txt:20000:20000:16:0:x","background":"file:///a",
       "videos":[{"id":"a","season":1,"episode":1,"thumbnail":"ftp://x/a.jpg"},{"id":"b","season":1,"episode":2,"thumbnail":"http://x/b.jpg"}]}}"#

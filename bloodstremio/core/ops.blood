@@ -56,11 +56,11 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             let at = about(p)?
             if meta_card(a, at.id)? is .Some(card) { update_json(Update { metas: [move card] }) } else { "" }
         }
-        // Where to ask: `a` is the plan.
+        // Where to ask: `a` is the plan, grouped by addon in installed order.
         4 => {
             let plan = std.json.decode<Plan>(utf8(a))?
             let at = about(p)?
-            std.json.encode(meta_urls(plan.meta, at.kind, at.id))
+            std.json.encode(meta_groups(plan.meta, at.kind, at.id))
         }
         5 => update_json(Update { library: .Some(library_cards(a)?) })
         6 => {
