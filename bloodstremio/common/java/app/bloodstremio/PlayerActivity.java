@@ -108,6 +108,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private boolean switchingForward;
     /** This video has shown its first frame. */
     private boolean pictured;
+    /** The screens behind have been told where this player was when it closed. */
+    private boolean told, closing;
     private long tapped;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -439,7 +441,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         addon = text(intent, "addon");
         binge = text(intent, "binge");
         error = null;
-        switching = false;
+        switching = stalling = false;
         pictured = false;
         ahead = wanted = null;
         interrupted = null;
@@ -539,7 +541,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     private void tick() {
         long duration = duration(), position = player.getCurrentPosition();
-        String nextName = progress == null || progress.next == null ? null : progress.next.label;
+        Progress.Episode nextEpisode = progress == null ? null : progress.next;
+        String nextName = nextEpisode == null ? null : nextEpisode.label;
         boolean due = false;
         if (nextName != null && duration > 0 && !switching && !cancelled) {
             long credits = skips.start(PlayerSkips.CREDITS, duration);
@@ -580,9 +583,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             writeState();
         }
         // Asked while this episode plays, so that the switch does not wait.
-        if (!switching && progress != null && progress.next != null && player.isPlaying()
-                && (ahead == null || !ahead.fresh(progress.next))) {
-            ahead = new Lookup(progress.next);
+        if (!switching && nextEpisode != null && player.isPlaying()
+                && (ahead == null || !ahead.fresh(nextEpisode))) {
+            ahead = new Lookup(nextEpisode);
         }
         // Other messages (an error, "Finding…") keep the screen.
         if (error == null && !switching && !asking) {
@@ -631,6 +634,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         String url;
         /** Answers still to come. */
         int owed;
+        boolean failed;
 
         Lookup(Progress.Episode episode) {
             this.episode = episode;
@@ -643,8 +647,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         private void take(byte[] batch, String wantAddon, String wantBinge) {
             owed--;
             try {
-                JSONArray list = batch == null ? null
-                        : new JSONObject(Stremio.text(batch)).getJSONObject("sources").optJSONArray("list");
+                JSONObject sources = batch == null ? null : new JSONObject(Stremio.text(batch)).getJSONObject("sources");
+                failed |= sources == null || sources.optBoolean("failed");
+                JSONArray list = sources == null ? null : sources.optJSONArray("list");
                 for (int i = 0; url == null && list != null && i < list.length(); i++) {
                     JSONObject source = list.getJSONObject(i);
                     if (source.optString("addon").equals(wantAddon) && source.optString("binge").equals(wantBinge)) {
@@ -652,9 +657,10 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                     }
                 }
             } catch (JSONException e) {
+                failed = true;
                 Log.w(TAG, "sources not understood");
             }
-            if (switching && wanted == this) advance();
+            if (switching && wanted == this && !isFinishing()) advance();
         }
 
         /** Whether this still answers for {@code of}. */
@@ -673,7 +679,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         switching = true;
         switchingForward = forward;
         // Asked again if it failed: the addon may answer now.
-        wanted = ahead != null && ahead.fresh(next) && (ahead.url != null || ahead.owed > 0) ? ahead : new Lookup(next);
+        wanted = ahead != null && ahead.fresh(next) && (ahead.url != null || !ahead.failed || ahead.owed > 0)
+                ? ahead : new Lookup(next);
         tick();
         overlay.message("Finding " + next.tag + "…");
         main.removeCallbacks(giveUp);
@@ -943,6 +950,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     }
 
     private void toggle() {
+        if (switching || asking) return;
         if (player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED) player.pause();
         else if (player.getPlaybackState() == Player.STATE_ENDED) { player.seekTo(0); player.play(); }
         else player.play();
@@ -1128,8 +1136,15 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     /** The screen behind shows what was watched last, not what the player was opened with. */
     @Override protected void onPause() {
         super.onPause();
+        reportPlayed();
+    }
+
+    /** Also called as the player is destroyed: opening the app's icon closes a player left with Home. */
+    private void reportPlayed() {
         // Not over a title the player is about to open itself.
-        if (!isFinishing() || meta.isEmpty() || Session.current == null || Session.pending != null) return;
+        if (told || !(isFinishing() || closing)) return;
+        if (meta.isEmpty() || Session.current == null || Session.pending != null) return;
+        told = true;
         Session.current.deliver(Stremio.about("played", Stremio.object("id", meta, "video", id,
                 "position", Math.max(0, player.getCurrentPosition()), "duration", duration())));
     }
@@ -1172,6 +1187,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     }
 
     @Override protected void onDestroy() {
+        closing = true;
+        reportPlayed();
         closeProgress();
         net.shutdown();
         main.removeCallbacksAndMessages(null);
