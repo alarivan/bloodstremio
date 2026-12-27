@@ -24,7 +24,8 @@
   speak-and-type bar.
 - **Watch on** (a setting, off by default): links your addons give to Netflix, Prime Video and other
   services open there.
-- **Player:** subtitles and audio, skip intro and recap, next episode.
+- **Player:** subtitles and audio, skip intro and recap, and the next episode from the same release, looked up
+  while you watch.
 - **Torrents** (a setting: Off by default, VPN only, or On): plays your addons' torrent streams. **VPN only**
   refuses them without a VPN and stops the one playing if it disconnects. While one plays, other
   peers see your IP address and you upload pieces to them.
@@ -86,7 +87,7 @@ Addons are managed in Stremio itself (phone or web).
 
 Both must be on the same home network. Keep the TV on with Bloodstremio open: most TVs do not let a
 phone open it. While the switch says TV, what you pick on the phone plays on the TV, with play, pause,
-seek, next and volume on the phone; while the TV plays, the phone's volume buttons change the TV's volume. Lock the phone with the app open and the lock screen gets Play and Pause for the TV, and the volume buttons stay the TV's while it plays. The phone's player also has **Watch on (your TV)**; if the TV cannot take it, the film stays on the phone, which says why. The other way round: switch the phone to
+seek, next and volume on the phone; while the TV plays, the phone's volume buttons change the TV's volume. Lock the phone with the app open and the lock screen gets Play and Pause for the TV, and the volume buttons stay the TV's while it plays. The phone's player also has **Watch on (your TV)**: the film stays paused on the phone until the TV shows it. If the TV cannot take it, or has not shown it within 20 seconds, it stays on the phone, which says why. The other way round: switch the phone to
 This phone and play what the TV is playing, and it carries on there from the same source and place
 and the TV stops. The phone and the TV must be signed in to the same Stremio account.
 
