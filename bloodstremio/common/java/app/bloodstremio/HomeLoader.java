@@ -382,7 +382,7 @@ final class HomeLoader {
             } catch (IOException | JSONException e) {
                 Log.w(TAG, "title state not fetched: " + e.getClass().getSimpleName());
                 item = null;
-                session.deliver(Stremio.about("unread", id));
+                if (of == account && asked.get(id) == turn) session.deliver(Stremio.about("unread", id));
             }
             // A film, or an episode part-way through that the cached page lists: nothing a newer page
             // could say changes what plays, so it does not wait for one.
@@ -391,10 +391,11 @@ final class HomeLoader {
                 mine(item, shown, id, of);
             }
             byte[] fresh = Stremio.meta(screen, Brain.TITLE, kind, id, video);
+            if (of != account || asked.get(id) != turn) return;
             if (fresh != null) keep(cached.getName(), fresh, of);
             byte[] page = fresh != null ? fresh : shown;
             if (page == null) session.deliver(Stremio.about("unloaded", id));
-            if (page != null && item != null && asked.get(id) == turn) mine(item, page, id, of);
+            if (page != null && item != null) mine(item, page, id, of);
         });
     }
 

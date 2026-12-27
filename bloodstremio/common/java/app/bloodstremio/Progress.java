@@ -11,10 +11,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 
 /**
  * One playback's place in the account, with Stremio's cadence: the item is fetched, edited by
@@ -44,10 +42,9 @@ final class Progress {
     private final String key, meta, type, video, label;
     volatile Episode next, previous;
     volatile Episode current;
+    private volatile byte[] title;
     // Touched only on `io`.
-    private byte[] item, title;
-    /** The title's page as the addons give it now; set on `io`. */
-    private Future<byte[]> page;
+    private byte[] item;
     private boolean first = true, dirty;
     /** `timesWatched` as the account last had it: more in {@code item} is a mark earned since. */
     private long sentTimes;
@@ -63,7 +60,8 @@ final class Progress {
         this.meta = meta;
         this.video = video;
         this.label = label;
-        io.execute(this::load);
+        metas.execute(this::load);
+        io.execute(this::fetch);
     }
 
     private void load() {
@@ -73,31 +71,18 @@ final class Progress {
         } catch (IOException ignored) {
             // Not cached.
         }
-        page = metas.submit(() -> {
-            byte[] fresh = Stremio.meta(context, Brain.TITLE, type, meta, video);
-            if (fresh != null) io.execute(() -> take(fresh));
-            return fresh;
-        });
-        fetch();
+        byte[] fresh = Stremio.meta(context, Brain.TITLE, type, meta, video);
+        // A page that numbers episodes differently must not take away the known neighbours.
+        if (fresh != null) take(fresh);
     }
 
     private void take(byte[] read) {
+        Episode at = episode(read, video);
+        if (at == null && current != null) return;
         title = read;
-        current = episode(video);
+        current = at;
         next = neighbour(Brain.NEXT_VIDEO);
         previous = neighbour(Brain.PREVIOUS_VIDEO);
-    }
-
-    /** For a write that cannot be made well without the title: the addons' answer, waited for. */
-    private void await() {
-        try {
-            byte[] fresh = page.get();
-            if (fresh != null) take(fresh);
-        } catch (ExecutionException e) {
-            Log.w(TAG, "title not fetched: " + e.getCause().getClass().getSimpleName());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 
     /** The account's item as it is now; null when it has none. */
@@ -112,10 +97,10 @@ final class Progress {
             byte[] found = latest();
             if (found == null) {
                 // Not in the account yet: the temporary entry Stremio makes for something played.
-                if (title == null) await();
                 String name = label, poster = "";
-                if (title != null) {
-                    JSONObject card = new JSONObject(Stremio.text(title)).getJSONObject("title").getJSONObject("card");
+                byte[] page = title;
+                if (page != null) {
+                    JSONObject card = new JSONObject(Stremio.text(page)).getJSONObject("title").getJSONObject("card");
                     name = card.optString("name", label);
                     poster = card.optString("poster");
                 }
@@ -142,19 +127,20 @@ final class Progress {
     }
 
     private String titleUpdate() {
-        return title == null ? "{}" : Stremio.text(title);
+        byte[] page = title;
+        return page == null ? "{}" : Stremio.text(page);
     }
 
     private Episode neighbour(int op) {
         if (title == null) return null;
         byte[] id = Brain.digest(op, title, Stremio.bytes(video), Stremio.bytes(Stremio.now()));
         if (id == null) return null;
-        return episode(Stremio.text(id));
+        return episode(title, Stremio.text(id));
     }
 
-    private Episode episode(String wanted) {
+    private static Episode episode(byte[] page, String wanted) {
         try {
-            JSONArray videos = new JSONObject(Stremio.text(title)).getJSONObject("title").getJSONArray("videos");
+            JSONArray videos = new JSONObject(Stremio.text(page)).getJSONObject("title").getJSONArray("videos");
             for (int i = 0; i < videos.length(); i++) {
                 JSONObject v = videos.getJSONObject(i);
                 if (!v.getString("id").equals(wanted)) continue;
@@ -231,8 +217,6 @@ final class Progress {
     /** Playback closed. */
     void close(long position, long duration) {
         io.execute(() -> {
-            // Without the episode after this one, finishing it would not move Continue Watching on.
-            if (title == null || next == null && type.equals("series") && position > duration / 10 * 9) await();
             // Nothing comes after this to make up for a failed request, so each is tried three times.
             fetch();
             for (int tries = 1; item == null && key != null && tries < 3; tries++) {
