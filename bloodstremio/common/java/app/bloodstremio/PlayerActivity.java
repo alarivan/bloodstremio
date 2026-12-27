@@ -881,7 +881,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 if (first) toggle();
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY:
-                if (first) {
+                if (first && asking) {
+                    playHere();
+                } else if (first) {
                     // Already asked to play but still loading: no change of state would ask again.
                     leaving = !player.isPlaying();
                     player.play();
@@ -976,7 +978,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 // first OK is the viewer asking to play here.
                 if (!pictured && !overlay.steered() && !asking) return true;
                 if (!shown) {
-                    if (counting || offering || skipTo >= 0) act();
+                    if (!asking && (counting || offering || skipTo >= 0)) act();
                     else {
                         overlay.show(player.getPlayWhenReady(), PlayerOverlay.PLAY);
                         toggle();
