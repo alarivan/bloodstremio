@@ -26,6 +26,7 @@ class WatchApp extends Application.AppBase {
         if (listener != null) {
             listener.active(true);
         }
+        WatchUi.requestUpdate();
     }
 
     function onInactive(state as Dictionary?) as Void {

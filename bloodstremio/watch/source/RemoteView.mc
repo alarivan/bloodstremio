@@ -1,14 +1,16 @@
 import Toybox.Graphics;
 import Toybox.Lang;
 import Toybox.System;
+import Toybox.Timer;
 import Toybox.WatchUi;
 
-//! Louder, play and pause, quieter, one above the other, each where it is tapped. A faint pill
-//! is behind the one that acted last, red once the TV did it. Sizes are those of a 416 pixel screen, scaled
-//! to this one.
+//! The time, large in the middle; louder above it, quieter below, and play and pause under it, the two one
+//! button. A faint pill is behind the control that acted last, red once the TV did it. Sizes are those of a
+//! 416 pixel screen, scaled to this one.
 class RemoteView extends WatchUi.View {
     private var _remote as Remote;
     private var _listener as Listener;
+    private var _minute as Timer.Timer = new Timer.Timer();
 
     function initialize(remote as Remote, listener as Listener) {
         View.initialize();
@@ -22,88 +24,97 @@ class RemoteView extends WatchUi.View {
 
     //! Something is over the view, or it closes. A screen that only dims does not call this.
     function onHide() as Void {
+        _minute.stop();
         _listener.shown(false);
     }
 
-    //! What a tap this far down the screen is on: louder (1), quieter (-1), or play and pause (0). Where
-    //! a message shows, only the signs themselves change the volume.
+    //! What a tap this far down the screen is on: louder (1), quieter (-1), or play and pause (0). The same
+    //! whatever shows, so a tap on its way does not change its meaning when a message appears.
     function controlAt(y as Number) as Number {
-        var message = _remote.error != null && _remote.asking == null;
         var u = System.getDeviceSettings().screenWidth / 416.0;
-        if (y < (message ? 96 : 150) * u) {
+        if (y < 112 * u) {
             return 1;
         }
-        return y > (message ? 316 : 266) * u ? -1 : 0;
+        return y > 318 * u ? -1 : 0;
     }
 
     function onUpdate(dc as Dc) as Void {
         var draw = new Draw(dc);
-        var error = _remote.error;
-        if (error != null && _remote.asking == null) {
-            failed(draw, dc, error);
-            return;
+        var message = _remote.asking == null ? _remote.error : null;
+        draw.words(150, Graphics.FONT_NUMBER_HOT, time());
+        step(draw, 52, 1, message == null);
+        step(draw, 364, -1, message == null);
+        if (message == null) {
+            button(draw);
+        } else {
+            new WatchUi.TextArea({
+                :text => message,
+                :color => Draw.WHITE,
+                :font => [Graphics.FONT_XTINY],
+                :justification => Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER,
+                :locX => dc.getWidth() * 30 / 416,
+                :locY => dc.getHeight() * 214 / 416,
+                :width => dc.getWidth() * 356 / 416,
+                :height => dc.getHeight() * 112 / 416
+            }).draw(dc);
         }
-        step(draw, 84, 1);
-        middle(draw);
-        step(draw, 332, -1);
+        // Drawn again when the minute turns, and by nothing else that only watches the time.
+        _minute.stop();
+        _minute.start(method(:onMinute), (60 - System.getClockTime().sec) * 1000, false);
+    }
+
+    function onMinute() as Void {
+        WatchUi.requestUpdate();
+    }
+
+    //! As the watch writes it: 24 or 12 hours, as it is set to.
+    private function time() as String {
+        var now = System.getClockTime();
+        if (System.getDeviceSettings().is24Hour) {
+            return now.hour.format("%02d") + ":" + now.min.format("%02d");
+        }
+        return ((now.hour + 11) % 12 + 1) + ":" + now.min.format("%02d");
     }
 
     //! Louder (1) or quieter (-1), with a dot for each step still waiting.
-    private function step(draw as Draw, y as Number, way as Number) as Void {
+    private function step(draw as Draw, y as Number, way as Number, marked as Boolean) as Void {
         var waiting = _remote.steps * way > 0 ? _remote.steps.abs() : 0;
-        var live = _remote.live == way;
+        var live = marked && _remote.live == way;
         if (live) {
-            draw.pill(y, 124 + 26 * waiting, 80);
+            draw.pill(y, 120 + 17 * waiting, 64);
         }
-        var x = 208 - (waiting > 0 ? waiting * 10 + 4 : 0);
+        var x = 208 - (waiting > 0 ? waiting * 10 + 3 : 0);
         draw.color(live && _remote.asking == null ? Draw.RED : Draw.WHITE);
         if (way > 0) {
-            draw.plus(x, y, 40);
+            draw.plus(x, y, 36);
         } else {
-            draw.minus(x, y, 40);
+            draw.minus(x, y, 36);
         }
         draw.color(Draw.WHITE);
-        draw.dots(x + 42, y, waiting, 5, 20);
+        draw.dots(x + 37, y, waiting, 4, 19);
     }
 
-    //! What the phone last said the film does; both while it has not.
-    private function middle(draw as Draw) as Void {
+    //! Play and pause: what the phone last said the film does, both while it has not.
+    private function button(draw as Draw) as Void {
         if (_remote.queued || "play-pause".equals(_remote.asking)) {
-            draw.pill(208, 170, 116);
+            draw.pill(262, 156, 92);
             draw.color(Draw.WHITE);
-            draw.dots(184, 208, 3, 6, 24);
+            draw.dots(180, 262, 3, 8, 28);
             return;
         }
         var playing = _remote.playing;
         var live = _remote.live == 0;
         if (live) {
-            draw.pill(208, playing == null ? 190 : 170, 116);
+            draw.pill(262, playing == null ? 180 : 156, 92);
         }
         draw.color(live && playing != null ? Draw.RED : Draw.WHITE);
         if (playing == null) {
-            draw.play(181.6, 208, 60.7);
-            draw.pause(242.3, 208, 52.8);
+            draw.play(182.4, 262, 54);
+            draw.pause(240, 262, 47);
         } else if (playing) {
-            draw.play(208, 208, 66);
+            draw.play(208, 262, 58);
         } else {
-            draw.pause(208, 208, 66);
+            draw.pause(208, 262, 58);
         }
-    }
-
-    private function failed(draw as Draw, dc as Dc, error as String) as Void {
-        draw.color(Draw.WHITE);
-        draw.plus(208, 56, 36);
-        draw.tv(208, 138, 92);
-        draw.minus(208, 360, 36);
-        new WatchUi.TextArea({
-            :text => error,
-            :color => Draw.WHITE,
-            :font => [Graphics.FONT_TINY, Graphics.FONT_XTINY],
-            :justification => Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER,
-            :locX => dc.getWidth() * 0.1,
-            :locY => dc.getHeight() * 0.45,
-            :width => dc.getWidth() * 0.8,
-            :height => dc.getHeight() * 0.29
-        }).draw(dc);
     }
 }

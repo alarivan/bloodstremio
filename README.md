@@ -95,8 +95,8 @@ and the TV stops. The phone and the TV must be signed in to the same Stremio acc
 With Garmin Connect on the phone and a TV paired, turn on **Settings → Garmin watch** on the phone. A
 notification stays while it is on. It works with the phone locked, and starts again by itself after the phone
 restarts or the app is updated. The watch app is not in Garmin's store: [build it](#for-developers) and copy it to
-`GARMIN/Apps` on the watch over USB. Open it on the watch: plus is louder,
-minus quieter, and the middle shows whether the film plays or is paused.
+`GARMIN/Apps` on the watch over USB. Open it on the watch: the time is large in the middle,
+plus above it is louder, minus below quieter, and the button under the time shows whether the film plays or is paused.
 
 - **Tap the middle**, or press the watch's action button, to play or pause. Only a film that is on the TV's screen
   pauses or resumes; to resume, the TV's app has to be newer than version 17.

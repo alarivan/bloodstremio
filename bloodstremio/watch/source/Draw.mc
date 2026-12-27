@@ -78,12 +78,6 @@ class Draw {
         bar(x, y, s, s * 0.14, s * 0.07);
     }
 
-    function tv(x as Numeric, y as Numeric, s as Numeric) as Void {
-        _dc.setPenWidth((s * 0.07 * _u).toNumber());
-        _dc.drawRoundedRectangle((x - s / 2.0) * _u, (y - s * 0.38) * _u, s * _u, s * 0.62 * _u, s * 0.08 * _u);
-        bar(x, y + s * 0.4, s * 0.42, s * 0.07, s * 0.035);
-    }
-
     function words(y as Numeric, font as Graphics.FontDefinition, text as String) as Void {
         _dc.drawText(208 * _u, y * _u, font, text, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
