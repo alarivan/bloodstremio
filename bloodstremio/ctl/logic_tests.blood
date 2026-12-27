@@ -39,6 +39,34 @@ test "torrent sources are listed only with Torrents on, and a chosen one is kept
     assert on.list[0].url == "torrent:0123456789abcdef0123456789abcdef01234567?idx=2"
 }
 
+/// What the TV's shell does with `line` when it reports `power` and `window`; `input` says what it was given.
+fn on_a_tv(line: str, power: str, window: str) -> str needs { std.sys.Process } {
+    let tv = "dumpsys() { case $$1 in power) echo '$power';; window) echo '$window';; esac; }\ninput() { echo \"$$*\"; }\n"
+    run("sh", ["-c", "$tv$line"]) catch { Failed { .. } => "failed" }
+}
+
+test "ok and back are pressed only on an awake TV with Bloodstremio in front" {
+    provide { std.sys.Host } {
+        // As `dumpsys` writes them.
+        let awake = "  mWakefulness=Awake"
+        let ours = "  mCurrentFocus=Window{a13e834 u0 app.bloodstremio.tv/app.bloodstremio.HomeActivity}"
+        let ok = press_command("ok", "app.bloodstremio.tv")
+        let back = press_command("back", "app.bloodstremio.tv")
+        assert on_a_tv(ok, awake, ours) == "keyevent DPAD_CENTER\npressed\n"
+        assert on_a_tv(back, awake, ours.replace("HomeActivity", "PlayerActivity")) == "keyevent BACK\npressed\n"
+        for window in ["  mCurrentFocus=Window{1 u0 com.google.android.apps.tv.launcherx/.home.HomeActivity}",
+            "  mCurrentFocus=Window{1 u0 com.google.android.packageinstaller/com.android.packageinstaller.InstallStart}",
+            // Ours behind another app's window, and a name that only looks like ours.
+            "  mFocusedApp=ActivityRecord{2 u0 app.bloodstremio.tv/app.bloodstremio.HomeActivity}",
+            "  mCurrentFocus=Window{1 u0 appxbloodstremio.tv/x}", "  mCurrentFocus=null"] {
+            assert on_a_tv(ok, awake, window) == ""
+        }
+        for power in ["  mWakefulness=Asleep", "  mWakefulness=Dreaming", "  mWakefulness=Dozing"] {
+            assert on_a_tv(back, power, ours) == ""
+        }
+    }
+}
+
 test "quoting" {
     assert shell_quote("a'b&c") == "'a'\\''b&c'"
     assert curl_quote("{\"a\":\"\\\\\"}") == "\"{\\\"a\\\":\\\"\\\\\\\\\\\"}\""

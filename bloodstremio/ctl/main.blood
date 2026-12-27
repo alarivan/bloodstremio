@@ -40,6 +40,7 @@ bloodstremio set NAME VALUE                autoplay on|off, links on|off (Watch 
                                            subtitles off|en|ja...
 bloodstremio row TITLE on|off              show or hide a Home row, e.g. Upcoming
 bloodstremio update                        install the newest release on the TV
+bloodstremio ok | back                     the TV remote's OK and Back, while Bloodstremio is on the TV's screen
 bloodstremio pause | resume | stop
 bloodstremio seek SECONDS                  forward, or back with a negative number
 bloodstremio status                        what the TV is playing
@@ -596,6 +597,13 @@ fn control(cmd: str, ms: i64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, 
     say("ok")?
 }
 
+/// The TV remote's OK or Back, on Bloodstremio's screens only.
+fn press(verb: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Failed } {
+    let out = tv(press_command(verb, PACKAGE))?
+    if !out.contains("pressed") { fail Failed { message: "nothing pressed: Bloodstremio is not on the TV's screen" } }
+    say("ok")?
+}
+
 /// Put a screen or a title in front of the viewer.
 fn open_on_tv(extras: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Failed } {
     // `Control` is the alias only adb may start; the app ignores these extras from anyone else.
@@ -778,6 +786,7 @@ fn dispatch(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.s
             if episode is .Some(_) { extras.push(" --es video ${shell_quote(video_of(t, id, episode)?)}") }
             open_on_tv(extras)?
         }
+        "ok" | "back" => press(verb)?
         "pause" => control("pause", 0)?
         "resume" => control("resume", 0)?
         "stop" => control("stop", 0)?

@@ -57,6 +57,15 @@ pub fn choose(sources: [bloodstremio.core.Source], addon: str, binge: str) -> Op
     .None
 }
 
+/// The TV shell's line for `ok` and `back`: the remote's own key, pressed only while the TV is awake and
+/// `package`'s window has the keys, else nothing. It prints `pressed` when it did. One line, so nothing can
+/// come in front between the look and the press that another call to the TV would leave room for.
+pub fn press_command(verb: str, package: str) -> str {
+    let key = if verb == "ok" { "DPAD_CENTER" } else { "BACK" }
+    // Not `grep -q`: it leaves early, and `dumpsys` then complains of a broken pipe.
+    "if dumpsys power | grep 'mWakefulness=Awake' >/dev/null && dumpsys window | grep 'mCurrentFocus=.* ${package.replace(".", "\\.")}/' >/dev/null; then input keyevent $key && echo pressed; fi"
+}
+
 /// One argument for the TV's shell.
 pub fn shell_quote(s: str) -> str {
     "'${s.replace("'", "'\\''")}'"
