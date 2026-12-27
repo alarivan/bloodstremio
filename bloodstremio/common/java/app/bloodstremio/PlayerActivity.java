@@ -106,6 +106,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     /** Forward or back: the switch that leaving the app interrupted, else null. */
     private Boolean interrupted;
     private boolean switchingForward;
+    /** This video has shown its first frame. */
+    private boolean pictured;
     private long tapped;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -438,6 +440,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         binge = text(intent, "binge");
         error = null;
         switching = false;
+        pictured = false;
         ahead = wanted = null;
         interrupted = null;
         main.removeCallbacks(giveUp);
@@ -914,6 +917,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
                 if (!first) return true;
+                // Pressed twice to start a video, the second OK arrives here before the picture: it
+                // is not a pause. One the arrows led to is meant.
+                if (!pictured && !overlay.steered()) return true;
                 if (!shown) {
                     if (counting || offering || skipTo >= 0) act();
                     else {
@@ -950,6 +956,10 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     }
 
     // --- state ---
+
+    @Override public void onRenderedFirstFrame() {
+        pictured = true;
+    }
 
     @Override public void onIsPlayingChanged(boolean playing) {
         if (playing && leaving) {

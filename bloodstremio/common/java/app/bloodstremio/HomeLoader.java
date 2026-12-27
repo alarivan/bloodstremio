@@ -382,6 +382,7 @@ final class HomeLoader {
             } catch (IOException | JSONException e) {
                 Log.w(TAG, "title state not fetched: " + e.getClass().getSimpleName());
                 item = null;
+                session.deliver(Stremio.about("unread", id));
             }
             // A film, or an episode part-way through that the cached page lists: nothing a newer page
             // could say changes what plays, so it does not wait for one.

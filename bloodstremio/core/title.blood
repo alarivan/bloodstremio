@@ -36,6 +36,8 @@ pub struct TitleView {
     pub focus: str = ""
     /// The page could not be loaded.
     pub unloaded: bool = false
+    /// The account's state of the title cannot be had: what plays is the viewer's to say.
+    pub unread: bool = false
     /// Play `wanted`, or what comes next, as soon as a source can be chosen.
     pub play_now: bool = false
     /// The source and position a phone asked for.
@@ -299,6 +301,9 @@ fn settle(mut t: TitleView, mut effects: Vec<Effect>) {
 
 /// Keys on the title screen; `false` asks to leave it.
 pub fn TitleView.press(mut t: TitleView, key: Key, mut effects: Vec<Effect>) -> bool {
+    // Until the account says where the viewer is, an OK the remote did not steer to (the press that
+    // opened the page, repeated) chooses nothing; nor does Play, which would guess.
+    if key is .Ok && t.mine is .None && !t.unread && (!t.moved || t.pane is .Buttons) { return true }
     t.moved = true
     t.autoplay = false
     t.play_now = false
@@ -415,6 +420,7 @@ pub fn TitleView.update(mut t: TitleView, u: Update, mut effects: Vec<Effect>) {
         if !t.is_series() { open_sources(mut t, t.card.id.clone(), mut effects) }
     }
     if u.unloaded == t.card.id && t.page is .None { t.unloaded = true }
+    if u.unread == t.card.id { t.unread = true }
     if u.mine is .Some(m) && m.id == t.card.id { t.mine = .Some(m.clone()) }
     if u.sources is .Some(b) && b.video == t.sources_for { add_batch(mut t, b) }
     settle(mut t, mut effects)

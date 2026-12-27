@@ -179,6 +179,8 @@ final class PlayerOverlay extends View {
     void fail(String why) { failure = why; invalidate(); }
     boolean controls() { return visible; }
     boolean picking() { return panel; }
+    /** Whether the arrows have moved the focus since the controls came up. */
+    boolean steered() { return visible && touched; }
     int focus() { return focus; }
     int pickedType() { return pickedType; }
 

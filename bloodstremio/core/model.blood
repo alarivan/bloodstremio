@@ -73,6 +73,8 @@ pub struct Update {
     pub offline: Option<bool> = .None
     /// The id of a title whose page could not be loaded.
     pub unloaded: str = ""
+    /// The id of a title whose state the account would not give.
+    pub unread: str = ""
     pub phones: Option<Phones> = .None
     /// With `screen` = "search": what an agent asked for.
     pub query: str = ""

@@ -526,6 +526,31 @@ test "the remote walks episodes, seasons and sources, and Back returns step by s
     assert s.press(.Back) && s.screen is .Home
 }
 
+test "OKs before the account says where the viewer is choose no episode" {
+    let .Some(page) = title_page(bytes(META), "tt1")? else { assert false; return }
+    let card = Card { id: "tt1", kind: "series", name: "Show" }
+    let s = App {}
+    s.update(Update { plan: [CONTINUE_KEY.clone()], rows: [Row { key: CONTINUE_KEY.clone(), title: "c", cards: [move card] }] })
+    assert s.press(.Ok)
+    s.update(Update { title: .Some(page.clone()) })
+    let _ = s.take_effects()
+    assert s.press(.Ok) && s.press(.Ok)
+    assert s.title.sources_for.is_empty() && s.take_effects().len() == 0
+    // The press to Continue Watching still stands.
+    s.update(Update { mine: .Some(Mine { id: "tt1", video: "tt1:1:2", time_offset: 5000, duration: 100000 }) })
+    assert ops(s.take_effects()) == "sources:tt1:1:2"
+
+    // Steered there, an episode is chosen without the account; and with the account out of reach, any is.
+    let w = App {}
+    w.update(Update { open: .Some(Open { kind: "series", id: "tt1" }), title: .Some(page.clone()) })
+    let _ = w.take_effects()
+    assert w.press(.Down) && w.press(.Ok) && w.title.sources_for == "tt1:1:2"
+    let off = App {}
+    off.update(Update { open: .Some(Open { kind: "series", id: "tt1" }), title: .Some(page.clone()) })
+    off.update(Update { unread: "tt1" })
+    assert off.press(.Ok) && off.title.sources_for == "tt1:1:1"
+}
+
 fn saved(id: str, kind: str, name: str, watched: u64, last: str, created: str) -> Card {
     Card { id: id.clone(), kind: kind.clone(), name: name.clone(), times_watched: watched, last_watched: last.clone(), created: created.clone() }
 }
