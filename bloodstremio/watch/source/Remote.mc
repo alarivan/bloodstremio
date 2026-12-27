@@ -16,17 +16,24 @@ class Remote {
     private const LIMIT_MS = 20000;
     // Volume steps that may still follow, so many swipes do not run on for long.
     private const MOST_STEPS = 5;
+    // A bump and a tap or swipe this close together are one wish, not two commands.
+    private const TAP_AFTER_BUMP_MS = 1500;
+    private const BUMP_AFTER_TOUCH_MS = 2000;
 
     //! The request on its way, or null.
     var asking as String? = null;
-    var answer as String = "";
-    //! Milliseconds from sending the last one to its answer.
-    var took as Number? = null;
+    //! What the phone last confirmed: true while the film plays. Null before that and after an error.
+    var playing as Boolean? = null;
+    //! The control that acted last: play and pause (0), louder (1) or quieter (-1).
+    var live as Number = 0;
+    //! Why the last one did nothing, or null.
+    var error as String? = null;
     //! Volume steps still to ask for, up or (below zero) down.
     var steps as Number = 0;
 
     private var _press as Boolean = false;
-    private var _sentAt as Number = 0;
+    private var _touchedAt as Number? = null;
+    private var _bumpedAt as Number? = null;
     private var _sent as Number = 0;
     private var _timer as Timer.Timer = new Timer.Timer();
     private var _key as String;
@@ -51,17 +58,42 @@ class Remote {
         return out;
     }
 
-    //! Plays or pauses. A second press before the first has its answer would undo it, so it does nothing.
+    //! A tap or START.
     function press() as Void {
-        if ("play-pause".equals(asking)) {
+        var now = System.getTimer();
+        var bumped = _bumpedAt;
+        if (bumped != null && now - bumped < TAP_AFTER_BUMP_MS) {
             return;
+        }
+        _touchedAt = now;
+        playPause();
+    }
+
+    //! A fist bump: what a tap does.
+    function bump() as Void {
+        var now = System.getTimer();
+        var touched = _touchedAt;
+        if (touched != null && now - touched < BUMP_AFTER_TOUCH_MS) {
+            return;
+        }
+        if (playPause()) {
+            _bumpedAt = now;
+        }
+    }
+
+    //! Plays or pauses. Asked again before the first has its answer it would undo it, so that does nothing.
+    private function playPause() as Boolean {
+        if (_press || "play-pause".equals(asking)) {
+            return false;
         }
         _press = true;
         next();
+        return true;
     }
 
     //! One step louder (1) or quieter (-1).
     function turn(way as Number) as Void {
+        _touchedAt = System.getTimer();
         if (steps * way < MOST_STEPS) {
             steps += way;
         }
@@ -84,9 +116,9 @@ class Remote {
 
     private function send(what as String) as Void {
         asking = what;
-        took = null;
+        live = "volume-up".equals(what) ? 1 : ("volume-down".equals(what) ? -1 : 0);
+        error = null;
         _sent++;
-        _sentAt = System.getTimer();
         _timer.start(method(:onLimit), LIMIT_MS, false);
         Communications.makeWebRequest(
             URL + what,
@@ -106,11 +138,20 @@ class Remote {
             return;
         }
         if (code == 200 && data instanceof Dictionary) {
-            took = System.getTimer() - _sentAt;
-            if (data["ok"] != true && !"play-pause".equals(asking)) {
-                steps = 0;
+            var text = data["text"] as String;
+            if (data["ok"] == true) {
+                if ("Playing".equals(text)) {
+                    playing = true;
+                } else if ("Paused".equals(text)) {
+                    playing = false;
+                }
+            } else {
+                refused(text);
+                if (!"play-pause".equals(asking)) {
+                    steps = 0;
+                }
             }
-            finish(data["text"] as String);
+            finish();
         } else if (code == Communications.BLE_CONNECTION_UNAVAILABLE) {
             fail("Phone not connected");
         } else if (code == 403) {
@@ -129,13 +170,18 @@ class Remote {
     private function fail(text as String) as Void {
         steps = 0;
         _press = false;
-        finish(text);
+        refused(text);
+        finish();
     }
 
-    private function finish(text as String) as Void {
+    private function refused(text as String) as Void {
+        error = text;
+        playing = null;
+    }
+
+    private function finish() as Void {
         _timer.stop();
         asking = null;
-        answer = text;
         next();
     }
 }

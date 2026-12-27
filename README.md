@@ -95,12 +95,16 @@ and the TV stops. The phone and the TV must be signed in to the same Stremio acc
 With Garmin Connect on the phone and a TV paired, turn on **Settings → Garmin watch** on the phone. A
 notification stays while it is on. It works with the phone locked, and starts again by itself after the phone
 restarts or the app is updated. The watch app is not in Garmin's store: [build it](#for-developers) and copy it to
-`GARMIN/Apps` on the watch over USB. Open it on the watch, and it shows what the TV did and how long it took:
+`GARMIN/Apps` on the watch over USB. Open it on the watch: plus is louder, minus quieter, and the middle shows
+whether the film plays or is paused.
 
 - **Tap** the screen, or press the watch's action button, to play or pause. Only a film that is on the TV's screen
   pauses or resumes; to resume, the TV's app has to be newer than version 17.
 - **Swipe up** for louder and **down** for quieter, one step each, or press UP and DOWN. The volume works whenever the
   TV is on, also in other apps.
+- **Fist bump** (off until you turn it on): hold UP, then tap or press START. With it on, rest your arm and bump
+  your fist forward three times quickly to play or pause. It listens only while the app's screen is in front, and
+  off means the motion sensor is not used.
 
 After you turn the setting on, the phone keeps to the first sender it hears from, so tap your watch right away.
 If the watch then says to turn the setting off and on, another watch or an app on the phone was first.
@@ -219,6 +223,10 @@ In `bloodstremio/`: `core/` is both apps' logic, `android/` the TV app, `phone/`
 The watch app needs Garmin's Connect IQ SDK and your watch model's files, both from Garmin's SDK Manager, and a
 developer key (`openssl genrsa 4096 | openssl pkcs8 -topk8 -outform DER -nocrypt -out KEY`):
 `GARMIN_KEY=KEY bloodstremio/watch/build.sh fenix7` makes `build/bloodstremio-watch.prg`.
+
+The fist bump's detector is Blood (`watch/gesture/`), checked in as the Monkey C it becomes
+(`watch/source/Gesture.mc`), so building needs no compiler. To change it, `watch/gesture/generate.sh` writes it
+again; that takes a Blood compiler with `--emit monkeyc`, which is not published yet.
 
 The 32-bit ARM Android target is not in Blood yet, so build a patched compiler first. You need
 [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), the Android SDK and NDK, and JDK 21.

@@ -1,0 +1,6 @@
+/// What the Garmin watch decides by itself: whether the arm just bumped three times. `generate.sh` turns
+/// it into Monkey C (`../source/Gesture.mc`), so there are only whole numbers, and one call per reading.
+Package {
+    name: "bloodstremio.watch"
+    ffi: Ffi { symbols: ["bump_start", "bump_feed"] }
+}

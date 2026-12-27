@@ -2,48 +2,95 @@ import Toybox.Graphics;
 import Toybox.Lang;
 import Toybox.WatchUi;
 
-//! What the last request did and how long it took, between the two ways to swipe.
+//! Louder, play and pause, quieter, one above the other, each where it is swiped or tapped. A faint pill
+//! is behind the one that acted last. Sizes are those of a 416 pixel screen, scaled to this one.
 class RemoteView extends WatchUi.View {
     private var _remote as Remote;
+    private var _listener as Listener;
 
-    function initialize(remote as Remote) {
+    function initialize(remote as Remote, listener as Listener) {
         View.initialize();
         _remote = remote;
+        _listener = listener;
+    }
+
+    function onShow() as Void {
+        _listener.shown(true);
+    }
+
+    //! Something is over the view, or it closes. A screen that only dims does not call this.
+    function onHide() as Void {
+        _listener.shown(false);
     }
 
     function onUpdate(dc as Dc) as Void {
-        var width = dc.getWidth();
-        var height = dc.getHeight();
-        var middle = Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER;
-        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
-        dc.clear();
-        dc.drawText(width / 2, height * 0.12, Graphics.FONT_XTINY, "Swipe up: louder", middle);
-        dc.drawText(width / 2, height * 0.88, Graphics.FONT_XTINY, "Down: quieter", middle);
-        var under = "";
-        var took = _remote.took;
-        if (_remote.steps != 0) {
-            under = _remote.steps.abs() + " more";
-        } else if (took != null) {
-            under = took + " ms";
+        var draw = new Draw(dc);
+        var error = _remote.error;
+        if (error != null && _remote.asking == null) {
+            failed(draw, dc, error);
+            return;
         }
-        dc.drawText(width / 2, height * 0.72, Graphics.FONT_XTINY, under, middle);
-        new WatchUi.TextArea({
-            :text => said(),
-            :color => Graphics.COLOR_WHITE,
-            :font => [Graphics.FONT_LARGE, Graphics.FONT_MEDIUM, Graphics.FONT_SMALL, Graphics.FONT_TINY, Graphics.FONT_XTINY],
-            :justification => middle,
-            :locX => width * 0.08,
-            :locY => height * 0.28,
-            :width => width * 0.84,
-            :height => height * 0.36
-        }).draw(dc);
+        step(draw, 84, 1);
+        middle(draw);
+        step(draw, 332, -1);
     }
 
-    private function said() as String {
-        var asking = _remote.asking;
-        if (asking == null) {
-            return _remote.answer.length() > 0 ? _remote.answer : "Tap to play or pause";
+    //! Louder (1) or quieter (-1), with a dot for each step still waiting.
+    private function step(draw as Draw, y as Number, way as Number) as Void {
+        var waiting = _remote.steps * way > 0 ? _remote.steps.abs() : 0;
+        var live = _remote.live == way;
+        if (live) {
+            draw.pill(y, 124 + 26 * waiting, 80);
         }
-        return asking.equals("volume-up") ? "Louder..." : (asking.equals("volume-down") ? "Quieter..." : "Waiting...");
+        var x = 208 - (waiting > 0 ? waiting * 10 + 4 : 0);
+        draw.color(live ? Draw.RED : Draw.WHITE);
+        if (way > 0) {
+            draw.plus(x, y, 40);
+        } else {
+            draw.minus(x, y, 40);
+        }
+        draw.color(Draw.WHITE);
+        draw.dots(x + 42, y, waiting, 5, 20);
+    }
+
+    //! What the phone last said the film does; both while it has not.
+    private function middle(draw as Draw) as Void {
+        if ("play-pause".equals(_remote.asking)) {
+            draw.pill(208, 170, 116);
+            draw.color(Draw.WHITE);
+            draw.dots(184, 208, 3, 6, 24);
+            return;
+        }
+        var playing = _remote.playing;
+        var live = _remote.live == 0;
+        if (live) {
+            draw.pill(208, playing == null ? 190 : 170, 116);
+        }
+        draw.color(live && playing != null ? Draw.RED : Draw.WHITE);
+        if (playing == null) {
+            draw.play(181.6, 208, 60.7);
+            draw.pause(242.3, 208, 52.8);
+        } else if (playing) {
+            draw.play(208, 208, 66);
+        } else {
+            draw.pause(208, 208, 66);
+        }
+    }
+
+    private function failed(draw as Draw, dc as Dc, error as String) as Void {
+        draw.color(Draw.WHITE);
+        draw.plus(208, 56, 36);
+        draw.tv(208, 138, 92);
+        draw.minus(208, 360, 36);
+        new WatchUi.TextArea({
+            :text => error,
+            :color => Draw.WHITE,
+            :font => [Graphics.FONT_TINY, Graphics.FONT_XTINY],
+            :justification => Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER,
+            :locX => dc.getWidth() * 0.1,
+            :locY => dc.getHeight() * 0.45,
+            :width => dc.getWidth() * 0.8,
+            :height => dc.getHeight() * 0.29
+        }).draw(dc);
     }
 }

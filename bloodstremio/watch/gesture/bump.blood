@@ -1,0 +1,113 @@
+/// The fist bump: three knocks in the air. The numbers come from the owner's own recordings: two rounds of
+/// ten in two positions of the arm, all found, against ten minutes of ordinary things. Each has room on
+/// both sides.
+///
+/// Readings are in thousandths of a g, about 52 ms apart. Times are the watch's own milliseconds, which
+/// run over from the largest number to the smallest.
+namespace bloodstremio.watch
+
+/// How far the reading along the arm goes, there or back, in one swing.
+const SWING: i32 = 1300
+/// The longest from one swing to the next.
+const GAP: i32 = 350
+const SWINGS: i32 = 3
+/// Still: no axis moved by more than this for so long, and no longer ago than this.
+const STILL: i32 = 300
+const LAIN: i32 = 200
+const SINCE: i32 = 2000
+/// After a bump, so what follows it is not a second one.
+const QUIET: i32 = 2000
+
+@repr(C)
+@derive(Copy)
+pub struct Bump {
+    started: bool
+    /// The range each axis has kept to since `since`.
+    x_low: i32
+    x_high: i32
+    y_low: i32
+    y_high: i32
+    z_low: i32
+    z_high: i32
+    since: i32
+    /// When the arm last lay still, if it has.
+    lain: bool
+    still: i32
+    /// When the last bump was, if there was one.
+    made: bool
+    last: i32
+    /// Which way the last swing went (0 before the first), the ends reached since, how many and when.
+    way: i32
+    low: i32
+    high: i32
+    swings: i32
+    swung: i32
+}
+
+pub fn start() -> Bump {
+    Bump {
+        started: false, x_low: 0, x_high: 0, y_low: 0, y_high: 0, z_low: 0, z_high: 0, since: 0, lain: false, still: 0
+        made: false, last: 0, way: 0, low: 0, high: 0, swings: 0, swung: 0
+    }
+}
+
+/// Takes the newest reading; true when it makes the third swing of a bump: the arm, lying still up to two
+/// seconds before, goes quickly to and fro along itself.
+pub fn feed(mut b: Bump, now: i32, x: i32, y: i32, z: i32) -> bool {
+    if !b.started {
+        b.started = true
+        b.low = x
+        b.high = x
+        settle(mut b, now, x, y, z)
+        return false
+    }
+    rest(mut b, now, x, y, z)
+    if !swing(mut b, x) { return false }
+    b.swings = if b.swings > 0 && now.wrapping_sub(b.swung) <= GAP { b.swings + 1 } else { 1 }
+    b.swung = now
+    if b.swings < SWINGS || !b.lain || now.wrapping_sub(b.still) > SINCE { return false }
+    b.swings = 0
+    if b.made && now.wrapping_sub(b.last) < QUIET { return false }
+    b.made = true
+    b.last = now
+    true
+}
+
+fn settle(mut b: Bump, now: i32, x: i32, y: i32, z: i32) {
+    b.x_low = x
+    b.x_high = x
+    b.y_low = y
+    b.y_high = y
+    b.z_low = z
+    b.z_high = z
+    b.since = now
+}
+
+/// Notes when the arm last lay still, whichever way it lay.
+fn rest(mut b: Bump, now: i32, x: i32, y: i32, z: i32) {
+    b.x_low = std.num.min(b.x_low, x)
+    b.x_high = std.num.max(b.x_high, x)
+    b.y_low = std.num.min(b.y_low, y)
+    b.y_high = std.num.max(b.y_high, y)
+    b.z_low = std.num.min(b.z_low, z)
+    b.z_high = std.num.max(b.z_high, z)
+    if b.x_high - b.x_low > STILL || b.y_high - b.y_low > STILL || b.z_high - b.z_low > STILL {
+        settle(mut b, now, x, y, z)
+    } else if now.wrapping_sub(b.since) >= LAIN {
+        b.lain = true
+        b.still = now
+    }
+}
+
+/// Whether this reading completes a swing.
+fn swing(mut b: Bump, x: i32) -> bool {
+    if b.way >= 0 {
+        b.high = std.num.max(b.high, x)
+        if b.high - x >= SWING { b.way = -1; b.low = x; return true }
+    }
+    if b.way <= 0 {
+        b.low = std.num.min(b.low, x)
+        if x - b.low >= SWING { b.way = 1; b.high = x; return true }
+    }
+    false
+}

@@ -1,0 +1,60 @@
+namespace bloodstremio.watch
+
+/// How many bumps are heard in readings 52 ms apart, along the arm; `at` runs on.
+fn heard(mut b: Bump, mut at: i32, xs: [i32]) -> u64 {
+    let n: u64 = 0
+    for x in xs {
+        at = at.wrapping_add(52)
+        if feed(mut b, at, x, 200, -950) { n += 1 }
+    }
+    n
+}
+
+const LYING: [i32; 8] = [-150, -150, -150, -150, -150, -150, -150, -150]
+/// One stroke there and one back take about 400 ms.
+const KNOCKS: [i32; 24] = [-600, -1100, -1300, -500, 400, 700, 100, -700, -1300, -1400, -400, 500, 800, 0, -800, -1400, -1300, -300, 600, 700, 100, -300, -200, -150]
+/// The watch's clock anywhere, also just before it runs over.
+const STARTS: [i32; 3] = [0, -1000000000, 2147483000]
+
+test "a bump from a resting arm counts once, and again when made again" {
+    for start_at in STARTS {
+        let b = start()
+        let at: i32 = start_at
+        assert heard(mut b, mut at, LYING) == 0
+        assert heard(mut b, mut at, KNOCKS) == 1
+        for _ in 0..6 { assert heard(mut b, mut at, LYING) == 0 }
+        assert heard(mut b, mut at, KNOCKS) == 1
+    }
+}
+
+test "knocking on and on is one bump for two seconds" {
+    let b = start()
+    let at: i32 = 0
+    let _ = heard(mut b, mut at, LYING)
+    assert heard(mut b, mut at, KNOCKS) + heard(mut b, mut at, KNOCKS[0..12]) == 1
+}
+
+test "one blow, a slow wave, a small shake and an arm that never rests are not a bump" {
+    let at: i32 = 0
+    let one = start()
+    let _ = heard(mut one, mut at, LYING)
+    assert heard(mut one, mut at, [-1600, 900, -200, -150, -150, -150]) == 0
+    // The same strokes, three times as slow, or half as strong.
+    for slow in [true, false] {
+        let b = start()
+        let _ = heard(mut b, mut at, LYING)
+        for x in KNOCKS { assert heard(mut b, mut at, if slow { [x, x, x] } else { [x / 2, x / 2, x / 2] }) == 0 }
+    }
+    let busy = start()
+    for i in 0..60 { let _ = heard(mut busy, mut at, if i % 2 == 0 { [-400, 100] } else { [500, -100] }) }
+    assert heard(mut busy, mut at, KNOCKS) == 0
+}
+
+test "the hardest blow a watch can report does not end the app" {
+    let b = start()
+    let at: i32 = 0
+    for v in [std.i16.MIN.to_i32(), 32767, -32768, 0] {
+        at += 52
+        let _ = feed(mut b, at, v, -v, v)
+    }
+}

@@ -1,0 +1,10 @@
+/// What the watch app calls. A `Bump` is an array to it, which it only keeps and hands back.
+namespace bloodstremio.watch.app
+
+@export("bump_start")
+pub fn bump_start() -> bloodstremio.watch.Bump { bloodstremio.watch.start() }
+
+@export("bump_feed")
+pub fn bump_feed(mut b: bloodstremio.watch.Bump, now: i32, x: i32, y: i32, z: i32) -> bool {
+    bloodstremio.watch.feed(mut b, now, x, y, z)
+}
