@@ -269,8 +269,9 @@ final class Progress {
                 fetch();
             }
             apply(position, duration, false);
-            // A video that never played says nothing about where the viewer is.
-            if (item != null && !first) {
+            // A video that never played says nothing about where the viewer is. Nor does a close
+            // before the page says what follows: an empty next would reset the place in the account.
+            if (item != null && !first && title != null && current != null) {
                 Episode n = next;
                 byte[] changed = Brain.digest(Brain.STOPPED, item, Stremio.bytes(n == null ? "" : n.video),
                         Stremio.bytes(Stremio.now()));
