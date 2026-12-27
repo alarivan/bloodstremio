@@ -746,10 +746,7 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
             a.note = "Pairing…"
             // Answers still owed by another TV will not come.
             a.pending = Map.new<u64, str>()
-            a.handing = 0
-            a.waiting_show = false
-            a.show_by = 0
-            a.show_pos = .None
+            drop_wait(mut a)
             send(mut a, bloodstremio.remote.Request { cmd: "pair", secret: o.secret.clone(), name: a.device.clone() })
         }
         "browse" => a.effects.push(Effect { op: "browse", text: "https://${a.tv.signin.link}" })

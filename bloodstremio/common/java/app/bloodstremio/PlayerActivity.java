@@ -393,7 +393,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             return;
         }
         Toast.makeText(this, why, Toast.LENGTH_LONG).show();
-        if (unsure) return;
+        if (unsure) {
+            // On the picture too: the toast is gone by the time a viewer who left comes back.
+            overlay.message(why);
+            return;
+        }
         held = false;
         if (!started) return;
         // A torrent that could not start before the question: tried again, as coming back does.
@@ -423,6 +427,13 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         waitingNote = "";
         overlay.waiting(null);
         if (cast != null) cast.accept("cancel");
+    }
+
+    /** The player is closing with the TV still asked: the request stands, and no screen waits for it. */
+    private void leaveWait() {
+        asking = false;
+        waitingNote = "";
+        if (cast != null) cast.accept("closed");
     }
 
     /** One of the controls, by OK or a tap. */
@@ -1177,7 +1188,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     /** The screen behind shows what was watched last, not what the player was opened with. */
     @Override protected void onPause() {
         super.onPause();
-        if (isFinishing() && asking) cancelWait();
+        if (isFinishing() && asking) leaveWait();
         reportPlayed();
     }
 
@@ -1232,6 +1243,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         // Nothing is uploaded or kept while the video is off screen.
         closeTorrent();
+        // Home, or the screen off: no wait outlives the player's time on screen. The answer comes at once,
+        // as "unsure".
+        if (asking && !isChangingConfigurations() && cast != null) cast.accept("left");
         super.onStop();
     }
 

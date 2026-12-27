@@ -412,66 +412,32 @@ test "the phone's player hands over only once the TV shows the video" {
     assert a.on_tv() && player_told(a) == "|" && a.note == "Continuing on BRAVIA" && !a.frame().awaiting
 }
 
-test "after 20 s without the video the phone says so and keeps waiting, calling nothing off" {
-    let waiting = "BRAVIA hasn't started it yet. Press Play to watch here.|waiting"
-    let a = handing()
-    yes(mut a, 1000)
-    a.effects = []
-    a.event(Event { t: "follow", ms: 21_000 })
-    assert player_told(a) == waiting && a.frame().awaiting && !a.on_tv()
-    assert !sent(a).contains("\"cmd\":\"show\"")
-    // Only once: later polls stay quiet, and the wait goes on.
-    a.effects = []
-    a.event(Event { t: "follow", ms: 22_000 })
-    assert player_told(a).is_empty() && a.frame().awaiting
-    // Asleep: no note before 20 s and no call-off after.
-    let b = handing()
-    yes(mut b, 1000)
-    there_says(mut b, "{\"awake\":false}", 2000)
-    assert player_told(b).is_empty() && b.frame().awaiting
-    b.effects = []
-    b.event(Event { t: "follow", ms: 21_000 })
-    assert player_told(b) == waiting && b.frame().awaiting && !sent(b).contains("\"cmd\":\"show\"")
-    // A failed status does not end the wait or start the phone playing.
-    let c = handing()
-    yes(mut c, 1000)
-    c.effects = []
-    c.event(Event { t: "follow", ms: 2000 })
-    let poll = sent(c)
-    c.effects = []
-    c.event(Event { t: "lost", line: poll, status: "", ms: 3000 })
-    assert player_told(c).is_empty() && c.frame().awaiting
-    // Forgotten after the yes: it may be playing there.
-    let d = handing()
-    yes(mut d, 1000)
-    d.event(Event { t: "reply", line: "{\"id\":0,\"ok\":false,\"error\":\"not paired\"}", ms: 2000 })
-    assert player_told(d).ends_with("|unsure") && !d.frame().awaiting
-    let gone = handing()
-    yes(mut gone, 1000)
-    gone.effects = []
-    gone.event(Event { t: "closing" })
-    assert player_told(gone).ends_with("|unsure") && !gone.frame().awaiting
-}
+const WAITING: str = "BRAVIA hasn't started it yet. Press Play to watch here.|waiting"
+const MAYBE: str = "It may be playing on BRAVIA.|unsure"
 
-test "a reply before the clock is handled first; a status asked before the yes is ignored" {
-    // The status asked before 20 s, answered at the deadline with the video: no waiting note.
+test "20 s on, a status without the video makes the phone say so once and keep waiting" {
     let a = handing()
     yes(mut a, 1000)
+    // Silence claims nothing, and nor does a status asked before 20 s, however late it answers.
+    let early = a.next_id - 1
     a.effects = []
-    a.event(Event { t: "follow", ms: 2000 })
-    let poll = a.next_id - 1
-    a.effects = []
-    a.event(Event { t: "reply", line: "{\"id\":$poll,\"ok\":true,\"data\":$SHOWN_THERE}", ms: 21_000 })
+    a.event(Event { t: "follow", ms: 25_000 })
+    assert player_told(a).is_empty() && a.frame().awaiting
+    a.event(Event { t: "reply", line: "{\"id\":$early,\"ok\":true,\"data\":$IDLE}", ms: 26_000 })
+    assert player_told(a).is_empty() && a.frame().awaiting
+    there_says(mut a, IDLE, 26_500)
+    assert player_told(a) == WAITING && a.frame().awaiting && !a.on_tv() && !sent(a).contains("\"cmd\":\"show\"")
+    // Only once; a later status with the video still closes the player.
+    there_says(mut a, IDLE, 27_000)
+    assert player_told(a).is_empty() && a.frame().awaiting
+    there_says(mut a, SHOWN_THERE, 28_000)
     assert a.on_tv() && player_told(a) == "|" && !a.frame().awaiting
-    // The same reply without the video: the note comes after the reply.
+    // A TV in standby says the film is not there.
     let b = handing()
     yes(mut b, 1000)
-    b.effects = []
-    b.event(Event { t: "follow", ms: 2000 })
-    let idle = b.next_id - 1
-    b.effects = []
-    b.event(Event { t: "reply", line: "{\"id\":$idle,\"ok\":true,\"data\":$IDLE}", ms: 21_000 })
-    assert player_told(b) == "BRAVIA hasn't started it yet. Press Play to watch here.|waiting" && b.frame().awaiting
+    b.event(Event { t: "reply", line: "{\"id\":${b.next_id - 1},\"ok\":true,\"data\":$IDLE}", ms: 2000 })
+    there_says(mut b, "{\"awake\":false}", 23_000)
+    assert player_told(b) == WAITING
     // A status sent before the TV said yes shows the video but counts for nothing.
     let c = handing()
     c.event(Event { t: "tick" })
@@ -480,10 +446,87 @@ test "a reply before the clock is handled first; a status asked before the yes i
     c.effects = []
     c.event(Event { t: "reply", line: "{\"id\":$stale,\"ok\":true,\"data\":$SHOWN_THERE}", ms: 2000 })
     assert !c.on_tv() && player_told(c).is_empty() && c.frame().awaiting
-    // A later status does close it, even after the note and a long sleep.
+}
+
+test "a wait ends after 3 minutes, when the phone slept, or when the player goes off screen" {
+    let a = handing()
+    yes(mut a, 1000)
+    a.effects = []
+    a.event(Event { t: "follow", ms: 181_000 })
+    assert player_told(a) == MAYBE && !a.frame().awaiting && sent(a).is_empty()
+    // Seconds of sleep since the wait began: the elapsed clock ran ahead of the awake one.
+    let b = handing()
+    yes(mut b, 1000)
+    b.effects = []
+    b.event(Event { t: "follow", ms: 4000, up: 4000 })
+    assert b.frame().awaiting
+    b.effects = []
+    b.event(Event { t: "follow", ms: 40_000, up: 10_000 })
+    assert player_told(b) == MAYBE && !b.frame().awaiting && sent(b).is_empty()
+    // Home, even before the TV's yes; its answer then counts for nothing.
+    let c = handing()
+    let asked_id = c.handing
     c.effects = []
-    there_says(mut c, SHOWN_THERE, 100_000)
-    assert c.on_tv() && player_told(c).ends_with("|") && !c.frame().awaiting
+    c.event(Event { t: "handoff_left", ms: 2000 })
+    assert player_told(c) == MAYBE && !c.frame().awaiting
+    c.effects = []
+    c.event(Event { t: "reply", line: "{\"id\":$asked_id,\"ok\":true,\"data\":{}}", ms: 3000 })
+    assert !c.frame().awaiting && player_told(c).is_empty() && sent(c).is_empty()
+    // The screen going away.
+    let gone = handing()
+    yes(mut gone, 1000)
+    gone.effects = []
+    gone.event(Event { t: "closing" })
+    assert player_told(gone).ends_with("|unsure") && !gone.frame().awaiting
+    // Forgotten after the yes: it may be playing there.
+    let d = handing()
+    yes(mut d, 1000)
+    d.event(Event { t: "reply", line: "{\"id\":0,\"ok\":false,\"error\":\"not paired\"}", ms: 2000 })
+    assert player_told(d).ends_with("|unsure") && !d.frame().awaiting
+    // A failed status does not end the wait or start the phone playing.
+    let e = handing()
+    e.effects = []
+    yes(mut e, 1000)
+    let poll = sent(e)
+    assert poll.contains("\"cmd\":\"status\"")
+    e.effects = []
+    e.event(Event { t: "lost", line: poll, status: "", ms: 3000 })
+    assert player_told(e).is_empty() && e.frame().awaiting
+}
+
+test "a closed player leaves the request standing and holds nothing back" {
+    // The film appears later: the phone becomes the TV's remote.
+    let a = handing()
+    a.event(Event { t: "handoff_closed" })
+    yes(mut a, 1000)
+    there_says(mut a, IDLE, 25_000)
+    assert player_told(a).is_empty() && a.frame().awaiting && !a.on_tv()
+    there_says(mut a, SHOWN_THERE, 30_000)
+    assert a.on_tv() && a.note == "Continuing on BRAVIA" && !a.frame().awaiting
+    // Another film plays here meanwhile.
+    let b = handing()
+    yes(mut b, 1000)
+    b.event(Event { t: "handoff_closed" })
+    update(mut b, PITT)
+    b.effects = []
+    press(mut b, "resume", 0)
+    update(mut b, PITT)
+    press(mut b, "episode", 0)
+    answers(mut b, "tt1:1:1", "1080p")
+    press(mut b, "source", 0)
+    assert asked(b).contains("\"op\":\"play\"") && !b.note.contains("Waiting for BRAVIA")
+    // A refusal is still told.
+    let c = handing()
+    c.event(Event { t: "handoff_closed" })
+    c.event(Event { t: "reply", line: "{\"id\":${c.next_id - 1},\"ok\":false,\"error\":\"Sign in on the TV first.\"}" })
+    assert c.note == "Sign in on the TV first."
+    // Time runs out: it ends without a word.
+    let d = handing()
+    yes(mut d, 1000)
+    d.event(Event { t: "handoff_closed", ms: 2000 })
+    d.effects = []
+    d.event(Event { t: "follow", ms: 181_000 })
+    assert player_told(d).is_empty() && !d.frame().awaiting && d.note.is_empty()
 }
 
 test "a stream without a known length counts once it moves or a new TV shows its first frame" {
@@ -508,6 +551,9 @@ test "a stream without a known length counts once it moves or a new TV shows its
     yes(mut c, 1000)
     there_says(mut c, loading, 2000)
     assert player_told(c).is_empty() && c.frame().awaiting
+    // Sound without a picture never has a first frame: a moving place counts.
+    there_says(mut c, loading.replace("\"rendered\":false", "\"rendered\":false,\"position\":1200"), 3000)
+    assert c.on_tv() && player_told(c) == "|" && !c.frame().awaiting
 }
 
 test "while the TV has not shown it, the phone starts nothing else; another TV command ends the wait unsure" {

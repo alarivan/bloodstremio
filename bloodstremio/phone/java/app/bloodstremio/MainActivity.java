@@ -77,10 +77,10 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private long app;
     private Session session;
     private TvLink link;
-    /** The player's "Watch on TV". */
+    /** The player's "Watch on TV": what it was playing (JSON), or "cancel", "closed" or "left". */
     private final Consumer<String> askTv = playing -> {
-        if ("cancel".equals(playing)) {
-            event("handoff_cancel");
+        if (!playing.startsWith("{")) {
+            event("handoff_" + playing);
             return;
         }
         link.fresh();
@@ -531,12 +531,14 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private void event(String type, Object... pairs) {
         // A callback can still come in after the screen is gone.
         if (app == 0) return;
-        Object[] fields = new Object[pairs.length + 4];
+        Object[] fields = new Object[pairs.length + 6];
         fields[0] = "t";
         fields[1] = type;
         fields[2] = "ms";
         fields[3] = SystemClock.elapsedRealtime();
-        System.arraycopy(pairs, 0, fields, 4, pairs.length);
+        fields[4] = "up";
+        fields[5] = SystemClock.uptimeMillis();
+        System.arraycopy(pairs, 0, fields, 6, pairs.length);
         byte[] out = Core.step(app, Stremio.about(fields));
         if (out == null) return;
         try {
