@@ -15,10 +15,10 @@ class Remote {
     private const LIMIT_MS = 20000;
 
     var presses as Number = 0;
-    //! Gestures sent since the app opened: more than he made are false ones.
-    var gestures as Number = 0;
+    //! Sent by each movement since the app opened: more than were made are false ones.
+    var gestures as Array<Number> = [0, 0] as Array<Number>;
     var waiting as Boolean = false;
-    var answer as String = "Press to play or pause";
+    var answer as String = "";
     //! The last one, from sending to its answer, and how much of that was the phone and the TV.
     var took as Number? = null;
     var tookTv as Number? = null;
@@ -48,19 +48,25 @@ class Remote {
         return out;
     }
 
+    //! Forgets the last answer, so the screen says how the movement goes.
+    function clear() as Void {
+        answer = "";
+        took = null;
+    }
+
     function press() as Void {
         if (send()) {
             presses++;
         }
     }
 
-    //! Where the detector's "send" comes in. False while the last one has no answer yet.
-    function gesture() as Void {
+    function gesture(movement as Number) as Void {
         if (send()) {
-            gestures++;
+            gestures[movement]++;
         }
     }
 
+    //! False while the last one has no answer yet.
     private function send() as Boolean {
         if (waiting) {
             return false;
