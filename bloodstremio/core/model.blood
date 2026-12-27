@@ -78,6 +78,17 @@ pub struct Update {
     pub query: str = ""
     /// The app is on screen again (after the player, say).
     pub resumed: bool = false
+    /// Where the player was when it closed.
+    pub played: Option<Playback> = .None
+}
+
+/// A title's video and the place in it (milliseconds).
+@derive(std.Json)
+pub struct Playback {
+    pub id: str
+    pub video: str
+    pub position: u64 = 0
+    pub duration: u64 = 0
 }
 
 /// Answers to a search for `query`: rows as they arrive, then `done`.
@@ -123,6 +134,8 @@ pub struct Title {
     pub card: Card
     /// A series' episodes; empty for a movie.
     pub videos: Vec<Episode> = []
+    /// When it was read, for what had aired by then.
+    pub now: str = ""
 }
 
 /// What the account holds for one title.
@@ -138,6 +151,8 @@ pub struct Mine {
     /// The source last played on this TV.
     pub addon: str = ""
     pub binge: str = ""
+    /// When this was read: newer than a cached page's.
+    pub now: str = ""
 }
 
 @derive(std.Json)

@@ -65,7 +65,11 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
         5 => update_json(Update { library: .Some(library_cards(a)?) })
         6 => {
             let at = about(p)?
-            if title_page(a, at.id)? is .Some(page) { update_json(Update { title: .Some(move page) }) } else { "" }
+            if title_page(a, at.id)? is .Some(page) {
+                let read = page
+                read.now = now.clone()
+                update_json(Update { title: .Some(move read) })
+            } else { "" }
         }
         // `a` is the title update op 6 gave, `p` a `datastoreGet` reply for its id.
         7 => {
@@ -73,7 +77,11 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             let item = std.json.Cursor.new(p)
             let chosen = item.str_or("addon", "")?
             let binge = item.str_or("binge", "")?
-            if u.title is .Some(page) { update_json(Update { mine: .Some(mine(p, page, chosen, binge)?) }) } else { "" }
+            if u.title is .Some(page) {
+                let held = mine(p, page, chosen, binge)?
+                held.now = now.clone()
+                update_json(Update { mine: .Some(move held) })
+            } else { "" }
         }
         8 => {
             let plan = std.json.decode<Plan>(utf8(a))?

@@ -391,6 +391,7 @@ pub fn App.update(mut s: App, move u: Update) {
     }
     // Back on screen after the player: the title's progress may have moved.
     if s.screen is .Title {
+        if u.played is .Some(at) { came_back(mut s.title, at, mut s.effects) }
         if u.resumed { s.effects.push(Effect { op: "title", kind: s.title.card.kind.clone(), id: s.title.card.id.clone() }) }
         s.title.update(u, mut s.effects)
     }

@@ -797,11 +797,15 @@ pub fn neighbour_video(page: Title, current: str, step: i64, now: str) -> str {
         if page.videos[i].id != current { continue }
         let at = i.to_i64() + step
         if at < 0 || at.to_u64() >= page.videos.len() || page.videos[at.to_u64()].season == 0 { return "" }
-        let released = page.videos[at.to_u64()].released.clone()
-        if day_of(released) is .Some && std.text.cmp(released, now) is .Greater { return "" }
+        if !aired(page.videos[at.to_u64()].released, now) { return "" }
         return page.videos[at.to_u64()].id.clone()
     }
     ""
+}
+
+/// Whether an episode released then is out at `now`. Without either date it counts as out.
+pub fn aired(released: str, now: str) -> bool {
+    now.is_empty() || !(day_of(released) is .Some && std.text.cmp(released, now) is .Greater)
 }
 
 // ---- sources -------------------------------------------------------------------------------------

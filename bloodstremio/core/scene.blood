@@ -737,7 +737,7 @@ fn title_screen(t: TitleView, mut scene: Scene, a: Palette, measure: |str, f32, 
             .Play => {
                 let tag = t.episode_tag(t.resume_video())
                 let video = t.resume_video()
-                let resumes = t.mine is .Some(m) && m.time_offset > 1 && (m.video == video)
+                let resumes = resume_at(t, video) > 0
                 let word = if resumes { "Resume" } else { "Play" }
                 if tag.is_empty() { "▶  $word" } else { "▶  $word $tag" }
             }

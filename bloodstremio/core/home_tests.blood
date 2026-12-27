@@ -437,6 +437,50 @@ test "a Continue Watching press plays the source played before, from where it st
     assert played[0].url == "https://x/1" && played[0].position == 5000 && played[0].label == "Show S1E2" && played[0].id == "tt1"
 }
 
+test "Play and Continue never choose an episode still to air" {
+    let page = Title { card: Card { id: "tt1", kind: "series" }, now: "2026-12-24T00:00:00.000Z", videos: [
+        Episode { id: "a", season: 1, number: 1, released: "2026-12-15T00:00:00.000Z" },
+        Episode { id: "b", season: 1, number: 2, released: "2026-12-29T00:00:00.000Z" }
+    ] }
+    let t = TitleView { card: Card { id: "tt1", kind: "series" }, page: .Some(page.clone()) }
+    assert t.resume_video() == "a"
+    // All that is out is watched: the first again, not the one to come.
+    t.mine = .Some(Mine { id: "tt1", watched: ["a"] })
+    assert t.resume_video() == "a"
+    // Marked as next by another app (1 ms in) before it aired; once further in, it has been played.
+    t.mine = .Some(Mine { id: "tt1", video: "b", time_offset: 1, watched: ["a"] })
+    assert t.resume_video() == "a"
+    t.mine = .Some(Mine { id: "tt1", video: "b", time_offset: 2, watched: ["a"] })
+    assert t.resume_video() == "b"
+    // The account's read is newer than the cached page's: the episode has aired since.
+    t.mine = .Some(Mine { id: "tt1", watched: ["a"], now: "2026-12-30T00:00:00.000Z" })
+    assert t.resume_video() == "b"
+    // Nothing out: no Play at all.
+    let early = page.clone()
+    early.now = "2026-12-01T00:00:00.000Z"
+    let none = TitleView { card: Card { id: "tt1", kind: "series" }, page: .Some(move early) }
+    assert none.resume_video() == "" && none.buttons().len() == 0
+}
+
+test "back from the player, the episode it ended on shows with its sources and its place" {
+    let .Some(page) = title_page(bytes(META), "tt1")? else { assert false; return }
+    let s = App {}
+    s.update(Update { open: .Some(Open { kind: "series", id: "tt1", video: "tt1:1:1" }), title: .Some(move page), mine: .Some(Mine { id: "tt1", video: "tt1:1:1", time_offset: 5000, duration: 100000 }) })
+    s.update(Update { sources: .Some(sources_of("tt1:1:1", 1, "tag")) })
+    let _ = s.take_effects()
+    s.update(Update { played: .Some(Playback { id: "tt1", video: "tt1:1:2", position: 7000, duration: 100000 }) })
+    assert s.title.sources_for == "tt1:1:2" && ops(s.take_effects()) == "sources:tt1:1:2"
+    // Played before the account is read again, it resumes where the player left it.
+    s.update(Update { sources: .Some(sources_of("tt1:1:2", 1, "tag")) })
+    let _ = s.take_effects()
+    assert s.press(.Ok)
+    let played = s.take_effects()
+    assert ops(played.slice(0, played.len())) == "play:tt1:1:2" && played[0].position == 7000
+    // Another title's player changes nothing here.
+    s.update(Update { played: .Some(Playback { id: "tt9", video: "tt9:1:1", position: 7000, duration: 100000 }) })
+    assert s.title.sources_for == "tt1:1:2" && s.take_effects().len() == 0
+}
+
 test "release row preserves repeated flag groups and leaves unknown addon labels alone" {
     let s = App {}
     s.update(Update { open: .Some(Open { kind: "movie", id: "tt1" }) })

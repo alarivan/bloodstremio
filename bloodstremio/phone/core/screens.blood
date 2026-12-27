@@ -309,7 +309,7 @@ fn title_page(mut a: App, mut f: Frame) {
                 let tv = tv_video(a, t.card.id)
                 let video = if tv.is_empty() { t.resume_video() } else { tv.clone() }
                 let tag = t.episode_tag(video)
-                let resumes = !tv.is_empty() || (t.mine is .Some(m) && m.time_offset > 1 && m.video == video)
+                let resumes = !tv.is_empty() || bloodstremio.core.resume_at(t, video) > 0
                 let word = if resumes { "Resume" } else { "Play" }
                 let where_ = if a.on_tv() { " on TV" } else { "" }
                 button(mut a, mut actions, EDGE, y, inner, if tag.is_empty() { "$word$where_" } else { "$word $tag$where_" }, "play", accent(a), "play", 0)

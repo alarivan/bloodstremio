@@ -85,15 +85,19 @@ pub fn TitleView.pending(t: TitleView) -> u64 {
     t.batches[0].total - std.num.min(t.batches.len(), t.batches[0].total)
 }
 
-/// The video a "play" press means: the one part-way through, else the first not watched.
+/// The video a "play" press means: the one part-way through, else the first not watched, never one
+/// still to air. Empty when nothing is out.
 pub fn TitleView.resume_video(t: TitleView) -> str {
     if !t.is_series() { return t.card.id.clone() }
     let .Some(p) = t.page else { return "" }
+    let now = if t.mine is .Some(m) && !m.now.is_empty() { m.now.clone() } else { p.now.clone() }
     if t.mine is .Some(m) {
-        if m.time_offset > 0 { for e in p.videos { if e.id == m.video { return e.id.clone() } } }
-        for e in p.videos { if e.season > 0 && !m.watched.contains(e.id.clone()) { return e.id.clone() } }
+        // 1 ms in only marks what comes next (`account.stopped`); further in, it has been played.
+        if m.time_offset > 0 { for e in p.videos { if e.id == m.video && (m.time_offset > 1 || aired(e.released, now)) { return e.id.clone() } } }
+        for e in p.videos { if e.season > 0 && aired(e.released, now) && !m.watched.contains(e.id.clone()) { return e.id.clone() } }
     }
-    if p.videos.len() > 0 { p.videos[0].id.clone() } else { "" }
+    for e in p.videos { if aired(e.released, now) { return e.id.clone() } }
+    ""
 }
 
 pub fn TitleView.buttons(t: TitleView) -> Vec<Button> {
@@ -158,6 +162,27 @@ pub fn close_sources(mut t: TitleView) {
     t.source = 0
     t.autoplay = false
     t.play_now = false
+}
+
+/// The player closed: the episode it showed is the one whose sources show, and its place counts
+/// before the account says so.
+pub fn came_back(mut t: TitleView, at: Playback, mut effects: Vec<Effect>) {
+    if at.id != t.card.id { return }
+    if at.position > 1 && at.duration > 0 {
+        if std.mem.take(mut t.mine) is .Some(m) {
+            m.video = at.video.clone()
+            m.time_offset = at.position
+            m.duration = at.duration
+            t.mine = .Some(move m)
+        }
+    }
+    if t.is_series() && t.sources_for != at.video && !t.episode_tag(at.video).is_empty() {
+        close_sources(mut t)
+        place_on(mut t, at.video)
+        t.focus = at.video.clone()
+        t.moved = false
+        open_sources(mut t, at.video, mut effects)
+    }
 }
 
 /// Where the account left off in `video`, unless that is its end.

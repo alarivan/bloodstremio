@@ -970,7 +970,7 @@ pub fn agent_poll(mut a: App) {
             // A series with no episode named: the one to watch next, once that is known.
             if a.agent.view.sources_for.is_empty() && a.agent.view.page is .Some && a.agent.view.mine is .Some {
                 let video = a.agent.view.resume_video()
-                if video.is_empty() { done(mut a, problem("No episodes.")); return }
+                if video.is_empty() { done(mut a, problem("No episode is out yet.")); return }
                 a.agent.view.moved = true
                 bloodstremio.core.open_sources(mut a.agent.view, video, mut a.tv.effects)
             }
