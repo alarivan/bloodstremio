@@ -46,7 +46,7 @@ class WatchApp extends Application.AppBase {
 
 //! A tap in the middle or the action button plays and pauses; a tap on plus, a swipe up or the UP button
 //! is louder; minus, down is quieter; a tap on the chevron or on OK is the TV's Back or OK. The watch's own
-//! BACK button leaves the app. Holding UP opens the setting. A swipe up is Garmin's "next page", as
+//! BACK button leaves the app. Holding UP opens the settings. A swipe up is Garmin's "next page", as
 //! the DOWN button is, so those two are told apart here; `onSelect` is left alone, so that a tap comes
 //! with its place.
 class RemoteDelegate extends WatchUi.BehaviorDelegate {
@@ -62,7 +62,8 @@ class RemoteDelegate extends WatchUi.BehaviorDelegate {
     }
 
     function onMenu() as Boolean {
-        WatchUi.pushView(new SettingsView(_listener), new SettingsDelegate(_listener), WatchUi.SLIDE_UP);
+        var settings = new SettingsView(_remote, _listener);
+        WatchUi.pushView(settings, new SettingsDelegate(settings), WatchUi.SLIDE_UP);
         return true;
     }
 

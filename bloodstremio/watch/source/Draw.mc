@@ -6,6 +6,8 @@ class Draw {
     static const RED = 0xDC1F3A;
     static const WHITE = 0xF5F5F7;
     static const FAINT = 0x222226;
+    //! A switch that is off: lighter than `FAINT`, so that it shows on the pill.
+    static const OFF = 0x55555A;
 
     private var _dc as Dc;
     private var _u as Float;
@@ -93,5 +95,10 @@ class Draw {
 
     function words(x as Numeric, y as Numeric, font as Graphics.FontDefinition, text as String) as Void {
         _dc.drawText(x * _u, y * _u, font, text, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+    }
+
+    //! As `words`, but beginning at `x`.
+    function label(x as Numeric, y as Numeric, font as Graphics.FontDefinition, text as String) as Void {
+        _dc.drawText(x * _u, y * _u, font, text, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 }
