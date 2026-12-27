@@ -634,7 +634,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         String url;
         /** Answers still to come. */
         int owed;
-        boolean failed;
 
         Lookup(Progress.Episode episode) {
             this.episode = episode;
@@ -647,9 +646,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         private void take(byte[] batch, String wantAddon, String wantBinge) {
             owed--;
             try {
-                JSONObject sources = batch == null ? null : new JSONObject(Stremio.text(batch)).getJSONObject("sources");
-                failed |= sources == null || sources.optBoolean("failed");
-                JSONArray list = sources == null ? null : sources.optJSONArray("list");
+                JSONArray list = batch == null ? null
+                        : new JSONObject(Stremio.text(batch)).getJSONObject("sources").optJSONArray("list");
                 for (int i = 0; url == null && list != null && i < list.length(); i++) {
                     JSONObject source = list.getJSONObject(i);
                     if (source.optString("addon").equals(wantAddon) && source.optString("binge").equals(wantBinge)) {
@@ -657,7 +655,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                     }
                 }
             } catch (JSONException e) {
-                failed = true;
                 Log.w(TAG, "sources not understood");
             }
             if (switching && wanted == this && !isFinishing()) advance();
@@ -678,8 +675,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         held = false;
         switching = true;
         switchingForward = forward;
-        // Asked again if it failed: the addon may answer now.
-        wanted = ahead != null && ahead.fresh(next) && (ahead.url != null || !ahead.failed || ahead.owed > 0)
+        // Asked again unless its answer found the link, or it is still on its way.
+        wanted = ahead != null && ahead.fresh(next) && (ahead.url != null || ahead.owed > 0)
                 ? ahead : new Lookup(next);
         tick();
         overlay.message("Finding " + next.tag + "…");
