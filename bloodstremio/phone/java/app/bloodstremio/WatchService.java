@@ -236,7 +236,7 @@ public final class WatchService extends Service implements TvLink.Listener {
         event("reply", "line", reply);
     }
 
-    @Override public void lost() {
+    @Override public void lost(boolean sent) {
         event("lost");
     }
 

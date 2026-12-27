@@ -42,7 +42,8 @@ final class TvLink {
     interface Listener {
         void line(String reply);
 
-        void lost();
+        /** A request got no answer; {@code sent}: it had gone to the TV, which may act on it. */
+        void lost(boolean sent);
 
         void found(String host, int port);
     }
@@ -107,6 +108,7 @@ final class TvLink {
         io.execute(() -> {
             // Queued behind one that failed: the phone has given up on it, so it must not run late.
             if (failed.get() != before) return;
+            boolean sent = false;
             try {
                 // The TV closes a link quiet for 20 s, and a request written to it would be lost.
                 if (SystemClock.elapsedRealtime() - used > 15_000) drop();
@@ -117,6 +119,7 @@ final class TvLink {
                 }
                 out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
+                sent = true;
                 String reply = readLine();
                 used = SystemClock.elapsedRealtime();
                 // The TV closes after a refusal. (Quotes inside a value arrive escaped.)
@@ -128,8 +131,9 @@ final class TvLink {
                 Log.i(TAG, "link: " + e.getClass().getSimpleName());
                 failed.incrementAndGet();
                 drop();
+                boolean gone = sent;
                 main.post(() -> {
-                    if (Objects.equals(pin, wanted)) listener.lost();
+                    if (Objects.equals(pin, wanted)) listener.lost(gone);
                 });
             }
         });

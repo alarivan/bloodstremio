@@ -9,7 +9,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.VolumeProvider;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.IBinder;
@@ -17,12 +20,13 @@ import android.os.IBinder;
 import java.util.function.Consumer;
 
 /**
- * The TV's Play and Pause on the lock screen. A media session and its notification, run as a service
+ * The TV's Play and Pause on the lock screen, and its volume on the phone's buttons while it plays. A
+ * media session and its notification, run as a service
  * so the app behind them is not frozen: {@link MainActivity} still does the talking to the TV. It is
  * a connected device's service, not media playback's, which Android ends after ten minutes paused.
  */
 public final class LockControls extends Service {
-    /** Who sends a press to the TV: `pause` or `resume`. */
+    /** Who sends a press to the TV: `pause`, `resume`, `volume_up` or `volume_down`. */
     static Consumer<String> press;
     /** Told when Android stops the service itself. */
     static Runnable stopped;
@@ -34,6 +38,30 @@ public final class LockControls extends Service {
     private static boolean wanted;
 
     private MediaSession session;
+
+    /** Makes the volume buttons the TV's: Android gives them to a remote session that is playing. */
+    private final VolumeProvider tvVolume = new VolumeProvider(VolumeProvider.VOLUME_CONTROL_RELATIVE, 2, 1) {
+        @Override public void onAdjustVolume(int direction) {
+            // 0 is a key let go.
+            if (direction == AudioManager.ADJUST_RAISE) send("volume_up");
+            else if (direction == AudioManager.ADJUST_LOWER) send("volume_down");
+        }
+    };
+
+    /** The TV plays nothing: the buttons are the phone's again while the controls linger. */
+    static void idle() {
+        if (running == null) return;
+        running.session.setPlaybackToLocal(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
+        running.session.setPlaybackState(state(true));
+    }
+
+    private static PlaybackState state(boolean paused) {
+        return new PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE)
+                .setState(paused ? PlaybackState.STATE_PAUSED : PlaybackState.STATE_PLAYING,
+                        PlaybackState.PLAYBACK_POSITION_UNKNOWN, paused ? 0 : 1)
+                .build();
+    }
 
     static void show(Context context, String title, String tv, boolean paused) {
         wanted = true;
@@ -93,11 +121,8 @@ public final class LockControls extends Service {
         session.setMetadata(new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, on).build());
-        session.setPlaybackState(new PlaybackState.Builder()
-                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE)
-                .setState(paused ? PlaybackState.STATE_PAUSED : PlaybackState.STATE_PLAYING,
-                        PlaybackState.PLAYBACK_POSITION_UNKNOWN, paused ? 0 : 1)
-                .build());
+        session.setPlaybackState(state(paused));
+        session.setPlaybackToRemote(tvVolume);
         PendingIntent button = PendingIntent.getService(this, 0,
                 new Intent(this, LockControls.class).setAction(paused ? "resume" : "pause"),
                 PendingIntent.FLAG_IMMUTABLE);

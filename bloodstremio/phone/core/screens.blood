@@ -453,8 +453,14 @@ fn settings_tab(mut a: App, mut f: Frame) {
     row(mut a, mut b, y, "TV", if a.paired() { "Forget ${a.saved.name}" } else { "Scan its code" }, if a.paired() { "forget" } else { "scan" }, 0)
     y += 52.0
     if a.garmin && a.paired() {
-        row(mut a, mut b, y, "Garmin watch", if !a.saved.watch { "Off" } else if a.watch_blocked { "On, but blocked" } else { "On" }, "watch", 0)
+        // Without its notification nothing on the phone shows that a watch can reach the TV.
+        let muted = a.saved.watch && a.muted
+        row(mut a, mut b, y, "Garmin watch", if !a.saved.watch { "Off" } else if muted { "On, notifications off" } else if a.watch_blocked { "On, but blocked" } else { "On" }, if muted { "allow_notify" } else { "watch" }, 0)
         y += 52.0
+        if muted {
+            row(mut a, mut b, y, "Turn Garmin watch off", "", "watch", 0)
+            y += 52.0
+        }
     }
     row(mut a, mut b, y, "Smarter mode", if a.smart() { "On" } else { "Off" }, "smart", 0)
     y += 52.0
@@ -830,6 +836,7 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
             save(mut a)
             if a.saved.watch { effect(mut a, "ask_notify") }
         }
+        "allow_notify" => effect(mut a, "allow_notify")
         "smart" => if a.smart() {
             a.agent.setup.on = false
             close_agent(mut a)

@@ -3,6 +3,8 @@ package app.bloodstremio;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -21,6 +23,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -130,6 +133,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     private void onLockScreen() {
         if (tvTitle.isEmpty()) {
             if (quiet == 0) quiet = SystemClock.uptimeMillis();
+            LockControls.idle();
             return;
         }
         quiet = 0;
@@ -186,7 +190,12 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         float width = getResources().getDisplayMetrics().widthPixels / dp;
         event("start", "width", width, "text", name(), "saved", preferences().getString("tv", ""),
                 "line", agent.setup(), "status", agent.hasKey() ? "key" : "", "now", now(),
-                "garmin", WatchService.hasGarmin(this));
+                "garmin", WatchService.hasGarmin(this), "muted", muted());
+        PlayerActivity.cast = playing -> {
+            // A fresh connection: on one the TV has since dropped, a request looks sent though it never arrived.
+            link.pause();
+            event("handoff", "line", playing);
+        };
         session = new Session(this);
         session.start();
         open(getIntent());
@@ -380,8 +389,24 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         // An interrupted request comes back empty: nothing was refused.
-        if (code == NOTIFY) WatchService.sync(this);
+        if (code == NOTIFY) {
+            WatchService.sync(this);
+            garmin();
+        }
         if (code == Voice.MICROPHONE && results.length > 0) voice.permission(results[0] == PackageManager.PERMISSION_GRANTED);
+    }
+
+    /** Whether there may be a watch, and whether its notification would be seen. */
+    private void garmin() {
+        event("garmin", "garmin", WatchService.hasGarmin(this), "muted", muted());
+    }
+
+    /** Android shows nothing of the watch's service: the app's notifications, or that kind, are off. */
+    private boolean muted() {
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        NotificationChannel watch = notifications.getNotificationChannel("watch");
+        return !notifications.areNotificationsEnabled()
+                || watch != null && watch.getImportance() == NotificationManager.IMPORTANCE_NONE;
     }
 
     /** The local date, time and weekday, for "yesterday" and "tonight". */
@@ -436,14 +461,10 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         button();
         // A reply that came in after the screen left says nothing about the TV now.
         event("hidden");
-        // It may have been installed or removed since the app started.
-        event("garmin", "garmin", WatchService.hasGarmin(this));
+        // Either may have changed since the app was last in front.
+        garmin();
         // The open title may have been watched elsewhere since.
         event("update", "line", "{\"resumed\":true}");
-        // "Watch on TV" was tapped in the player.
-        JSONObject handoff = PlayerActivity.handoff;
-        PlayerActivity.handoff = null;
-        if (handoff != null) event("handoff", "line", handoff.toString());
         main.post(tick);
         WatchService.sync(this);
     }
@@ -460,6 +481,7 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
 
     @Override protected void onDestroy() {
         unlock();
+        PlayerActivity.cast = null;
         voice.cancel();
         agent.close();
         link.close();
@@ -548,6 +570,15 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
                 Account.choose(this, e.getString("line"), source[0], source[1]);
                 break;
             }
+            case "allow_notify":
+                startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+                break;
+            case "handed":
+                if (PlayerActivity.current != null) {
+                    PlayerActivity.current.handed(e.getString("line"), !e.getString("text").isEmpty());
+                }
+                break;
             case "scan": scan(); break;
             case "agent_http": agent.post(e.getString("host"), e.getString("text"), e.getLong("port")); break;
             case "save_agent": agent.setSetup(e.getString("text")); break;
@@ -652,8 +683,8 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         event("reply", "line", reply);
     }
 
-    @Override public void lost() {
-        event("lost");
+    @Override public void lost(boolean sent) {
+        event("lost", "status", sent ? "sent" : "");
     }
 
     @Override public void found(String host, int port) {

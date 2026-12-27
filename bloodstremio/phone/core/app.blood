@@ -21,9 +21,9 @@ pub struct Saved {
 }
 
 /// `start` (width, saved, text: the phone's name, line: the agent's setup, status: `key` when one is
-/// kept, now, garmin: Garmin Connect is on this phone), `garmin` (the same, each time it comes back to the screen), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen, or locked with the TV's controls up; status: `blocked` when the watch's port is taken), `hidden` (it left the screen), `control` (line: `volume_up` or
+/// kept, now, garmin: Garmin Connect is on this phone, muted: the watch's notification is not allowed), `garmin` (garmin, muted: each time it comes back to the screen), `width` (the screen folded, unfolded or turned), `update` (line: the loader's update), `tick` (once a second while on screen, or locked with the TV's controls up; status: `blocked` when the watch's port is taken), `hidden` (it left the screen), `control` (line: `volume_up` or
 /// `volume_down` from the phone's buttons, `pause` or `resume` from the lock screen), `tap`
-/// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost`,
+/// and `hold` (block, x, y), `submit` (text, now), `link` (url), `reply` (line: from the TV), `lost` (status: `sent` when the request had gone to the TV),
 /// `found` (host, port), `agent` (port: the request, status: the HTTP status, text: the body), `agent_key` (status: `key`
 /// when one is kept), `typed`
 /// (block: `url` or `model`, text), `handoff` (line: what the player was playing), `back`.
@@ -44,6 +44,7 @@ pub struct Event {
     /// The local date and time.
     pub now: str = ""
     pub garmin: bool = false
+    pub muted: bool = false
 }
 
 /// What the host is to do: `loader` (`text` is a TV effect for the shared loader), `browse`
@@ -51,7 +52,9 @@ pub struct Event {
 /// line to the TV), `find` (look the TV up), `save` (keep `text`), `scan`,
 /// `agent_http` (POST `text` to `host` with the key, answer as `agent` with `port`),
 /// `agent_key` (ask for the key), `forget_key`, `ask_text` (`line`: which, `text`: now),
-/// `save_agent` (keep `text`), `ask_notify` (ask to be allowed notifications).
+/// `save_agent` (keep `text`), `ask_notify` (ask to be allowed notifications), `allow_notify` (open
+/// Android's notification settings), `handed` (the answer to `handoff`: `line` empty when the TV took
+/// the video, else why not; `text`: `unsure` when it may have all the same).
 @derive(std.Json)
 pub struct Effect {
     pub op: str
@@ -96,6 +99,13 @@ pub struct App {
     pub saved: Saved = Saved {}
     /// Garmin Connect is on this phone, so there may be a watch.
     pub garmin: bool = false
+    /// Android shows no notification of the watch's service.
+    pub muted: bool = false
+    /// The request the player's "Watch on TV" waits for, 0 when none.
+    handing: u64 = 0
+    /// A note saying what the TV is about to play, and the seconds it has left to start.
+    claimed: str = ""
+    claim_left: u64 = 0
     /// Another app has [[WATCH_PORT]]: no watch gets through.
     pub watch_blocked: bool = false
     /// What this phone calls itself to the TV.
@@ -180,13 +190,32 @@ fn target(mut a: App, host: str, port: u64, fingerprint: str) {
 pub fn switch_target(mut a: App) {
     if !a.paired() { effect(mut a, "scan"); return }
     a.saved.on_tv = !a.saved.on_tv
-    a.note = if a.saved.on_tv { "Playing on ${a.saved.name}" } else { "Playing on this phone" }
+    // The chip at the top says where; nothing is playing yet.
+    a.note = ""
     save(mut a)
+}
+
+/// How long a TV has to show what it was asked to play.
+const CLAIM_SECONDS: u64 = 20
+
+/// A note of what the TV was asked to play. It goes once the TV shows it (the controls name it
+/// then), sleeps, is lost or has not started in [[CLAIM_SECONDS]].
+fn claim(mut a: App, note: str) {
+    a.note = note.clone()
+    a.claimed = note.clone()
+    a.claim_left = CLAIM_SECONDS
+}
+
+fn unclaim(mut a: App) {
+    if !a.claimed.is_empty() && a.note == a.claimed { a.note = "" }
+    a.claimed = ""
+    a.claim_left = 0
 }
 
 pub fn forget_tv(mut a: App, why: str) {
     a.saved = Saved { hide_ask: a.saved.hide_ask }
     a.pending = Map.new<u64, str>()
+    a.handing = 0
     a.playing = .None
     a.online = false
     a.page = .None
@@ -254,6 +283,7 @@ pub fn App.event(mut a: App, e: Event) {
             if e.width > 200.0 { a.width = e.width }
             if bloodstremio.remote.is_name(e.text) { a.device = e.text.clone() }
             a.garmin = e.garmin
+            a.muted = e.muted
             if !e.saved.is_empty() {
                 let s = std.json.decode<Saved>(e.saved) catch { std.json.Bad { .. } => Saved {} }
                 if bloodstremio.remote.is_home_address(s.host) && !s.token.is_empty() {
@@ -265,7 +295,7 @@ pub fn App.event(mut a: App, e: Event) {
             a.agent.key = e.status == "key"
             a.agent.now = e.now.clone()
         }
-        "garmin" => a.garmin = e.garmin
+        "garmin" => { a.garmin = e.garmin; a.muted = e.muted }
         "update" => loaded(mut a, e.line)
         "tick" => { a.watch_blocked = e.status == "blocked"; tick(mut a); agent_tick(mut a) }
         "tap" => tap(mut a, e.block, e.x, e.y)
@@ -294,6 +324,7 @@ pub fn App.event(mut a: App, e: Event) {
         "reply" => reply(mut a, e.line)
         "lost" => {
             a.online = false
+            unclaim(mut a)
             let pairing = waiting(a, "pair")
             // A status poll failing with nothing shown is only a TV that is off.
             let missed = a.on_tv() && a.playing is .Some
@@ -302,7 +333,12 @@ pub fn App.event(mut a: App, e: Event) {
             a.playing = .None
             a.pending = Map.new<u64, str>()
             if pairing { a.note = "Couldn't reach the TV. Is your phone on the same Wi-Fi?"; unpaired(mut a) }
-            if a.on_tv() { effect(mut a, "find") }
+            if a.on_tv() || a.handing != 0 { effect(mut a, "find") }
+            if a.handing != 0 {
+                // Sent and unanswered, the TV may be starting it: the player here must not play on.
+                let unsure = e.status == "sent"
+                handed(mut a, if unsure { "No answer from ${a.saved.name}: it may be playing there." } else { "Couldn't reach ${a.saved.name}." }, unsure)
+            }
             agent_tv_reply(mut a, false, "Lost the connection to the TV; it may or may not have done it.", "")
         }
         "found" => if a.paired() && bloodstremio.remote.is_home_address(e.host) && e.port > 0 && e.port < 65536 {
@@ -316,6 +352,9 @@ pub fn App.event(mut a: App, e: Event) {
         // Off screen nothing is asked of the TV: what it was playing is not to be trusted after.
         "hidden" => {
             a.live = false
+            // Seen on screen already, it would be old news on return. One not yet seen stays: the
+            // player closes onto it.
+            if a.claim_left < CLAIM_SECONDS { unclaim(mut a) }
             // A start carried from the TV is off: it could no longer stop the TV.
             if !a.tv.title.asked_binge.is_empty() || a.tv.title.asked_position > 1000 { a.tv.title.play_now = false }
             if !a.tv.title.play_now { a.tv.title.asked_position = 0 }
@@ -347,7 +386,7 @@ fn deliver(mut a: App) {
             label = e.label.clone()
         }
         if starts && a.on_tv() {
-            a.note = "${if e.op == "open" { "Opening" } else { "Playing" }} ${e.label} on ${a.saved.name}"
+            claim(mut a, "${if e.op == "open" { "Opening" } else { "Playing" }} ${e.label} on ${a.saved.name}")
             request = a.next_id
             send(mut a, bloodstremio.remote.Request {
                 cmd: "play", title: e.id.clone(), kind: e.kind.clone(), video: e.video.clone()
@@ -427,6 +466,10 @@ fn searched(mut a: App) {
 }
 
 fn tick(mut a: App) {
+    if a.claim_left > 0 {
+        a.claim_left -= 1
+        if a.claim_left == 0 { unclaim(mut a) }
+    }
     // Asked while playing here too: a title the TV is playing carries on from the same source.
     if a.paired() && !waiting(a, "status") { send(mut a, bloodstremio.remote.Request { cmd: "status" }) }
 }
@@ -562,17 +605,27 @@ fn act(mut a: App, card: bloodstremio.core.Card, c: Command) {
     a.tv.title.play_now = true
 }
 
-/// The player hands what it was showing to the TV.
+/// The player hands what it was showing to the TV, and waits, paused, for [[handed]]. Playback
+/// moves there only once the TV has taken it.
 fn handoff(mut a: App, line: str) {
-    let h = std.json.decode<Handoff>(line) catch { std.json.Bad { .. } => return }
-    if !a.paired() || !bloodstremio.remote.is_id(h.meta) { return }
-    a.saved.on_tv = true
-    save(mut a)
-    a.note = "Continuing on ${a.saved.name}"
+    let h = std.json.decode<Handoff>(line) catch { std.json.Bad { .. } => Handoff {} }
+    if !a.paired() || !bloodstremio.remote.is_id(h.meta) || waiting(a, "pair") {
+        handed(mut a, "This video can't be sent to the TV.", false)
+        return
+    }
+    a.note = ""
+    a.handing = a.next_id
     send(mut a, bloodstremio.remote.Request {
         cmd: "play", title: h.meta.clone(), kind: h.kind.clone(), video: h.video.clone()
         addon: h.addon.clone(), binge: h.binge.clone(), seconds: (h.position / 1000).to_i64()
     })
+}
+
+/// Tells the waiting player whether the TV took its video.
+fn handed(mut a: App, why: str, unsure: bool) {
+    a.handing = 0
+    a.note = why.clone()
+    a.effects.push(Effect { op: "handed", line: why.clone(), text: if unsure { "unsure" } else { "" } })
 }
 
 fn reply(mut a: App, line: str) {
@@ -582,6 +635,7 @@ fn reply(mut a: App, line: str) {
     let awaited = a.agent.wait == "tv" && a.agent.request == id
     // A late answer to a request given up on is nothing.
     let .Some(cmd) = a.pending.remove(id) else { return }
+    let handover = id == a.handing
     let older = r.error == "unknown command" || r.error == "unknown control"
     let error: str = if older { "The TV's app is older than this: update it." } else { r.error.clone() }
     if awaited {
@@ -594,19 +648,32 @@ fn reply(mut a: App, line: str) {
     if !r.ok {
         // A refused pairing says nothing about the TV already paired.
         if cmd == "pair" { a.note = move error; unpaired(mut a); return }
-        if r.error == "not paired" { forget_tv(mut a, "This TV no longer knows this phone. Scan its code again."); return }
+        if r.error == "not paired" {
+            // Whichever request found out, nothing will answer the player's now.
+            let waits = a.handing != 0
+            forget_tv(mut a, "This TV no longer knows this phone. Scan its code again.")
+            if waits { handed(mut a, a.note.clone(), false) }
+            return
+        }
         a.online = true
         a.note = move error
+        if handover { handed(mut a, a.note.clone(), false) }
         return
     }
     a.online = true
+    if handover {
+        a.saved.on_tv = true
+        save(mut a)
+        handed(mut a, "", false)
+        claim(mut a, "Continuing on ${a.saved.name}")
+    }
     if cmd == "pair" {
         let .Some(o) = a.offer else { return }
         a.saved = Saved { host: o.host.clone(), port: o.port, fingerprint: o.fingerprint.clone(), token: r.token.clone(), name: o.name.clone(), on_tv: true, hide_ask: a.saved.hide_ask, watch: a.saved.watch }
         a.offer = .None
         a.page = .None
         save(mut a)
-        a.note = "Playing on ${a.saved.name}"
+        a.note = "Paired with ${a.saved.name}"
         return
     }
     if cmd == "status" {
@@ -621,6 +688,7 @@ fn reply(mut a: App, line: str) {
 fn show_playing(mut a: App, move status: bloodstremio.remote.Status) {
     let was = if a.live && a.playing is .Some(q) { q.id.clone() } else { "" }
     a.playing = if status.awake { std.mem.take(mut status.playing) } else { .None }
+    if !status.awake || a.playing is .Some { unclaim(mut a) }
     // Another account's place and source are not this viewer's: without the title they count for
     // nothing, and the controls still work.
     if std.mem.take(mut a.playing) is .Some(got) {

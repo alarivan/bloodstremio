@@ -21,6 +21,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
@@ -56,6 +57,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /**
  * Plays one video, an https address or a {@code torrent:} link. Driven by the remote, and from a computer by {@code am start} extras and
@@ -85,8 +87,12 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     /** The phone's paired TV, offered in the player; empty without one. UI thread. */
     static String castTo = "";
-    /** What the player was showing when "Watch on TV" was tapped, for the phone's screen. */
-    static JSONObject handoff;
+    /** Takes what the player is showing to the phone's screen, which answers with {@link #handed}. UI thread. */
+    static Consumer<String> cast;
+    /** "Watch on TV" waits, paused, for the TV's answer; whether it was playing. */
+    private boolean asking, askedPlaying;
+    /** "Asking…", taken away when the answer comes: a toast waits its turn behind another. */
+    private Toast askingNote;
     private long tapped;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -305,13 +311,40 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     }
 
     private void watchOnTv() {
+        if (asking) return;
+        if (cast == null) {
+            Toast.makeText(this, "Open Bloodstremio again to watch on the TV.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String now;
         try {
-            handoff = new JSONObject().put("meta", meta).put("kind", type).put("video", id)
-                    .put("addon", addon).put("binge", binge).put("position", player.getCurrentPosition());
+            now = new JSONObject().put("meta", meta).put("kind", type).put("video", id)
+                    .put("addon", addon).put("binge", binge).put("position", player.getCurrentPosition()).toString();
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
-        finish();
+        asking = true;
+        askedPlaying = player.getPlayWhenReady();
+        // Paused while asking, so that the two never play at once.
+        player.pause();
+        askingNote = Toast.makeText(this, "Asking " + castTo + "…", Toast.LENGTH_SHORT);
+        askingNote.show();
+        cast.accept(now);
+    }
+
+    /**
+     * The TV's answer to "Watch on TV": it took the video ({@code why} is empty), or why not. A TV that
+     * may have taken it all the same leaves this one paused. UI thread.
+     */
+    void handed(String why, boolean unsure) {
+        if (askingNote != null) askingNote.cancel();
+        if (why.isEmpty()) {
+            finish();
+            return;
+        }
+        if (asking && askedPlaying && !unsure && started && !isFinishing()) player.play();
+        asking = false;
+        Toast.makeText(this, why, Toast.LENGTH_LONG).show();
     }
 
     /** One of the controls, by OK or a tap. */
@@ -354,6 +387,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     private void load(Intent intent) {
         refused = null;
+        asking = false;
         leaving = true;
         closeProgress();
         closeTorrent();

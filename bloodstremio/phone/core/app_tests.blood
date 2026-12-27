@@ -362,11 +362,121 @@ test "the TV's controls show while it plays, and the player can hand over to it"
     a.event(Event { t: "lost" })
     assert a.playing is .None && a.note.contains("Couldn't reach BRAVIA")
     assert !a.frame().volume && a.frame().tv_title.is_empty()
+}
 
-    let b = with_home(true)
-    b.saved.on_tv = false
-    b.event(Event { t: "handoff", line: "{\"meta\":\"tt1\",\"kind\":\"series\",\"video\":\"tt1:1:1\",\"addon\":\"a\",\"binge\":\"x\",\"position\":90500}" })
-    assert b.on_tv() && sent(b).contains("\"seconds\":90") && sent(b).contains("\"binge\":\"x\"")
+/// A paired phone playing here, whose player just asked for the TV.
+fn handing() -> App {
+    let a = with_home(true)
+    press(mut a, "target", 0)
+    a.effects = []
+    a.event(Event { t: "handoff", line: "{\"meta\":\"tt1\",\"kind\":\"series\",\"video\":\"tt1:1:1\",\"addon\":\"a\",\"binge\":\"x\",\"position\":90500}" })
+    a
+}
+
+/// What the waiting player was told, as `why|unsure`.
+fn player_told(a: App) -> str {
+    let out = ""
+    for e in a.effects { if e.op == "handed" { out.push("${e.line}|${e.text}") } }
+    out
+}
+
+test "the phone's player hands over only once the TV has taken it" {
+    let a = handing()
+    assert !a.on_tv() && player_told(a).is_empty() && sent(a).contains("\"seconds\":90") && sent(a).contains("\"binge\":\"x\"")
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{}}" })
+    assert a.on_tv() && player_told(a) == "|" && a.note == "Continuing on BRAVIA"
+}
+
+test "a TV that cannot take it leaves playback on this phone and says why" {
+    for why in ["Turn the TV on first.", "Sign in on the TV first.", "Open Bloodstremio on the TV first."] {
+        let a = handing()
+        a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":false,\"error\":\"$why\"}" })
+        assert !a.on_tv() && a.note == why && player_told(a) == "$why|"
+    }
+    for (status, want) in [("", "Couldn't reach BRAVIA.|"), ("sent", "No answer from BRAVIA: it may be playing there.|unsure")] {
+        let a = handing()
+        a.event(Event { t: "lost", status: status.clone() })
+        assert !a.on_tv() && player_told(a) == want
+    }
+    // Forgotten by the TV, found out by the player's request or by one before it.
+    for id in [0u64, 1] {
+        let a = handing()
+        a.event(Event { t: "reply", line: "{\"id\":$id,\"ok\":false,\"error\":\"not paired\"}" })
+        assert !a.paired() && player_told(a).contains("no longer knows this phone")
+    }
+    let old = handing()
+    old.event(Event { t: "reply", line: "{\"id\":0,\"ok\":false,\"error\":\"unknown command\"}" })
+    assert !old.on_tv() && player_told(old).contains("older than this")
+
+    let odd = with_home(true)
+    odd.event(Event { t: "handoff", line: "{\"meta\":\"\"}" })
+    assert sent(odd).is_empty() && player_told(odd).contains("can't be sent")
+}
+
+fn status_reply(mut a: App, data: str) {
+    a.event(Event { t: "tick" })
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":$data}" })
+}
+
+/// A phone that has just told the TV to play.
+fn asked_tv() -> App {
+    let a = with_home(true)
+    a.ask("play the pitt")
+    deliver(mut a)
+    update(mut a, PITT)
+    answers(mut a, "tt1:1:1", "x")
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":{}}" })
+    assert a.note.starts_with("Playing ") && a.note.ends_with("on BRAVIA")
+    a
+}
+
+const IDLE: str = "{\"awake\":true}"
+
+test "what the TV was asked to play is not claimed once it plays, sleeps, is lost or never starts" {
+    for data in ["{\"awake\":true,\"playing\":{\"id\":\"tt1:1:1\",\"title\":\"The Pitt\"}}", "{\"awake\":false}"] {
+        let a = asked_tv()
+        status_reply(mut a, data)
+        assert a.note.is_empty()
+    }
+    let gone = asked_tv()
+    gone.event(Event { t: "lost" })
+    assert !gone.note.contains("Playing")
+
+    // Loading its sources, it keeps the note; never starting, it loses it.
+    let slow = asked_tv()
+    status_reply(mut slow, IDLE)
+    assert slow.note.starts_with("Playing ")
+    for _ in 0..CLAIM_SECONDS { status_reply(mut slow, IDLE) }
+    assert slow.note.is_empty()
+
+    // Seen, then left: not there on return.
+    let left = asked_tv()
+    status_reply(mut left, IDLE)
+    left.event(Event { t: "hidden" })
+    assert left.note.is_empty()
+
+    // Neither pairing nor the switch says anything plays.
+    let fresh = with_home(true)
+    press(mut fresh, "target", 0)
+    press(mut fresh, "target", 0)
+    assert fresh.on_tv() && fresh.note.is_empty()
+}
+
+test "the watch row says when notifications are off, and a tap leads to allowing them" {
+    let a = with_home(true)
+    a.event(Event { t: "garmin", garmin: true, muted: true })
+    go_tab(mut a, .Settings)
+    press(mut a, "watch", 0)
+    assert a.saved.watch
+    press(mut a, "allow_notify", 0)
+    assert a.effects.len() == 1 && a.effects[0].op == "allow_notify" && a.saved.watch
+    // It can still be turned off without allowing them.
+    press(mut a, "watch", 0)
+    assert !a.saved.watch
+    a.saved.watch = true
+    a.event(Event { t: "garmin", garmin: true })
+    press(mut a, "watch", 0)
+    assert !a.saved.watch
 }
 
 test "a refusal with no id answers the oldest request: an older TV is named and keeps its controls" {
