@@ -38,6 +38,8 @@ class Remote {
     var error as String? = null;
     //! Volume steps still to ask for, up or (below zero) down.
     var steps as Number = 0;
+    //! The setting, kept on the watch; on until he turns it off. Off, the watch app never vibrates.
+    var vibrates as Boolean;
 
     //! The tap not sent yet, another request being on its way: "play-pause", "ok" or "back".
     var queued as String? = null;
@@ -58,6 +60,13 @@ class Remote {
             _key = makeKey();
             Application.Storage.setValue("key", _key);
         }
+        var vibrate = Application.Storage.getValue("vibrate");
+        vibrates = !(vibrate instanceof Boolean) || vibrate;
+    }
+
+    function toggleVibration() as Void {
+        vibrates = !vibrates;
+        Application.Storage.setValue("vibrate", vibrates);
     }
 
     //! The phone listens only to the watch app that came first with a key like this.
@@ -268,7 +277,7 @@ class Remote {
 
     //! One short buzz when the TV did it, two long ones when it did not.
     private function buzz(confirmed as Boolean) as Void {
-        if (!(Attention has :vibrate)) {
+        if (!vibrates || !(Attention has :vibrate)) {
             return;
         }
         if (confirmed) {

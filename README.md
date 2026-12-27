@@ -106,11 +106,13 @@ not tell, with a few words on what to do.
   TV is on, also in other apps.
 - **Tap the arrowhead or OK** beside the button for the TV remote's Back and OK, anywhere in Bloodstremio and nowhere
   else; the TV's app has to be newer than version 18. The watch's own BACK button leaves the watch app.
-- **Fist bump** (off until you turn it on): hold UP, then tap or press START. With it on, rest your arm and bump
-  your fist forward three times quickly to play or pause. It listens only while the app's screen is in front, and
-  off means the motion sensor is not used.
+- **Hold UP** for the two switches, **Fist bump** and **Vibration**: tap one, or choose with UP and DOWN and press
+  START. BACK leaves.
+- **Fist bump** (off until you turn it on): rest your arm and bump your fist forward three times quickly to play or
+  pause. It listens only while the app's screen is in front, and off means the motion sensor is not used.
+- **Vibration** (on until you turn it off): off, the watch app never buzzes.
 
-After you turn the setting on, the phone keeps to the first sender it hears from, so open the app on your watch right away.
+After you turn the phone's setting on, the phone keeps to the first sender it hears from, so open the app on your watch right away.
 If the watch then says to turn the setting off and on, another watch or an app on the phone was first.
 
 ## Smarter mode
