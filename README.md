@@ -137,6 +137,8 @@ streams' addresses are never sent. Plain commands ("pause", "back 30") still run
 - **TV:** Settings → Update. A dot on the gear means there is a newer version.
 - **Phone:** Obtainium, or Settings → Update.
 
+To try test versions on the phone, open Bloodstremio in Obtainium → **Additional options** and turn on **Include prereleases**.
+
 The first time, Android asks you to let Bloodstremio install apps.
 
 ## Privacy and security
