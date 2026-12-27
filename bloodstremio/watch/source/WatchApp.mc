@@ -14,12 +14,12 @@ class WatchApp extends Application.AppBase {
     function getInitialView() as [Views] or [Views, InputDelegates] {
         var remote = new Remote();
         var listener = new Listener(remote);
-        listener.start();
         _listener = listener;
         return [new RemoteView(remote, listener), new RemoteDelegate(remote, listener)];
     }
 
-    //! Only some watches hide an app that stays open, and tell it; the others go from the start to onStop.
+    //! Newer watches (not the Forerunner 265) say so when the system hides the whole app or brings it back;
+    //! on every watch RemoteView starts and stops the listener with the view.
     function onActive(state as Dictionary?) as Void {
         var listener = _listener;
         if (listener != null) {

@@ -13,6 +13,15 @@ class RemoteView extends WatchUi.View {
         _listener = listener;
     }
 
+    function onShow() as Void {
+        _listener.start();
+    }
+
+    //! Something is over the view, or it closes. A screen that only dims does not call this.
+    function onHide() as Void {
+        _listener.stop();
+    }
+
     function onUpdate(dc as Dc) as Void {
         var width = dc.getWidth();
         var height = dc.getHeight();
