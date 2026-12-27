@@ -103,6 +103,7 @@ While the watch app is open a movement does the same. UP or DOWN changes which o
 
 - **Fist bump**: from a resting arm, bump your fist forward three times, quickly.
 - **Finger gun**: from a resting arm, raise it on its side as if pointing, snap your fingers, and stay there for a moment.
+  Its pose was recorded on one wrist; with the watch on the other wrist it will not work.
 
 The top of the screen counts what each movement sent since the app was opened: more than you made are false ones.
 
@@ -224,8 +225,9 @@ In `bloodstremio/`: `core/` is both apps' logic, `android/` the TV app, `phone/`
 The watch app needs Garmin's Connect IQ SDK and your watch model's files, both from Garmin's SDK Manager, and a
 developer key (`openssl genrsa 4096 | openssl pkcs8 -topk8 -outform DER -nocrypt -out KEY`):
 `GARMIN_KEY=KEY bloodstremio/watch/build.sh fenix7` makes `build/bloodstremio-watch.prg`. The movements are Blood
-(`watch/gesture/`), which the build turns into Monkey C: that needs a Blood compiler with `--emit monkeyc`, named in
-`BLOOD`, and its std store in `BLOOD_STD_STORE`.
+(`watch/gesture/`), which the build turns into Monkey C with a Blood compiler that has `--emit monkeyc`, named in
+`BLOOD`, and its std store in `BLOOD_STD_STORE`. No published Blood has that yet, so for now
+the watch app cannot be built from this repository alone.
 
 The 32-bit ARM Android target is not in Blood yet, so build a patched compiler first. You need
 [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), the Android SDK and NDK, and JDK 21.

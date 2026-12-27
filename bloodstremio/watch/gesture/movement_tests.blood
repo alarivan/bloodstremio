@@ -26,7 +26,7 @@ fn lying() -> Vec<(i32, i32, i32)> { many(8, -150, 200, -950) }
 
 /// One stroke there and one back take about 400 ms.
 const KNOCKS: [i32; 24] = [-600, -1100, -1300, -500, 400, 700, 100, -700, -1300, -1400, -400, 500, 800, 0, -800, -1400, -1300, -300, 600, 700, 100, -300, -200, -150]
-const STARTS: [i32; 3] = [0, -983339083, 2147483000]
+const STARTS: [i32; 3] = [0, -1000000000, 2147483000]
 
 /// The arm goes up on its side with a snap of the fingers, stays, and comes down.
 fn point(stays: u64) -> Vec<(i32, i32, i32)> {

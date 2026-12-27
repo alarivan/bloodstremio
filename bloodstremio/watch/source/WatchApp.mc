@@ -19,6 +19,18 @@ class WatchApp extends Application.AppBase {
         return [new RemoteView(remote, listener), new RemoteDelegate(remote, listener)];
     }
 
+    //! Only some watches hide an app that stays open, and tell it; the others go from the start to onStop.
+    function onActive(state as Dictionary?) as Void {
+        var listener = _listener;
+        if (listener != null) {
+            listener.start();
+        }
+    }
+
+    function onInactive(state as Dictionary?) as Void {
+        onStop(state);
+    }
+
     function onStop(state as Dictionary?) as Void {
         var listener = _listener;
         if (listener != null) {
