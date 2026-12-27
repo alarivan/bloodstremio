@@ -146,7 +146,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         playEpisode(true);
     };
     private final Runnable giveUp = () -> {
-        if (switching) choose(wanted);
+        if (switching && !isFinishing()) choose(wanted);
     };
     private final ExecutorService net = Executors.newCachedThreadPool();
 
@@ -699,6 +699,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private void choose(Lookup lookup) {
         switching = false;
         main.removeCallbacks(giveUp);
+        if (isFinishing()) return;
         Session.pending = Stremio.about("open", Stremio.object("id", meta, "kind", type, "video", lookup.episode.video));
         startActivity(getPackageManager().getLaunchIntentForPackage(getPackageName()));
         finish();
