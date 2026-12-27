@@ -170,9 +170,18 @@ final class Progress {
         }
     }
 
+    /** The page there is now: saving the place waits for no addon. */
     private String titleUpdate() {
+        return update(title);
+    }
+
+    /** The page a watched mark goes by, waited for: its positions are the preferred addon's. */
+    private String markUpdate() {
         byte[] page = writePage();
-        if (page == null) page = title;
+        return update(page == null ? title : page);
+    }
+
+    private static String update(byte[] page) {
         return page == null ? "{}" : Stremio.text(page);
     }
 
@@ -211,8 +220,12 @@ final class Progress {
         try {
             JSONObject report = new JSONObject().put("video", video).put("position", Math.max(0, position))
                     .put("duration", duration).put("jumped", jumped || first);
-            byte[] edit = Stremio.bytes(report + "\n" + titleUpdate());
-            byte[] changed = Brain.digest(Brain.PROGRESS, item, edit, Stremio.bytes(Stremio.now()));
+            byte[] now = Stremio.bytes(Stremio.now());
+            byte[] changed = Brain.digest(Brain.PROGRESS, item, Stremio.bytes(report + "\n" + titleUpdate()), now);
+            // This report earns a watched mark: written again with the list it belongs in.
+            if (changed != null && timesWatched(changed) > timesWatched(item)) {
+                changed = Brain.digest(Brain.PROGRESS, item, Stremio.bytes(report + "\n" + markUpdate()), now);
+            }
             if (changed != null) {
                 item = changed;
                 applied = position;
@@ -242,7 +255,7 @@ final class Progress {
             if (latest != null && unsure >= 0 && timesWatched(latest) >= unsure) sentTimes = timesWatched(item);
             if (latest != null) {
                 String played = new JSONObject().put("video", video).put("times", sentTimes) + "\n"
-                        + titleUpdate() + "\n" + Stremio.text(item);
+                        + (timesWatched(item) > sentTimes ? markUpdate() : titleUpdate()) + "\n" + Stremio.text(item);
                 out = Brain.digest(Brain.CARRY, latest, Stremio.bytes(played), Stremio.bytes(Stremio.now()));
             }
             if (out == null) return false;
