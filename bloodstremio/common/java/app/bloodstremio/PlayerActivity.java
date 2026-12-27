@@ -1139,11 +1139,18 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         reportPlayed();
     }
 
+    /** Another title or episode is being opened: this player's place is not to be reported. */
+    static void superseded() {
+        if (current != null) current.told = true;
+    }
+
     /** Also called as the player is destroyed: opening the app's icon closes a player left with Home. */
     private void reportPlayed() {
         // Not over a title the player is about to open itself.
         if (told || !(isFinishing() || closing)) return;
-        if (meta.isEmpty() || Session.current == null || Session.pending != null) return;
+        if (meta.isEmpty() || Session.current == null) return;
+        // Home has already taken another open, or is about to: this player's place is older news.
+        if (Session.pending != null) { told = true; return; }
         told = true;
         Session.current.deliver(Stremio.about("played", Stremio.object("id", meta, "video", id,
                 "position", Math.max(0, player.getCurrentPosition()), "duration", duration())));

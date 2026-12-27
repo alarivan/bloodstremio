@@ -48,6 +48,7 @@ public final class HomeActivity extends NativeActivity implements Host {
         byte[] asked = Session.pending;
         if (asked == null) return;
         Session.pending = null;
+        PlayerActivity.superseded();
         deliver(asked);
     }
 

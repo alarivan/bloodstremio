@@ -442,7 +442,10 @@ public final class MainActivity extends Activity implements Host, TvLink.Listene
         // The player found no source for the next episode: its title, to choose one.
         byte[] asked = Session.pending;
         Session.pending = null;
-        if (asked != null) event("update", "line", Stremio.text(asked));
+        if (asked != null) {
+            PlayerActivity.superseded();
+            event("update", "line", Stremio.text(asked));
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
