@@ -157,6 +157,20 @@ test "a reply that cannot be read costs only itself" {
     assert names(upcoming) == "Old but new episodes"
 }
 
+test "a bad item in a catalog, badge or calendar reply costs only itself" {
+    let row = catalog_row(bytes(r#"{"metas":[null,"x",{"id":"a","poster":"https://p","name":"A"},{"id":"b","poster":"https://p","genres":[1],"released":{}},{"id":"c","poster":"https://p","name":"C"}]}"#), "k", "t", "")?
+    assert names(row).starts_with("A") && names(row).ends_with("C")
+    let replies = r#"[{"metasDetailed":[null,{"id":5},
+     {"id":"tt5","videos":[null]},
+     {"id":"tt1","videos":[{"id":"tt1:1:9","season":1,"episode":9,"released":"2026-10-01T00:00:00.000Z"}]}]}]"#
+    let watched = continue_row(bytes(LIBRARY), bytes(replies), "2026-12-22T00:00:00.000Z")?
+    let badges: u64 = 0
+    for c in watched.cards { badges += c.badge }
+    assert badges == 1
+    let upcoming = upcoming_row(bytes(LIBRARY), bytes(replies), "2026-09-01T00:00:00.000Z")?
+    assert upcoming.cards.len() == 1 && upcoming.cards[0].id == "tt1"
+}
+
 test "a stream with a wrongly typed field is left out, not the addon's others" {
     let reply = r#"{"streams":[{"name":1080,"url":"https://x/1"},{"name":"ok","url":"https://x/2"}]}"#
     let batch = sources(bytes(reply), "a", "A", "v", 0, 1, false, false, 60)?

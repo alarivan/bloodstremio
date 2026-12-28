@@ -421,31 +421,35 @@ fn add_new(reply: std.json.Cursor, watched: Map<str, str>, now: str, mut out: Ma
     let .Some(metas) = reply.opt_field("metasDetailed")? else { return }
     let each = metas
     while each.next_elem()? is .Some(meta) {
-        let .Some(id) = meta.opt_str("id")? else { continue }
-        let .Some(since) = watched.lookup(id.clone()) else { continue }
-        let .Some(videos) = meta.opt_field("videos")? else { continue }
-        let found = NewEpisodes { count: 0, newest: "" }
-        let all = videos
-        while all.next_elem()? is .Some(video) {
-            let released = ""
-            // Specials (season 0) are not announced.
-            let special = false
-            let fields = video
-            while fields.next_field()? is .Some(f) {
-                match field_name(f.key_raw) {
-                    "released" => released = scalar(f.value)?
-                    "season" => special = f.value.kind()? is .Number && number(f.value)? == 0
-                    _ => {}
-                }
-            }
-            if special || released.is_empty() { continue }
-            if std.text.cmp(released, since) is .Greater && !(std.text.cmp(released, now) is .Greater) {
-                found.count += 1
-                if std.text.cmp(released, found.newest) is .Greater { found.newest = move released }
+        try { count_new(meta, watched, now, mut out)? } catch { std.json.Bad { .. } => continue }
+    }
+}
+
+fn count_new(meta: std.json.Cursor, watched: Map<str, str>, now: str, mut out: Map<str, NewEpisodes>) fails { std.json.Bad } {
+    let .Some(id) = meta.opt_str("id")? else { return }
+    let .Some(since) = watched.lookup(id.clone()) else { return }
+    let .Some(videos) = meta.opt_field("videos")? else { return }
+    let found = NewEpisodes { count: 0, newest: "" }
+    let all = videos
+    while all.next_elem()? is .Some(video) {
+        let released = ""
+        // Specials (season 0) are not announced.
+        let special = false
+        let fields = video
+        while fields.next_field()? is .Some(f) {
+            match field_name(f.key_raw) {
+                "released" => released = scalar(f.value)?
+                "season" => special = f.value.kind()? is .Number && number(f.value)? == 0
+                _ => {}
             }
         }
-        if found.count > 0 { out.insert(move id, move found) }
+        if special || released.is_empty() { continue }
+        if std.text.cmp(released, since) is .Greater && !(std.text.cmp(released, now) is .Greater) {
+            found.count += 1
+            if std.text.cmp(released, found.newest) is .Greater { found.newest = move released }
+        }
     }
+    if found.count > 0 { out.insert(move id, move found) }
 }
 
 pub fn continue_row(library_reply: [u8], last_videos: [u8], now: str) -> Row fails { std.json.Bad } {
@@ -522,36 +526,40 @@ fn add_upcoming(reply: std.json.Cursor, library: Vec<LibItem>, saved: Map<str, u
     let .Some(metas) = reply.opt_field("metasDetailed")? else { return }
     let each = metas
     while each.next_elem()? is .Some(meta) {
-        let .Some(id) = meta.opt_str("id")? else { continue }
-        let .Some(i) = saved.lookup(id.clone()) else { continue }
-        let .Some(videos) = meta.opt_field("videos")? else { continue }
-        let next = Episode { id: "" }
-        let all = videos
-        while all.next_elem()? is .Some(video) {
-            let e = parse_episode(video)?
-            // Specials (season 0) are not announced.
-            if e.season == 0 || e.id.is_empty() || !dated(e.released) { continue }
-            if std.text.cmp(e.released[0..10].clone(), today) is .Less { continue }
-            if next.id.is_empty() || std.text.cmp(e.released, next.released) is .Less { next = move e }
+        try { add_next(meta, library, saved, today, mut placed, mut found, mut order)? } catch { std.json.Bad { .. } => continue }
+    }
+}
+
+fn add_next(meta: std.json.Cursor, library: Vec<LibItem>, saved: Map<str, u64>, today: str, mut placed: Map<str, u64>, mut found: Vec<Card>, mut order: Vec<str>) fails { std.json.Bad } {
+    let .Some(id) = meta.opt_str("id")? else { return }
+    let .Some(i) = saved.lookup(id.clone()) else { return }
+    let .Some(videos) = meta.opt_field("videos")? else { return }
+    let next = Episode { id: "" }
+    let all = videos
+    while all.next_elem()? is .Some(video) {
+        let e = parse_episode(video)?
+        // Specials (season 0) are not announced.
+        if e.season == 0 || e.id.is_empty() || !dated(e.released) { continue }
+        if std.text.cmp(e.released[0..10].clone(), today) is .Less { continue }
+        if next.id.is_empty() || std.text.cmp(e.released, next.released) is .Less { next = move e }
+    }
+    if next.id.is_empty() { return }
+    let item = library[i]
+    let poster = if item.poster.is_empty() { picture(meta.str_or("poster", "")?) } else { item.poster.clone() }
+    let card = Card {
+        id: id.clone(), kind: item.kind.clone(), name: item.name.clone(), poster, background: item.background.clone()
+        episode: next.id.clone(), label: "${air_day(next.released)} · S${next.season}E${next.number}"
+        times_watched: item.times_watched
+    }
+    match placed.lookup(id.clone()) {
+        .Some(at) => if std.text.cmp(next.released, order[at]) is .Less {
+            order[at] = "${next.released}\t$at"
+            found[at] = move card
         }
-        if next.id.is_empty() { continue }
-        let item = library[i]
-        let poster = if item.poster.is_empty() { picture(meta.str_or("poster", "")?) } else { item.poster.clone() }
-        let card = Card {
-            id: id.clone(), kind: item.kind.clone(), name: item.name.clone(), poster, background: item.background.clone()
-            episode: next.id.clone(), label: "${air_day(next.released)} · S${next.season}E${next.number}"
-            times_watched: item.times_watched
-        }
-        match placed.lookup(id.clone()) {
-            .Some(at) => if std.text.cmp(next.released, order[at]) is .Less {
-                order[at] = "${next.released}\t$at"
-                found[at] = move card
-            }
-            .None => {
-                placed.insert(move id, found.len())
-                order.push("${next.released}\t${found.len()}")
-                found.push(move card)
-            }
+        .None => {
+            placed.insert(move id, found.len())
+            order.push("${next.released}\t${found.len()}")
+            found.push(move card)
         }
     }
 }
@@ -667,7 +675,8 @@ pub fn catalog_row(reply: [u8], key: str, title: str, now: str) -> Row fails { s
     let row = Row { key: key.clone(), title: title.clone() }
     let metas = std.json.Cursor.new(reply).field("metas")?
     while row.cards.len() < ROW_CARDS && metas.next_elem()? is .Some(meta) {
-        let card = parse_card(meta, now)?
+        // As in Stremio, a bad entry is left out, not the whole row.
+        let card = parse_card(meta, now) catch { std.json.Bad { .. } => continue }
         if !card.id.is_empty() && !card.poster.is_empty() { row.cards.push(move card) }
     }
     row
