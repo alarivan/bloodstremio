@@ -16,6 +16,10 @@ public final class UpdateReceiver extends BroadcastReceiver {
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
             Log.w("BloodstremioUpdate", "install ended with " + status + " "
                     + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+            // Aborted is the viewer saying no.
+            if (status != PackageInstaller.STATUS_FAILURE_ABORTED && Session.current != null) {
+                Session.current.updater.failed();
+            }
         }
     }
 }

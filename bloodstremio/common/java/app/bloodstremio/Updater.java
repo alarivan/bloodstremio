@@ -82,6 +82,11 @@ final class Updater {
         });
     }
 
+    /** The package installer refused what {@link #install} gave it. */
+    void failed() {
+        io.execute(() -> say("Could not install"));
+    }
+
     void close() {
         io.shutdownNow();
     }
