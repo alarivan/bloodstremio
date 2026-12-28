@@ -409,29 +409,34 @@ fn new_episodes(replies: [u8], library: Vec<LibItem>, now: str) -> Map<str, NewE
         if wants_episodes(item) && !item.last_watched.is_empty() { watched.insert(item.id.clone(), item.last_watched.clone()) }
     }
     let out = Map.new<str, NewEpisodes>()
+    // The series whose videos an addon has listed already, new ones among them or not.
+    let answered = Set.new<str>()
     let list = std.json.Cursor.new(replies)
     while list.next_elem()? is .Some(reply) {
         // One addon's odd reply must not cost the others theirs.
-        try { add_new(reply, watched, now, mut out)? } catch { std.json.Bad { .. } => continue }
+        try { add_new(reply, watched, now, mut answered, mut out)? } catch { std.json.Bad { .. } => continue }
     }
     out
 }
 
-fn add_new(reply: std.json.Cursor, watched: Map<str, str>, now: str, mut out: Map<str, NewEpisodes>) fails { std.json.Bad } {
+fn add_new(reply: std.json.Cursor, watched: Map<str, str>, now: str, mut answered: Set<str>, mut out: Map<str, NewEpisodes>) fails { std.json.Bad } {
     let .Some(metas) = reply.opt_field("metasDetailed")? else { return }
     let each = metas
     while each.next_elem()? is .Some(meta) {
-        try { count_new(meta, watched, now, mut out)? } catch { std.json.Bad { .. } => continue }
+        try { count_new(meta, watched, now, mut answered, mut out)? } catch { std.json.Bad { .. } => continue }
     }
 }
 
-fn count_new(meta: std.json.Cursor, watched: Map<str, str>, now: str, mut out: Map<str, NewEpisodes>) fails { std.json.Bad } {
+fn count_new(meta: std.json.Cursor, watched: Map<str, str>, now: str, mut answered: Set<str>, mut out: Map<str, NewEpisodes>) fails { std.json.Bad } {
     let .Some(id) = meta.opt_str("id")? else { return }
     let .Some(since) = watched.lookup(id.clone()) else { return }
     let .Some(videos) = meta.opt_field("videos")? else { return }
+    if answered.contains(id.clone()) { return }
     let found = NewEpisodes { count: 0, newest: "" }
+    let listed = false
     let all = videos
     while all.next_elem()? is .Some(video) {
+        listed = true
         let released = ""
         // Specials (season 0) are not announced.
         let special = false
@@ -449,8 +454,10 @@ fn count_new(meta: std.json.Cursor, watched: Map<str, str>, now: str, mut out: M
             if std.text.cmp(released, found.newest) is .Greater { found.newest = move released }
         }
     }
-    // Two addons may know the series: the first in the account's order has the say, as in Stremio.
-    if found.count > 0 && !out.contains(id.clone()) { out.insert(move id, move found) }
+    // Two addons may know the series: as in Stremio, the first in the account's order that lists its
+    // videos has the say, also when none of them is new.
+    if listed { let _ = answered.insert(id.clone()) }
+    if found.count > 0 { out.insert(move id, move found) }
 }
 
 pub fn continue_row(library_reply: [u8], last_videos: [u8], now: str) -> Row fails { std.json.Bad } {

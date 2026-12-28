@@ -89,6 +89,13 @@ test "continue watching orders by newest new episode, else last change" {
     let second = LAST_VIDEOS.replace("]}\n]}]", "]}\n]},{\"metasDetailed\":[{\"id\":\"tt1\",\"videos\":[{\"season\":1,\"released\":\"2026-08-01T00:00:00.000Z\"}]}]}]")
     assert second != LAST_VIDEOS
     assert continue_row(bytes(LIBRARY), bytes(second), "2026-12-22T00:00:00.000Z")?.cards[1].badge == 2
+    // Also when the first addon that lists its videos has nothing new; one with an empty list has no say.
+    for first in ["[{\"season\":1,\"released\":\"2026-01-01T00:00:00.000Z\"}]", "[]"] {
+        let both = "[{\"metasDetailed\":[{\"id\":\"tt1\",\"videos\":$first}]},{\"metasDetailed\":[{\"id\":\"tt1\",\"videos\":[{\"season\":1,\"released\":\"2026-08-01T00:00:00.000Z\"}]}]}]"
+        let badges: u64 = 0
+        for c in continue_row(bytes(LIBRARY), bytes(both), "2026-12-22T00:00:00.000Z")?.cards { badges += c.badge }
+        assert badges == if first == "[]" { 1 } else { 0 }
+    }
 }
 
 test "catalog metas fill the card, with genres and rating from links when that is all there is" {
