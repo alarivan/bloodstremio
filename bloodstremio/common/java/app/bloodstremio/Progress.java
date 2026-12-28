@@ -287,16 +287,20 @@ final class Progress {
 
     /**
      * Whether the account has the viewer neither where this playback last saw it nor where it is about
-     * to put it (a write whose reply was lost): someone watched on since. Unknown counts as moved.
+     * to put it (a write whose reply was lost): someone watched on since. Unknown, after three tries,
+     * counts as moved.
      */
     private boolean movedElsewhere() {
-        try {
-            byte[] latest = latest();
-            return latest != null && Brain.digest(Brain.MOVED, latest, confirmed, null) != null
-                    && Brain.digest(Brain.MOVED, latest, item, null) != null;
-        } catch (IOException e) {
-            Log.w(TAG, "account not read at close: " + e.getClass().getSimpleName());
-            return true;
+        for (int tries = 1; ; tries++) {
+            try {
+                byte[] latest = latest();
+                return latest != null && Brain.digest(Brain.MOVED, latest, confirmed, null) != null
+                        && Brain.digest(Brain.MOVED, latest, item, null) != null;
+            } catch (IOException e) {
+                Log.w(TAG, "account not read at close: " + e.getClass().getSimpleName());
+                if (tries == 3) return true;
+                SystemClock.sleep(2000L * tries);
+            }
         }
     }
 
