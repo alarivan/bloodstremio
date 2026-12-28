@@ -65,6 +65,19 @@ test "the board takes catalogs with no required extra, in addon order, and skips
     assert p.meta.len() == 2
 }
 
+test "an odd field in one addon's manifest costs that field, and an unreadable addon only itself" {
+    let addons = r#"{"result":{"addons":[
+     {"transportUrl":7},
+     {"transportUrl":"https://broken.example/manifest.json","manifest":{"id":"broken","catalogs":"all"}},
+     {"transportUrl":"https://odd.example/manifest.json","manifest":{"id":"odd","types":["movie"],
+      "resources":[null,{"name":5},"stream"],
+      "catalogs":["none",{"type":"movie","id":"top","extra":["skip",null,{"name":"skip","isRequired":"false","optionsLimit":"1"}]},
+       {"type":"movie","id":"by","extra":[{"name":"genre","isRequired":true}]}]}}]}}"#
+    let p = plan(bytes(addons), bytes(LIBRARY))?
+    assert std.text.join(p.plan, " ") == "continue upcoming odd:movie:top"
+    assert p.stream.len() == 1 && p.stream[0].base == "https://odd.example"
+}
+
 test "continue watching orders by newest new episode, else last change" {
     let row = continue_row(bytes(LIBRARY), bytes(LAST_VIDEOS), "2026-12-22T00:00:00.000Z")?
     // tt1's newest unseen episode (July) places it between December's and March's titles.

@@ -164,9 +164,11 @@ fn catalog_spec(c: std.json.Cursor) -> CatalogSpec fails { std.json.Bad } {
                 if f.value.kind()? is .Array {
                     let list = f.value
                     while list.next_elem()? is .Some(extra) {
-                        let name = extra.str_or("name", "")?
-                        if extra.bool_or("isRequired", false)? { spec.required.push(name.clone()) }
-                        if name == "lastVideosIds" || name == "calendarVideosIds" { spec.limit = extra.u64_or("optionsLimit", 0)? }
+                        // Stremio takes odd shapes here too: what has the wrong type counts as not given.
+                        if !(extra.kind()? is .Object) { continue }
+                        let name = extra.str_or("name", "") ?? ""
+                        if extra.bool_or("isRequired", false) ?? false { spec.required.push(name.clone()) }
+                        if name == "lastVideosIds" || name == "calendarVideosIds" { spec.limit = extra.u64_or("optionsLimit", 0) ?? 0 }
                         spec.supported.push(move name)
                     }
                 }
@@ -208,7 +210,7 @@ fn manifest_into(mut addon: Addon, c: std.json.Cursor) fails { std.json.Bad } {
                 let list = f.value
                 while list.next_elem()? is .Some(resource) {
                     let detailed = resource.kind()? is .Object
-                    let name = if detailed { resource.str_or("name", "")? } else { scalar(resource)? }
+                    let name = if detailed { resource.str_or("name", "") ?? "" } else { scalar(resource)? }
                     if name != "meta" && name != "stream" { continue }
                     let found = Resource { present: true }
                     if detailed {
@@ -220,7 +222,9 @@ fn manifest_into(mut addon: Addon, c: std.json.Cursor) fails { std.json.Bad } {
             }
             "catalogs" => {
                 let list = f.value
-                while list.next_elem()? is .Some(catalog) { addon.catalogs.push(catalog_spec(catalog)?) }
+                while list.next_elem()? is .Some(catalog) {
+                    if catalog.kind()? is .Object { addon.catalogs.push(catalog_spec(catalog)?) }
+                }
             }
             _ => {}
         }
@@ -234,14 +238,19 @@ fn parse_addons(reply: [u8]) -> Vec<Addon> fails { std.json.Bad } {
     let list = std.json.Cursor.new(reply).field("result")?.field("addons")?
     let out: Vec<Addon> = []
     while list.next_elem()? is .Some(entry) {
-        let url = entry.field("transportUrl")?.as_str()?
-        // Loopback addons live inside the TV's own Stremio.
-        if !url.ends_with("/manifest.json") || url.contains("://127.0.0.1") { continue }
-        let addon = Addon { base: url[0..url.len() - "/manifest.json".len()].clone() }
-        manifest_into(mut addon, entry.field("manifest")?)?
-        out.push(move addon)
+        // One addon's odd manifest must not cost the account the others.
+        try { add_addon(mut out, entry)? } catch { std.json.Bad { .. } => continue }
     }
     out
+}
+
+fn add_addon(mut out: Vec<Addon>, entry: std.json.Cursor) fails { std.json.Bad } {
+    let url = entry.field("transportUrl")?.as_str()?
+    // Loopback addons live inside the TV's own Stremio.
+    if !url.ends_with("/manifest.json") || url.contains("://127.0.0.1") { return }
+    let addon = Addon { base: url[0..url.len() - "/manifest.json".len()].clone() }
+    manifest_into(mut addon, entry.field("manifest")?)?
+    out.push(move addon)
 }
 
 // ---- the library --------------------------------------------------------------------------------
