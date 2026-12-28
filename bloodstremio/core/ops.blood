@@ -168,6 +168,8 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             let videos = if u.title is .Some(page) { video_ids(page.videos.view_of()) } else { [] }
             account.carry(a, p[second + 1..p.len()], played.times, played.video, videos.view_of(), now)?
         }
+        // Whether `a`, the item as the account has it now, has the viewer elsewhere than `p` does.
+        28 => if account.moved(a, p)? { "moved" } else { "" }
         // `p` is a JSON array of the calendar replies.
         22 => update_json(Update { rows: [upcoming_row(a, p, now)?] })
         // The episode after (16) or before (18) `p` (a video id) in the title update `a`.

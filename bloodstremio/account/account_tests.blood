@@ -70,6 +70,16 @@ test "stopping in the credits moves on; earlier it stays" {
     assert state_u64(stopped(bytes(ITEM).view_of(), .None, NOW)?, "timeOffset")? == 1000
 }
 
+test "another video or another place is a viewer who has moved on; a mark or a date is not" {
+    let near = progress(bytes(ITEM).view_of(), play("tt1:1:1", 95000, true), NOW)?
+    assert !moved(bytes(near).view_of(), bytes(near).view_of())?
+    assert moved(bytes(progress(bytes(near).view_of(), play("tt1:1:1", 30000, true), NOW)?).view_of(), bytes(near).view_of())?
+    assert moved(bytes(progress(bytes(near).view_of(), play("tt1:1:2", 95000, true), NOW)?).view_of(), bytes(near).view_of())?
+    assert !moved(bytes(seen(bytes(near).view_of(), "2026-12-30T00:00:00.000Z")?).view_of(), bytes(near).view_of())?
+    let fresh = new_item("tt9", "movie", "M", "p", false, NOW)
+    assert !moved(bytes(fresh).view_of(), bytes(fresh).view_of())?
+}
+
 test "library changes set Stremio's flags; a played unsaved title stays hidden" {
     let gone = remove(bytes(ITEM).view_of(), NOW)?
     assert gone.contains("\"removed\":true") && gone.contains("\"temp\":false")

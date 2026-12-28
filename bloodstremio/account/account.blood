@@ -91,6 +91,13 @@ pub fn carry(latest: [u8], played: [u8], times: u64, video_id: str, videos: [str
     rewrite(latest, changes, flags.view_of(), now)?
 }
 
+/// Whether `latest` has the viewer somewhere else than `known` does: on another video, or elsewhere in it.
+pub fn moved(latest: [u8], known: [u8]) -> bool fails { std.json.Bad } {
+    let now = state_of(latest)?
+    let then = state_of(known)?
+    now.str_or("video_id", "")? != then.str_or("video_id", "")? || now.u64_or("timeOffset", 0)? != then.u64_or("timeOffset", 0)?
+}
+
 /// Playback closed. `next_video` is the following episode's id, empty when there is none and
 /// `.None` when nobody can say: a finish then writes nothing, as moving nowhere would reset the place.
 pub fn stopped(item: [u8], next_video: Option<str>, now: str) -> str fails { std.json.Bad } {

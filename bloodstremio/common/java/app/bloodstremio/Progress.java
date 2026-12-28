@@ -54,6 +54,8 @@ final class Progress {
     private byte[] wrote;
     // Touched only on `io`.
     private byte[] item;
+    /** The item as the account last had it from this playback's reads and writes. */
+    private byte[] confirmed;
     private boolean first = true, dirty;
     /** `timesWatched` as the account last had it: more in {@code item} is a mark earned since. */
     private long sentTimes;
@@ -155,7 +157,7 @@ final class Progress {
                         "poster", poster, "video", ""), Stremio.bytes(Stremio.now()));
             }
             sentTimes = timesWatched(found);
-            item = found;
+            item = confirmed = found;
         } catch (IOException | JSONException e) {
             Log.w(TAG, "library item not fetched: " + e.getClass().getSimpleName());
         }
@@ -274,12 +276,27 @@ final class Progress {
             if (!Stremio.put(key, out)) return false;
             unsure = -1;
             sentTimes = timesWatched(out);
-            item = out;
+            item = confirmed = out;
             dirty = false;
             return true;
         } catch (IOException | JSONException e) {
             Log.w(TAG, "progress not sent: " + e.getClass().getSimpleName());
             return false;
+        }
+    }
+
+    /**
+     * Whether the account has the viewer neither where this playback last saw it nor where it is about
+     * to put it (a write whose reply was lost): someone watched on since. Unknown counts as moved.
+     */
+    private boolean movedElsewhere() {
+        try {
+            byte[] latest = latest();
+            return latest != null && Brain.digest(Brain.MOVED, latest, confirmed, null) != null
+                    && Brain.digest(Brain.MOVED, latest, item, null) != null;
+        } catch (IOException e) {
+            Log.w(TAG, "account not read at close: " + e.getClass().getSimpleName());
+            return true;
         }
     }
 
@@ -302,8 +319,9 @@ final class Progress {
                         && (changed == null || !state(changed).equals(state(item)))) {
                     changed = stopped(markUpdate());
                 }
-                // Only a finish moves the state; the write's own time alone is nothing to send.
-                if (changed != null && !state(changed).equals(state(item))) {
+                // Only a finish moves the state; the write's own time alone is nothing to send. A player
+                // left paused past the credits must not finish over what was watched elsewhere since.
+                if (changed != null && !state(changed).equals(state(item)) && !movedElsewhere()) {
                     item = changed;
                     dirty = true;
                 }

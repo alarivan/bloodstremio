@@ -11,7 +11,7 @@ final class Brain {
             TITLE = 6, MINE = 7, STREAM_ADDONS = 8, SOURCES = 9, ADD = 10, REMOVE = 11, NEW_ITEM = 12,
             PUT_BODY = 13, PROGRESS = 14, STOPPED = 15, NEXT_VIDEO = 16, FIRST_ITEM = 17, PREVIOUS_VIDEO = 18,
             ACCENT = 19, DISMISS = 20, MARK = 21, UPCOMING = 22, 
-            SEARCH = 23, REMOTE = 24, PAIRING_URL = 25, MARK_EPISODE = 26, CARRY = 27;
+            SEARCH = 23, REMOTE = 24, PAIRING_URL = 25, MARK_EPISODE = 26, CARRY = 27, MOVED = 28;
 
     private Brain() {}
 
