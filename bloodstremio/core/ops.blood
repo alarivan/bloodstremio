@@ -106,7 +106,7 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             let split = text.find("\n") catch { std.NotFound { .. } => return "" }
             let report = std.json.decode<Report>(text[0..split].clone())?
             let u = std.json.decode<Update>(text[split + 1..text.len()].clone())?
-            let videos = if u.title is .Some(page) { video_ids(page.videos.view_of()) } else { [] }
+            let videos = if u.title is .Some(page) { mark_order(page.videos.view_of()) } else { account.Videos {} }
             account.progress(a, account.Play {
                 video_id: report.video.clone(), videos: move videos
                 position_ms: report.position, duration_ms: report.duration, jumped: report.jumped
@@ -140,7 +140,7 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             update_json(Update { found: .Some(Found { query: at.video, rows: [move row] }) })
         }
         // Mark the whole title watched (`p` "watched") or not, as Stremio's library does.
-        21 => account.mark(a, "", [], utf8(p) == "watched", "", now)?
+        21 => account.mark(a, "", account.Videos {}, utf8(p) == "watched", "", now)?
         // Mark one episode: `p` is "watched" or "unwatched", the video id and the title update of
         // op 6, each on its own line.
         26 => {
@@ -151,11 +151,11 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             let rest: Vec<str> = []
             for i in 2..parts.len() { rest.push(parts[i].clone()) }
             let u = std.json.decode<Update>(std.text.join(rest, "\n"))?
-            let videos = if u.title is .Some(page) { video_ids(page.videos.view_of()) } else { [] }
-            if videos.is_empty() { return "" }
+            let videos = if u.title is .Some(page) { mark_order(page.videos.view_of()) } else { account.Videos {} }
+            if videos.ids.is_empty() { return "" }
             let released = ""
             if u.title is .Some(page) { for e in page.videos { if e.id == video { released = e.released.clone() } } }
-            account.mark(a, video, videos.view_of(), what == "watched", released, now)?
+            account.mark(a, video, videos, what == "watched", released, now)?
         }
         // `a` is the item as the account has it now; `p` a `Played`, the title update of op 6 and the
         // item as played, each on its own line.
@@ -165,8 +165,8 @@ pub fn answer(op: u32, a: [u8], p: [u8], now: str) -> str fails { std.json.Bad }
             let second = text.find_from("\n", first + 1) catch { std.NotFound { .. } => return "" }
             let played = std.json.decode<Played>(text[0..first].clone())?
             let u = std.json.decode<Update>(text[first + 1..second].clone())?
-            let videos = if u.title is .Some(page) { video_ids(page.videos.view_of()) } else { [] }
-            account.carry(a, p[second + 1..p.len()], played.times, played.video, videos.view_of(), now)?
+            let videos = if u.title is .Some(page) { mark_order(page.videos.view_of()) } else { account.Videos {} }
+            account.carry(a, p[second + 1..p.len()], played.times, played.video, videos, now)?
         }
         // Whether `a`, the item as the account has it now, has the viewer elsewhere than `p` does.
         28 => if account.moved(a, p)? { "moved" } else { "" }
