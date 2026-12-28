@@ -593,7 +593,10 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     // The account hears nothing of a film held for the TV: its place here is old, and the TV's is newer.
     private void report(boolean jumped) {
-        if (progress != null && !held) progress.report(player.getCurrentPosition(), duration(), jumped);
+        // Without a length the report would be dropped, and a seek it should carry with it.
+        if (progress == null || held || duration() <= 0) return;
+        progress.report(player.getCurrentPosition(), duration(), jumped || sought);
+        sought = false;
     }
 
     private void push() {
@@ -606,12 +609,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
      */
     private void release() {
         held = false;
-        if (!sought) return;
-        sought = false;
-        report(true);
+        if (sought) report(false);
     }
 
     private void closeProgress() {
+        if (sought) report(false);
         if (progress != null && !held) progress.close(player.getCurrentPosition(), duration());
         progress = null;
     }
