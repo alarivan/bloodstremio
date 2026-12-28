@@ -166,7 +166,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
                 }
                 if (++sincePush >= 180) {
                     sincePush = 0;
-                    if (progress != null) progress.push();
+                    push();
                 }
             }
             tick();
@@ -351,6 +351,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
+        // Where it is handed over from: nothing more of it is saved until it is watched here again.
+        report(false);
+        push();
         asking = true;
         held = true;
         askedPlaying = player.getPlayWhenReady();
@@ -466,6 +469,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         if (intent.hasExtra("url")) {
             setIntent(intent);
             if (asking) cancelWait();
+            // Closed while still held, if it is: a film handed to the TV leaves no place behind.
+            closeProgress();
             asking = held = false;
             waitingNote = "";
             load(intent);
@@ -579,12 +584,17 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         return d == C.TIME_UNSET ? 0 : d;
     }
 
+    // The account hears nothing of a film held for the TV: its place here is old, and the TV's is newer.
     private void report(boolean jumped) {
-        if (progress != null) progress.report(player.getCurrentPosition(), duration(), jumped);
+        if (progress != null && !held) progress.report(player.getCurrentPosition(), duration(), jumped);
+    }
+
+    private void push() {
+        if (progress != null && !held) progress.push();
     }
 
     private void closeProgress() {
-        if (progress != null) progress.close(player.getCurrentPosition(), duration());
+        if (progress != null && !held) progress.close(player.getCurrentPosition(), duration());
         progress = null;
     }
 
@@ -720,8 +730,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         if (switching || asking) return;
         Progress.Episode next = progress == null ? null : forward ? progress.next : progress.previous;
         if (next == null) return;
-        // Asked for here, so it starts.
-        held = false;
         switching = true;
         switchingForward = forward;
         // Asked again unless its answer found the link, or it is still on its way.
@@ -738,6 +746,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private void advance() {
         if (wanted.url != null) {
             String label = title.replaceAll(" S\\d+E\\d+$", "") + " " + wanted.episode.tag;
+            // Asked for here, so it starts; the episode before is closed while still held, if it was.
+            closeProgress();
+            held = false;
             load(new Intent().putExtra("url", wanted.url).putExtra("title", label)
                     .putExtra("id", wanted.episode.video).putExtra("meta", meta).putExtra("type", type)
                     .putExtra("addon", addon).putExtra("binge", binge));
@@ -1057,9 +1068,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         writeState();
         leaving = play;
         if (started) flash();
-        if (!play && progress != null) {
+        if (!play) {
             report(false);
-            progress.push();
+            push();
         }
     }
 
@@ -1239,10 +1250,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         player.pause();
         writeState();
         // Home may be all the viewer presses: what was watched must be saved now.
-        if (progress != null) {
-            report(false);
-            progress.push();
-        }
+        report(false);
+        push();
         // Nothing is uploaded or kept while the video is off screen.
         closeTorrent();
         // Home, or the screen off: no wait outlives the player's time on screen. The answer comes at once,
