@@ -39,7 +39,8 @@ final class Torrent {
     /** The session opened last: until it has ended, its data still takes up the space it is giving back. */
     private static Torrent last;
     /** A VPN that takes the internet's traffic routes these; a split tunnel does not. */
-    private static final String[] PUBLIC = {"1.1.1.1", "129.0.0.1"};
+    private static final String[] PUBLIC =
+            {"1.1.1.1", "45.0.0.1", "65.0.0.1", "97.0.0.1", "129.0.0.1", "161.0.0.1", "193.0.0.1"};
     static final String VPN_LOST = "The VPN disconnected, so the torrent stopped.";
 
     private final Context context;
