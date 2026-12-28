@@ -10,8 +10,8 @@ android {
         applicationId = "app.bloodstremio.phone"
         minSdk = 29
         targetSdk = 36
-        versionCode = 20
-        versionName = "20"
+        versionCode = 21
+        versionName = "21"
         ndk { abiFilters += "arm64-v8a" }
     }
     sourceSets["main"].apply {
