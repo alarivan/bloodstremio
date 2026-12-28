@@ -85,6 +85,10 @@ test "continue watching orders by newest new episode, else last change" {
     assert row.cards[0].progress == 250 && row.cards[0].badge == 0
     // Two new episodes: the earlier one was seen, the special and the unreleased one do not count.
     assert row.cards[1].badge == 2
+    // A second addon that knows the series changes nothing.
+    let second = LAST_VIDEOS.replace("]}\n]}]", "]}\n]},{\"metasDetailed\":[{\"id\":\"tt1\",\"videos\":[{\"season\":1,\"released\":\"2026-08-01T00:00:00.000Z\"}]}]}]")
+    assert second != LAST_VIDEOS
+    assert continue_row(bytes(LIBRARY), bytes(second), "2026-12-22T00:00:00.000Z")?.cards[1].badge == 2
 }
 
 test "catalog metas fill the card, with genres and rating from links when that is all there is" {

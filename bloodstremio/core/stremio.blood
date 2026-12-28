@@ -449,7 +449,8 @@ fn count_new(meta: std.json.Cursor, watched: Map<str, str>, now: str, mut out: M
             if std.text.cmp(released, found.newest) is .Greater { found.newest = move released }
         }
     }
-    if found.count > 0 { out.insert(move id, move found) }
+    // Two addons may know the series: the first in the account's order has the say, as in Stremio.
+    if found.count > 0 && !out.contains(id.clone()) { out.insert(move id, move found) }
 }
 
 pub fn continue_row(library_reply: [u8], last_videos: [u8], now: str) -> Row fails { std.json.Bad } {
