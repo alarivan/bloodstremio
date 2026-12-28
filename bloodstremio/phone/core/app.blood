@@ -759,7 +759,8 @@ fn not_started(mut a: App) {
 fn follow_show(mut a: App, id: u64) {
     if !a.waiting_show || id < a.show_from { return }
     if !shows_it(mut a) {
-        if a.looked != 0 && id >= a.looked { drop_wait(mut a) }
+        // Asleep since the look was sent, the TV may have started it since: the next event looks again.
+        if a.looked != 0 && id >= a.looked && a.slept <= a.slept_before + SLEPT_MS { drop_wait(mut a) }
         else if a.note_from != 0 && id >= a.note_from { not_started(mut a) }
         return
     }

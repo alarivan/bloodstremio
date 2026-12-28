@@ -572,6 +572,19 @@ test "a closed player's wait looks once after the phone slept, then ends" {
         }
         assert !a.frame().awaiting && a.on_tv() == (data == SHOWN_THERE) && player_told(a).is_empty()
     }
+    // Asleep again, and the reply to the earlier look is the first thing heard on waking.
+    let a = handing()
+    yes(mut a, 1000)
+    a.event(Event { t: "handoff_closed", ms: 2000, up: 2000 })
+    a.event(Event { t: "follow", ms: 600_000, up: 4000 })
+    let look = a.next_id - 1
+    a.effects = []
+    a.event(Event { t: "reply", line: "{\"id\":$look,\"ok\":true,\"data\":$IDLE}", ms: 900_000, up: 5000 })
+    assert a.frame().awaiting
+    a.event(Event { t: "follow", ms: 900_100, up: 5100 })
+    assert sent(a).split("\"status\"").len() == 2 && a.frame().awaiting
+    a.event(Event { t: "reply", line: "{\"id\":${a.next_id - 1},\"ok\":true,\"data\":$SHOWN_THERE}", ms: 900_200, up: 5200 })
+    assert !a.frame().awaiting && a.on_tv()
 }
 
 test "a stream without a known length counts once it moves or a new TV shows its first frame" {
