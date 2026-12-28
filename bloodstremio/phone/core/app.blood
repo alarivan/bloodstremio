@@ -457,6 +457,8 @@ fn deliver(mut a: App) {
             continue
         }
         if e.op == "play" {
+            // The viewer watches it here after all: a request left standing for it is off.
+            if a.player_gone && e.video == a.expected.video { drop_wait(mut a) }
             if tv_has(a, e.video) is .Some(tv) {
                 // The TV's place, as fresh as it is known. A start from the beginning is asked for as
                 // one second in, and stays one.

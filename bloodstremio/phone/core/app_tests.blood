@@ -365,12 +365,25 @@ test "the TV's controls show while it plays, and the player can hand over to it"
 }
 
 /// A paired phone playing here, whose player just asked for the TV.
-fn handing() -> App {
+fn handing() -> App { handing_of("tt1:1:1") }
+
+fn handing_of(video: str) -> App {
     let a = with_home(true)
     press(mut a, "target", 0)
     a.effects = []
-    a.event(Event { t: "handoff", line: "{\"meta\":\"tt1\",\"kind\":\"series\",\"video\":\"tt1:1:1\",\"addon\":\"a\",\"binge\":\"x\",\"position\":90500}" })
+    a.event(Event { t: "handoff", line: "{\"meta\":\"tt1\",\"kind\":\"series\",\"video\":\"$video\",\"addon\":\"a\",\"binge\":\"x\",\"position\":90500}" })
     a
+}
+
+/// Picks S1E1's source on its page, to play on this phone.
+fn play_first_here(mut a: App) {
+    update(mut a, PITT)
+    a.effects = []
+    press(mut a, "resume", 0)
+    update(mut a, PITT)
+    press(mut a, "episode", 0)
+    answers(mut a, "tt1:1:1", "1080p")
+    press(mut a, "source", 0)
 }
 
 /// What the waiting player was told, as `why|unsure`.
@@ -504,17 +517,19 @@ test "a closed player leaves the request standing and holds nothing back" {
     there_says(mut a, SHOWN_THERE, 30_000)
     assert a.on_tv() && a.note == "Continuing on BRAVIA" && !a.frame().awaiting
     // Another film plays here meanwhile.
-    let b = handing()
+    let b = handing_of("tt1:2:1")
     yes(mut b, 1000)
     b.event(Event { t: "handoff_closed" })
-    update(mut b, PITT)
-    b.effects = []
-    press(mut b, "resume", 0)
-    update(mut b, PITT)
-    press(mut b, "episode", 0)
-    answers(mut b, "tt1:1:1", "1080p")
-    press(mut b, "source", 0)
-    assert asked(b).contains("\"op\":\"play\"") && !b.note.contains("Waiting for BRAVIA")
+    play_first_here(mut b)
+    assert asked(b).contains("\"op\":\"play\"") && !b.note.contains("Waiting for BRAVIA") && b.frame().awaiting
+    // The same film started here: the request left standing is off.
+    let same = handing()
+    yes(mut same, 1000)
+    same.event(Event { t: "handoff_closed" })
+    play_first_here(mut same)
+    assert asked(same).contains("\"op\":\"play\"") && !same.frame().awaiting
+    there_says(mut same, SHOWN_THERE, 30_000)
+    assert !same.on_tv()
     // A refusal is still told.
     let c = handing()
     c.event(Event { t: "handoff_closed" })
