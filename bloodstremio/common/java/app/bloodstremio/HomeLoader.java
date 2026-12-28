@@ -115,7 +115,8 @@ final class HomeLoader {
             screen.runOnUiThread(() -> {
                 refreshing = false;
                 if (ok) refreshedAt = System.nanoTime();
-                if (of == account) session.deliver(bytes("{\"offline\":" + !ok + "}"));
+                // With another refresh to follow (OK pressed again), this one does not end the loading.
+                if (of == account && !stale) session.deliver(bytes("{\"offline\":" + !ok + "}"));
                 boolean again = stale || of != account;
                 stale = false;
                 if (again) refresh(true);
