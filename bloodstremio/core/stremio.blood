@@ -824,25 +824,21 @@ struct Marked {
     id: str
 }
 
-/// A title page's videos as its watched marks need them. Marks are kept in the order of
-/// stremio-core's `watched_bitfield`, which is not the listing's: videos without season or episode
-/// number first, then by season (specials, 0, first) and number, then release date.
-pub fn mark_order(videos: [Episode]) -> account.Videos {
+/// The ids watched marks are kept in, in the order of stremio-core's `watched_bitfield`, which is
+/// not the listing's: videos without season or episode number first, then by season (specials, 0,
+/// first) and number, then release date.
+pub fn video_ids(videos: [Episode]) -> Vec<str> {
     let order: Vec<Marked> = []
-    let out = account.Videos {}
-    let unnumbered = false
     for e in videos {
-        out.listed.push(e.id.clone())
         let numbered = !e.unnumbered
-        if !numbered { unnumbered = true } else if e.season == 0 { out.specials += 1 }
         order.push(Marked {
             numbered, season: if numbered { e.season } else { 0 }, number: if numbered { e.number } else { 0 }
             released: (try std.time.parse_rfc3339(e.released)).ok(), listed: e.listed, id: e.id.clone()
         })
     }
     order.sort()
-    for m in order { out.ids.push(m.id.clone()) }
-    if unnumbered { out.specials = 0 }
+    let out: Vec<str> = []
+    for m in order { out.push(m.id.clone()) }
     out
 }
 
@@ -860,7 +856,7 @@ pub fn mine(library_reply: [u8], title: Title, addon: str, binge: str) -> Mine f
     if title.videos.len() == 0 {
         if (state.u64_or("timesWatched", 0) ?? 0) > 0 { out.watched.push(title.card.id.clone()) }
     } else {
-        let marked = account.watched_videos(item.raw()?, mark_order(title.videos.view_of()))?
+        let marked = account.watched_videos(item.raw()?, video_ids(title.videos.view_of()).view_of())?
         for e in title.videos {
             if marked.contains(e.id.clone()) { out.watched.push(e.id.clone()) }
         }

@@ -249,7 +249,7 @@ fn title(id: str) -> bloodstremio.core.Title needs { std.sys.Env, std.sys.Fs, st
         let kind = parts[parts.len() - 2].clone()
         try {
             if parse_meta(fetch(url, "")?.view_of(), id, kind)? is .Some(t) {
-                if current == "" || bloodstremio.core.mark_order(t.videos.view_of()).ids.contains(current) { return move t }
+                if current == "" || bloodstremio.core.video_ids(t.videos.view_of()).contains(current) { return move t }
                 if first is .None { first = .Some(move t) }
             }
         } catch {
@@ -389,14 +389,14 @@ fn change(verb: str, id: str, episode: Option<Episode>) needs { std.sys.Env, std
         _ => {
             let watched = verb == "watched"
             let .Some(t) = marked else { return }
-            let order = bloodstremio.core.mark_order(t.videos.view_of())
+            let order = bloodstremio.core.video_ids(t.videos.view_of())
             let video = video_of(t, id, episode)?
             // An id the title does not list would mark nothing.
-            if order.ids.len() > 0 && !order.ids.contains(video) { fail Failed { message: "no such episode: see `bloodstremio episodes $id`" } }
+            if order.len() > 0 && !order.contains(video) { fail Failed { message: "no such episode: see `bloodstremio episodes $id`" } }
             let base = if item == "" { account.new_item(id, t.card.kind, t.card.name, t.card.poster, false, at) } else { item.clone() }
             let released = ""
             for v in t.videos { if v.id == video { released = v.released.clone() } }
-            put(account.mark(std.bytes.of_str(base).view_of(), video, order, watched, released, at)?)?
+            put(account.mark(std.bytes.of_str(base).view_of(), video, order.view_of(), watched, released, at)?)?
             say(if watched { "Marked watched." } else { "Marked not watched." })?
         }
     }
@@ -406,8 +406,8 @@ fn episodes(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.C
     let t = title(id)?
     // Watched marks need the account; the list itself does not.
     let item = if read_file("auth")? == "" { "" } else { item_of(id)? }
-    let order = bloodstremio.core.mark_order(t.videos.view_of())
-    let marked = if item == "" { Set.new<str>() } else { account.watched_videos(std.bytes.of_str(item).view_of(), order)? }
+    let order = bloodstremio.core.video_ids(t.videos.view_of())
+    let marked = if item == "" { Set.new<str>() } else { account.watched_videos(std.bytes.of_str(item).view_of(), order.view_of())? }
     for v in t.videos {
         say("S${v.season}E${v.number}${if marked.contains(v.id.clone()) { "  watched" } else { "" }}")?
     }
