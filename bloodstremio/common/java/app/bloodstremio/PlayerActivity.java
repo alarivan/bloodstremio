@@ -98,7 +98,10 @@ public final class PlayerActivity extends Activity implements Player.Listener {
      * Android may destroy and make again. Another video opened ends the wait: the answer is not for it.
      */
     private static boolean asking;
-    /** What the waiting player says about "Watch on TV"; kept across a remade player. */
+    /**
+     * What the player says about "Watch on TV": while it waits, and after a wait that ended unsure until
+     * Play. Stays over torrent status and controls, and across a remade player.
+     */
     private static String waitingNote = "";
     private boolean askedPlaying;
     /** The TV was asked and has not said no: loading does not start the video, in a remade player either. */
@@ -279,6 +282,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             waitingNote = "";
         } else {
             held = was.getBoolean("held");
+            // Still here unless Android ended the process.
+            if (waitingNote.isEmpty()) waitingNote = was.getString("note", "");
         }
         load(was == null ? getIntent() : new Intent().putExtras(was));
     }
@@ -382,25 +387,23 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             return;
         }
         asking = false;
-        waitingNote = "";
+        boolean unsure = mode.equals("unsure");
+        waitingNote = unsure ? why : "";
         // Left, or showing another video since: the app's screen says what came of it. Destroyed
         // meanwhile, the player comes back paused.
-        if (current != null && !current.isFinishing()) current.handed(why, mode.equals("unsure"));
+        if (current != null && !current.isFinishing()) current.handed(why, unsure);
     }
 
     private void handed(String why, boolean unsure) {
-        overlay.waiting(null);
+        // Unsure, it stays on the picture: the toast is gone by the time a viewer who left comes back.
+        overlay.waiting(unsure ? why : null);
         overlay.message(null);
         if (why.isEmpty()) {
             finish();
             return;
         }
         Toast.makeText(this, why, Toast.LENGTH_LONG).show();
-        if (unsure) {
-            // On the picture too: the toast is gone by the time a viewer who left comes back.
-            overlay.message(why);
-            return;
-        }
+        if (unsure) return;
         held = false;
         if (!started) return;
         // A torrent that could not start before the question: tried again, as coming back does.
@@ -509,7 +512,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         skipTo = -1;
         skips = new PlayerSkips();
         overlay.reset(title, type.equals("series"));
-        if (asking) overlay.waiting(waitingNote.isEmpty() ? "Asking " + castTo + "…" : waitingNote);
+        if (asking || !waitingNote.isEmpty()) {
+            overlay.waiting(waitingNote.isEmpty() ? "Asking " + castTo + "…" : waitingNote);
+        }
         if (url.isEmpty()) {
             error = "no url";
             writeState();
@@ -749,6 +754,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             // Asked for here, so it starts; the episode before is closed while still held, if it was.
             closeProgress();
             held = false;
+            waitingNote = "";
             load(new Intent().putExtra("url", wanted.url).putExtra("title", label)
                     .putExtra("id", wanted.episode.video).putExtra("meta", meta).putExtra("type", type)
                     .putExtra("addon", addon).putExtra("binge", binge));
@@ -1064,7 +1070,11 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             player.pause();
             return;
         }
-        if (play) held = false;
+        if (play) {
+            held = false;
+            waitingNote = "";
+            overlay.waiting(null);
+        }
         writeState();
         leaving = play;
         if (started) flash();
@@ -1233,6 +1243,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         now.putString("addon", addon);
         now.putString("binge", binge);
         now.putBoolean("held", held);
+        now.putString("note", waitingNote);
         now.putLong("position", refused != null ? refused.getLongExtra("position", 0) : player.getCurrentPosition());
         out.putBundle("playing", now);
     }
