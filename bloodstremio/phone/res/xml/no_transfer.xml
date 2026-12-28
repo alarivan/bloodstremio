@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The pairing token stays on this phone. -->
+<!-- The pairing token, and the addon addresses with their keys, stay on this phone. -->
 <data-extraction-rules>
-    <cloud-backup><exclude domain="sharedpref" path="." /></cloud-backup>
-    <device-transfer><exclude domain="sharedpref" path="." /></device-transfer>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
 </data-extraction-rules>
