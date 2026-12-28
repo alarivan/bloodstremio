@@ -1031,7 +1031,7 @@ fn phone_screen(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -
     box(mut g, LIST_X, 96.0, 300.0, 300.0, 16.0, 0xFFFFFFFF)
     if s.phones.url.is_empty() {
         // A note says why there is no code: a phone just paired, or the code ran out.
-        let why = if s.phones.note.is_empty() { "Starting…" } else { "Press Back and OK for a new code" }
+        let why = if s.phones.paired { "Paired" } else if s.phones.note.is_empty() { "Starting…" } else { "Press Back and OK for a new code" }
         center(mut g, LIST_X + 150.0, mid(96.0, 300.0, 14.0), 14.0, REGULAR, BG, why, measure)
     } else {
         g.items.push(Item.Picture { x: LIST_X + 10.0, y: 106.0, w: 280.0, h: 280.0, radius: 0.0, url: "qr:${s.phones.url}" })

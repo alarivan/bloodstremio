@@ -208,6 +208,8 @@ pub struct Phones {
     pub url: str = ""
     pub names: Vec<str> = []
     pub note: str = ""
+    /// A phone has just paired, so no code is offered.
+    pub paired: bool = false
 }
 
 /// What the screens ask of the platform.

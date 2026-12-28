@@ -76,7 +76,7 @@ and open it.
    github.com/alarivan/bloodstremio/releases/latest/download/bloodstremio.apk
    ```
 3. Allow Downloader to install apps when Android asks, then choose **Install**.
-4. Open Bloodstremio and scan the code with your phone.
+4. Open Bloodstremio and scan the code with your phone's camera.
 
 Addons are managed in Stremio itself (phone or web).
 
@@ -84,6 +84,8 @@ Addons are managed in Stremio itself (phone or web).
 
 1. On the TV: **Settings → Phone remote**.
 2. On the phone: tap **This phone** at the top and scan the code.
+
+The phone pairs with one TV at a time: for another TV, first tap **Forget** in the phone's Settings.
 
 Both must be on the same home network. Keep the TV on with Bloodstremio open: most TVs do not let a
 phone open it. While the switch says TV, what you pick on the phone plays on the TV, with play, pause,

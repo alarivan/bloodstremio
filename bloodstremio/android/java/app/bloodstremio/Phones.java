@@ -123,7 +123,7 @@ final class Phones {
             secret = null;
             url = "";
         }
-        publish(context, spent ? "Too many wrong tries. Show a new code." : phone + " is paired.");
+        publish(context, spent ? "Too many wrong tries. Show a new code." : phone + " is paired.", !spent);
         // With no phone paired, the port closes now.
         if (spent) RemoteService.sync(context);
         return token;
@@ -149,21 +149,25 @@ final class Phones {
         RemoteService.sync(context);
     }
 
-    /** The screen's state of the phones (`bloodstremio.core.Phones`). */
-    static synchronized byte[] update(Context context, String note) {
+    /** The screen's state of the phones (`bloodstremio.core.Phones`); {@code paired}: one has just done so. */
+    static synchronized byte[] update(Context context, String note, boolean paired) {
         try {
             JSONArray names = new JSONArray(), phones = list(context);
             for (int i = 0; i < phones.length(); i++) names.put(phones.getJSONObject(i).optString("name"));
             return Stremio.bytes(new JSONObject().put("phones",
-                    new JSONObject().put("url", url).put("names", names).put("note", note)).toString());
+                    new JSONObject().put("url", url).put("names", names).put("note", note).put("paired", paired)).toString());
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
     }
 
     private static void publish(Context context, String note) {
+        publish(context, note, false);
+    }
+
+    private static void publish(Context context, String note, boolean paired) {
         HomeActivity screen = HomeActivity.current;
-        if (screen != null) screen.deliver(update(context, note));
+        if (screen != null) screen.deliver(update(context, note, paired));
     }
 
     /** What the phone calls this TV: the model, in the characters a pairing code allows. */

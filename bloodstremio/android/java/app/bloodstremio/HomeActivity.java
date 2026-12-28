@@ -37,7 +37,7 @@ public final class HomeActivity extends NativeActivity implements Host {
         images = new Images(this, dp);
         session = new Session(this);
         session.start();
-        deliver(Phones.update(this, ""));
+        deliver(Phones.update(this, "", false));
         RemoteService.sync(this);
         intent(getIntent());
         takePending();
