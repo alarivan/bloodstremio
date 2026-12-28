@@ -243,8 +243,8 @@ pub fn App.retry(mut s: App) {
 /// What a Home without rows says, unless the account cannot be reached: the two apps word their own
 /// `hidden` line.
 pub fn App.empty_home(s: App, hidden: str) -> str {
+    if !s.loaded && !s.offline { return "Loading your home…" }
     if !s.stash.is_empty() { return hidden.clone() }
-    if !s.loaded { return "Loading your home…" }
     for key in s.plan { if key != CONTINUE_KEY && key != UPCOMING_KEY { return "Your addons sent no titles." } }
     "No catalogs yet. Add addons in Stremio."
 }
