@@ -106,6 +106,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private boolean askedPlaying;
     /** The TV was asked and has not said no: loading does not start the video, in a remade player either. */
     private boolean held;
+    /** A seek made while held, which the account has not heard of. */
+    private boolean sought;
     /** The next episode's source, asked for while this one plays; and the one a switch waits on. */
     private Lookup ahead, wanted;
     /** Forward or back: the switch that leaving the app interrupted, else null. */
@@ -404,7 +406,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         }
         Toast.makeText(this, why, Toast.LENGTH_LONG).show();
         if (unsure) return;
-        held = false;
+        release();
         if (!started) return;
         // A torrent that could not start before the question: tried again, as coming back does.
         if (refused != null) load(refused);
@@ -417,7 +419,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     /** Play here, chosen by the viewer: stop waiting and tell the phone not to watch the TV for it. */
     private void playHere() {
         cancelWait();
-        held = false;
+        release();
         if (refused != null) load(refused);
         else if (player.getPlaybackState() == Player.STATE_ENDED) {
             player.seekTo(0);
@@ -498,7 +500,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         addon = text(intent, "addon");
         binge = text(intent, "binge");
         error = null;
-        switching = stalling = false;
+        switching = stalling = sought = false;
         pictured = false;
         ahead = wanted = null;
         interrupted = null;
@@ -596,6 +598,17 @@ public final class PlayerActivity extends Activity implements Player.Listener {
 
     private void push() {
         if (progress != null && !held) progress.push();
+    }
+
+    /**
+     * Watched here again: the same film is no longer held. A seek made meanwhile is reported as one, or
+     * the next report would count the jump as time watched, or keep the later place.
+     */
+    private void release() {
+        held = false;
+        if (!sought) return;
+        sought = false;
+        report(true);
     }
 
     private void closeProgress() {
@@ -1071,7 +1084,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             return;
         }
         if (play) {
-            held = false;
+            release();
             waitingNote = "";
             overlay.waiting(null);
         }
@@ -1087,6 +1100,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     @Override public void onPositionDiscontinuity(Player.PositionInfo from, Player.PositionInfo to, int reason) {
         writeState();
         if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+            sought |= held;
             report(true);
             tick();
         }
