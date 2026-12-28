@@ -558,10 +558,17 @@ test "a closed player's wait looks once after the phone slept, then ends" {
         // What was asked before the sleep, without the video, decides nothing.
         a.event(Event { t: "reply", line: "{\"id\":$stale,\"ok\":true,\"data\":$IDLE}", ms: 600_100, up: 4100 })
         assert a.frame().awaiting
+        // Asleep again before the answer: that waking does not use up the look.
+        a.effects = []
+        a.event(Event { t: "follow", ms: 900_000, up: 5000 })
+        assert sent(a).split("\"status\"").len() == 2 && a.frame().awaiting
+        let again = a.next_id - 1
+        a.event(Event { t: "reply", line: "{\"id\":$look,\"ok\":true,\"data\":$IDLE}", ms: 900_100, up: 5100 })
+        assert a.frame().awaiting
         if data.is_empty() {
-            a.event(Event { t: "follow", ms: 610_000, up: 14_000 })
+            a.event(Event { t: "follow", ms: 910_000, up: 15_000 })
         } else {
-            a.event(Event { t: "reply", line: "{\"id\":$look,\"ok\":true,\"data\":$data}", ms: 600_200, up: 4200 })
+            a.event(Event { t: "reply", line: "{\"id\":$again,\"ok\":true,\"data\":$data}", ms: 900_200, up: 5200 })
         }
         assert !a.frame().awaiting && a.on_tv() == (data == SHOWN_THERE) && player_told(a).is_empty()
     }

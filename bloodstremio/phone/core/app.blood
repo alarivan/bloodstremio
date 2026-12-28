@@ -114,7 +114,8 @@ pub struct App {
     /// The player was closed with its request standing: nothing is held back for it, and the phone still
     /// becomes the TV's remote when the video appears.
     player_gone: bool = false
-    /// The one status a closed player's wait asked on waking: its answer, or a later one, ends it. 0 before.
+    /// The status a closed player's wait asked on its last waking: its answer, or a later one, ends it.
+    /// 0 before.
     looked: u64 = 0
     /// The clock at which the wait ends unanswered, and how long the phone had slept when it began.
     give_up_at: u64 = 0
@@ -328,7 +329,7 @@ pub fn App.event(mut a: App, e: Event) {
         // Time ends a wait, but not ahead of a reply, which may be the one showing the video.
         if e.t != "reply" && (slept || a.ms >= a.give_up_at) {
             // A closed player's request stands, and the TV may have started the film while the phone slept.
-            if slept && a.player_gone && a.waiting_show && a.looked == 0 { look(mut a) } else { give_up(mut a, may_be_there(a)) }
+            if slept && a.player_gone && a.waiting_show { look(mut a) } else { give_up(mut a, may_be_there(a)) }
         } else if a.show_by != 0 && a.note_from == 0 && a.ms >= a.show_by {
             a.note_from = a.next_id
         }
