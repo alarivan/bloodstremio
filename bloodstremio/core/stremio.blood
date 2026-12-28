@@ -713,13 +713,15 @@ pub fn meta_urls(addons: Vec<Service>, kind: str, id: str) -> Vec<str> {
 fn parse_episode(c: std.json.Cursor) -> Episode fails { std.json.Bad } {
     let e = Episode { id: "" }
     let title = ""
+    let season = false
+    let episode = false
     let fields = c
     while fields.next_field()? is .Some(f) {
         match field_name(f.key_raw) {
             "id" => e.id = scalar(f.value)?
-            "season" => e.season = number(f.value)?
-            "episode" => e.number = number(f.value)?
-            "number" => if e.number == 0 { e.number = number(f.value)? }
+            "season" => { e.season = number(f.value)?; season = f.value.kind()? is .Number }
+            "episode" => { e.number = number(f.value)?; episode = f.value.kind()? is .Number }
+            "number" => if e.number == 0 && !episode { e.number = number(f.value)? }
             "name" => e.name = scalar(f.value)?
             "title" => title = scalar(f.value)?
             "released" => e.released = scalar(f.value)?
@@ -727,6 +729,7 @@ fn parse_episode(c: std.json.Cursor) -> Episode fails { std.json.Bad } {
             _ => {}
         }
     }
+    e.unnumbered = !(season && episode)
     if e.name.is_empty() { e.name = move title }
     e
 }
@@ -734,7 +737,7 @@ fn parse_episode(c: std.json.Cursor) -> Episode fails { std.json.Bad } {
 /// Season 0 (specials) goes last, as Stremio lists them.
 fn season_rank(season: u64) -> u64 { if season == 0 { std.u64.MAX } else { season } }
 
-/// A title's page from a meta reply, asked for as `id`: episodes in Stremio's order.
+/// A title's page from a meta reply, asked for as `id`: episodes in the order Stremio lists them.
 pub fn title_page(reply: [u8], id: str) -> Option<Title> fails { std.json.Bad } {
     let .Some(meta) = std.json.Cursor.new(reply).opt_field("meta")? else { return .None }
     let card = parse_card(meta, "")?
@@ -747,13 +750,15 @@ pub fn title_page(reply: [u8], id: str) -> Option<Title> fails { std.json.Bad } 
         while each.next_elem()? is .Some(v) {
             let e = parse_episode(v)?
             // Stremio numbers marks with repeated ids removed: keeping one would shift those after it.
-            if !e.id.is_empty() && listed.insert(e.id.clone()) { found.push(move e) }
+            if !e.id.is_empty() && listed.insert(e.id.clone()) {
+                e.listed = found.len()
+                found.push(move e)
+            }
         }
     }
     let order: Vec<str> = []
     for i in 0..found.len() {
-        // Padded, so text order is numeric order, ties as the addon lists them: Stremio's order,
-        // which the account's watched marks are stored in.
+        // Padded, so text order is numeric order, ties as the addon lists them.
         order.push("${pad(season_rank(found[i].season))}${pad(found[i].number)}\t${pad(i)}")
     }
     order.sort()
@@ -775,10 +780,32 @@ fn pad(n: u64) -> str {
     out
 }
 
-/// The ids watched marks are kept in: a title page's videos, in its (Stremio's) order.
+/// A video's place among the watched marks; the fields compare in this order.
+@derive(std.Eq, std.Ord)
+struct Marked {
+    numbered: bool
+    season: u64
+    number: u64
+    released: Option<std.time.Timestamp>
+    listed: u64
+    id: str
+}
+
+/// The ids watched marks are kept in, in the order of stremio-core's `watched_bitfield`, which is
+/// not the listing's: videos without season or episode number first, then by season (specials, 0,
+/// first) and number, then release date.
 pub fn video_ids(videos: [Episode]) -> Vec<str> {
+    let order: Vec<Marked> = []
+    for e in videos {
+        let numbered = !e.unnumbered
+        order.push(Marked {
+            numbered, season: if numbered { e.season } else { 0 }, number: if numbered { e.number } else { 0 }
+            released: (try std.time.parse_rfc3339(e.released)).ok(), listed: e.listed, id: e.id.clone()
+        })
+    }
+    order.sort()
     let out: Vec<str> = []
-    for e in videos { out.push(e.id.clone()) }
+    for m in order { out.push(m.id.clone()) }
     out
 }
 
@@ -796,9 +823,9 @@ pub fn mine(library_reply: [u8], title: Title, addon: str, binge: str) -> Mine f
     if title.videos.len() == 0 {
         if (state.u64_or("timesWatched", 0) ?? 0) > 0 { out.watched.push(title.card.id.clone()) }
     } else {
-        let order = video_ids(title.videos.view_of())
+        let marked = account.watched_videos(item.raw()?, video_ids(title.videos.view_of()).view_of())?
         for e in title.videos {
-            if account.is_watched(item.raw()?, e.id, order.view_of())? { out.watched.push(e.id.clone()) }
+            if marked.contains(e.id.clone()) { out.watched.push(e.id.clone()) }
         }
     }
     out

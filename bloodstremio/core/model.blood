@@ -129,6 +129,10 @@ pub struct Episode {
     /// ISO 8601, or empty.
     pub released: str = ""
     pub thumbnail: str = ""
+    /// The addon did not give both `season` and `episode`: Stremio then orders its mark by date.
+    pub unnumbered: bool = false
+    /// Where the addon listed it, which breaks ties between marks.
+    pub listed: u64 = 0
 }
 
 @derive(std.Json)

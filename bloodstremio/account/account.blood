@@ -10,8 +10,8 @@ const CREDITS_PERCENT: u64 = 90
 pub struct Play {
     /// `tt123:1:2` for an episode, the title's id for a movie.
     pub video_id: str
-    /// A series' video ids in Stremio's order (season, episode; specials last), which watched marks
-    /// are stored in; empty for a movie.
+    /// A series' video ids in the order Stremio stores watched marks in (specials first, see
+    /// `core.video_ids`); empty for a movie.
     pub videos: Vec<str>
     pub position_ms: u64
     pub duration_ms: u64
@@ -181,13 +181,18 @@ pub fn put_body(auth_key: str, item: str) -> str {
     "{\"authKey\":${std.json.encode(auth_key)},\"collection\":\"libraryItem\",\"changes\":[$item]}"
 }
 
+/// The episodes marked watched in the item.
+pub fn watched_videos(item: [u8], videos: [str]) -> Set<str> fails { std.json.Bad } {
+    let out = Set.new<str>()
+    if decode_watched(state_of(item)?.str_or("watched", "")?, videos) is .Some(bits) {
+        for i in 0..videos.len() { if bits[i] { let _ = out.insert(videos[i].clone()) } }
+    }
+    out
+}
+
 /// Whether the episode is marked watched in the item.
 pub fn is_watched(item: [u8], video_id: str, videos: [str]) -> bool fails { std.json.Bad } {
-    let bits = decode_watched(state_of(item)?.str_or("watched", "")?, videos)
-    if bits is .Some(found) {
-        for i in 0..videos.len() { if videos[i] == video_id { return found[i] } }
-    }
-    false
+    watched_videos(item, videos)?.contains(video_id.clone())
 }
 
 // ---- JSON --------------------------------------------------------------------------------------

@@ -407,9 +407,9 @@ fn episodes(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.C
     // Watched marks need the account; the list itself does not.
     let item = if read_file("auth")? == "" { "" } else { item_of(id)? }
     let order = bloodstremio.core.video_ids(t.videos.view_of())
+    let marked = if item == "" { Set.new<str>() } else { account.watched_videos(std.bytes.of_str(item).view_of(), order.view_of())? }
     for v in t.videos {
-        let seen = item != "" && account.is_watched(std.bytes.of_str(item).view_of(), v.id, order.view_of())?
-        say("S${v.season}E${v.number}${if seen { "  watched" } else { "" }}")?
+        say("S${v.season}E${v.number}${if marked.contains(v.id.clone()) { "  watched" } else { "" }}")?
     }
 }
 

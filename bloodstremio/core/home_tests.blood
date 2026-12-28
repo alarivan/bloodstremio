@@ -420,15 +420,85 @@ test "a title page lists episodes in season order, specials last" {
     assert std.text.join(out, ",") == "tt1:1:1 One,tt1:1:2 Two,tt1:2:1 Later,tt1:0:1 Special"
 }
 
-test "watched marks' order: season, number, specials last, unnumbered first, ties as listed" {
-    // No season counts as a special; a video without an id is left out, as is a repeated one.
+// Every `watched` value in the next three tests is what Stremio's own code wrote for the same videos, or
+// was read back by it: stremio-core's `LibraryItemState::watched_bitfield` with
+// stremio-watched-bitfield (development, e0b1862, 2026-12-22).
+const SPECIALS: str = r#"{"meta":{"id":"tt1","type":"series","name":"Show","videos":[
+    {"id":"tt1:2:1","season":2,"episode":1,"released":"2021-01-01T00:00:00.000Z"},
+    {"id":"tt1:1:3","season":1,"episode":3,"released":"2020-01-15T00:00:00.000Z"},
+    {"id":"tt1:0:2","season":0,"episode":2,"released":"2021-06-01T00:00:00.000Z"},
+    {"id":"tt1:1:1","season":1,"episode":1,"released":"2020-01-01T00:00:00.000Z"},
+    {"id":"tt1:2:2","season":2,"episode":2,"released":"2021-01-08T00:00:00.000Z"},
+    {"id":"tt1:0:1","season":0,"episode":1,"released":"2019-12-01T00:00:00.000Z"},
+    {"id":"tt1:1:2","season":1,"episode":2,"released":"2020-01-08T00:00:00.000Z"}]}}"#
+
+/// The episodes the screen ticks for an item with that `watched` field.
+fn ticked(meta: str, watched: str) -> str fails { std.json.Bad } {
+    let .Some(page) = title_page(bytes(meta), "tt1")? else { return "" }
+    let item = "{\"result\":[{\"_id\":\"tt1\",\"state\":{\"watched\":\"$watched\"}}]}"
+    std.text.join(mine(bytes(item), page, "", "")?.watched, ",")
+}
+
+/// The `watched` field after marking these episodes one by one, as the apps and `bloodstremio` do.
+fn marking(meta: str, ids: [str]) -> str fails { std.json.Bad } {
+    let .Some(page) = title_page(bytes(meta), "tt1")? else { return "" }
+    let order = video_ids(page.videos.view_of())
+    let item = account.new_item("tt1", "series", "Show", "", true, "2026-12-22T22:00:00Z")
+    for id in ids { item = account.mark(bytes(item), id, order.view_of(), true, "", "2026-12-22T22:00:00Z")? }
+    std.json.Cursor.new(bytes(item)).field("state")?.str_or("watched", "")?
+}
+
+test "watched marks are stored in Stremio's order, specials first, read and written" {
+    assert marking(SPECIALS, ["tt1:0:2", "tt1:1:1", "tt1:1:3", "tt1:2:1"])? == "tt1:2:1:6:eJwzAwAANwA3"
+    assert ticked(SPECIALS, "tt1:2:1:6:eJwzAwAANwA3")? == "tt1:1:1,tt1:1:3,tt1:2:1,tt1:0:2"
+    // A special as the anchor: nothing else is ticked.
+    assert marking(SPECIALS, ["tt1:0:1"])? == "tt1:0:1:1:eJxjBAAAAgAC"
+    assert ticked(SPECIALS, "tt1:0:1:1:eJxjBAAAAgAC")? == "tt1:0:1"
+    // Without specials the bytes are the ones earlier versions wrote.
+    assert marking(SPECIALS.replace("\"season\":0", "\"season\":3"), ["tt1:1:1", "tt1:1:3", "tt1:2:1"])? == "tt1:2:1:4:eJzjBQAADgAO"
+    // Episodes added since: the anchor places the marks, and they move exactly as in Stremio.
+    let grown = SPECIALS.replace("{\"id\":\"tt1:2:1\"", "{\"id\":\"tt1:0:3\",\"season\":0,\"episode\":3},{\"id\":\"tt1:1:4\",\"season\":1,\"episode\":4},{\"id\":\"tt1:2:1\"")
+    assert ticked(grown, "tt1:2:1:6:eJwzAwAANwA3")? == "tt1:1:1,tt1:1:2,tt1:1:4,tt1:2:1"
+    assert ticked(grown, "tt1:0:1:1:eJxjBAAAAgAC")? == "tt1:0:1"
+}
+
+test "marks an earlier Bloodstremio wrote, specials last, read as Stremio reads them" {
+    // Only regular episodes marked: all there.
+    assert ticked(SPECIALS, "tt1:2:1:4:eJzjBQAADgAO")? == "tt1:1:1,tt1:1:3,tt1:2:1"
+    // It had marked S1E1 and the special S0E2: only the special survives, and no guess puts S1E1 back.
+    assert ticked(SPECIALS, "tt1:0:2:7:eJxzBAAAQgBC")? == "tt1:0:2"
+}
+
+test "videos without season or episode come first, then by date, with numbers shared and offsets read" {
+    let odd = r#"{"meta":{"id":"tt1","type":"series","name":"Odd","videos":[
+        {"id":"d-late","season":1,"episode":2,"released":"2021-01-01T01:00:00.000+00:00"},
+        {"id":"noseason-late","episode":1,"released":"2020-02-01T00:00:00.000Z"},
+        {"id":"sp","season":0,"episode":1},
+        {"id":"noepisode","season":1,"released":"2020-03-01T00:00:00Z"},
+        {"id":"d-early","season":1,"episode":2,"released":"2021-01-01T01:30:00.000+01:00"},
+        {"id":"numberonly","season":1,"number":1,"released":"2019-01-01T00:00:00.000Z"},
+        {"id":"nothing-b"},
+        {"id":"one","season":1,"episode":1},
+        {"id":"noseason-none","episode":7},
+        {"id":"nothing-a"}]}}"#
+    let .Some(page) = title_page(bytes(odd), "tt1")? else { assert false; return }
+    assert std.text.join(video_ids(page.videos.view_of()), ",") == "nothing-b,noseason-none,nothing-a,numberonly,noseason-late,noepisode,sp,one,d-early,d-late"
+    assert marking(odd, ["sp", "one", "d-late", "noseason-late", "numberonly", "nothing-b"])? == "d-late:10:eJy7yQQAAbYA3A=="
+}
+
+test "watched marks' order: unnumbered, specials, then season and number, ties as listed" {
+    // A video without an id is left out, as is a repeated one.
     let meta = r#"{"meta":{"id":"tt1","type":"series","name":"Show","videos":[
         {"id":"s2","season":0,"episode":2},{"id":"none","episode":1},{"id":"b","season":2,"episode":1},
         {"id":"a10","season":1,"episode":10},{"id":"a2","season":1,"number":2},{"id":"a0","season":1},
         {"season":1,"episode":1},{"id":"a2","season":1,"episode":2},{"id":"a1","season":1,"episode":1}]}}"#
     let .Some(page) = title_page(bytes(meta), "tt1")? else { assert false; return }
     let ids = video_ids(page.videos.view_of())
-    assert std.text.join(ids, ",") == "a0,a1,a2,a10,b,none,s2"
+    assert std.text.join(ids, ",") == "none,a2,a0,s2,a1,a10,b"
+    // What the screen lists is another order, specials last.
+    let listed: Vec<str> = []
+    for e in page.videos { listed.push(e.id.clone()) }
+    assert std.text.join(listed, ",") == "a0,a1,a2,a10,b,none,s2"
 }
 
 test "episodes sharing a number keep the addon's order past the tenth" {
