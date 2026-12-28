@@ -752,7 +752,7 @@ fn tap(mut a: App, block: str, x: f32, y: f32) {
         }
         "browse" => a.effects.push(Effect { op: "browse", text: "https://${a.tv.signin.link}" })
         "newcode" => a.tv.effects.push(bloodstremio.core.Effect { op: "signin", id: "" })
-        "retry" => { a.tv.offline = false; a.tv.effects.push(bloodstremio.core.Effect { op: "retry", id: "" }) }
+        "retry" => a.tv.retry()
         "card" => if shown_card(a, n) is .Some(card) { a.open(card, false) }
         "resume" => if shown_card(a, n) is .Some(card) {
             a.open(card, true)

@@ -278,6 +278,14 @@ test "an empty Home says why once the account has answered" {
     s.update(Update { plan: [CONTINUE_KEY.clone(), UPCOMING_KEY.clone()] })
     s.update(Update { offline: .Some(false) })
     assert s.empty_home("hidden") == "No catalogs yet. Add addons in Stremio."
+    // OK asks again, and a new plan is loading until the account has answered for it.
+    assert s.press(.Ok) && s.take_effects()[0].op == "retry" && s.empty_home("hidden") == "Loading your home…"
+    s.update(Update { offline: .Some(false) })
+    s.update(Update { plan: [CONTINUE_KEY.clone(), UPCOMING_KEY.clone(), "a:movie:top"] })
+    assert s.empty_home("hidden") == "Loading your home…"
+    s.update(Update { offline: .Some(false) })
+    assert s.empty_home("hidden") == "Your addons sent no titles."
+    // The same plan again changes nothing.
     s.update(Update { plan: [CONTINUE_KEY.clone(), UPCOMING_KEY.clone(), "a:movie:top"] })
     assert s.empty_home("hidden") == "Your addons sent no titles."
     s.update(Update { settings: .Some(Settings { hidden: ["a:movie:top"] }) })

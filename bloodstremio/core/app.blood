@@ -233,6 +233,13 @@ pub fn App.show_title(mut s: App, card: Card, resume: bool, video: str) {
     s.bar = .None
 }
 
+/// Asks for the account again; until it answers, an empty Home is loading.
+pub fn App.retry(mut s: App) {
+    s.offline = false
+    s.loaded = false
+    s.effects.push(Effect { op: "retry", id: "" })
+}
+
 /// What a Home without rows says, unless the account cannot be reached: the two apps word their own
 /// `hidden` line.
 pub fn App.empty_home(s: App, hidden: str) -> str {
@@ -266,10 +273,9 @@ pub fn App.press(mut s: App, key: Key) -> bool {
         press_bar(mut s, at, key)
         return true
     }
-    // With nothing to show for want of a connection, OK tries again.
-    if key is .Ok && s.stuck() {
-        s.offline = false
-        s.effects.push(Effect { op: "retry", id: "" })
+    // With nothing to show, OK tries again.
+    if key is .Ok && (s.stuck() || s.screen is .Home && s.rows.len() == 0) {
+        s.retry()
         return true
     }
     if s.screen is .Library {
@@ -408,6 +414,8 @@ pub fn App.update(mut s: App, move u: Update) {
         s.title.update(u, mut s.effects)
     }
     if u.plan.len() > 0 {
+        // Another set of rows is loading: nothing is known of them until it has.
+        if u.plan != s.plan { s.loaded = false }
         s.plan = std.mem.take(mut u.plan)
         place_rows(mut s)
     }
