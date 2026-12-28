@@ -114,6 +114,8 @@ pub struct App {
     /// The player was closed with its request standing: nothing is held back for it, and the phone still
     /// becomes the TV's remote when the video appears.
     player_gone: bool = false
+    /// The one status a closed player's wait asked on waking: its answer, or a later one, ends it. 0 before.
+    looked: u64 = 0
     /// The clock at which the wait ends unanswered, and how long the phone had slept when it began.
     give_up_at: u64 = 0
     slept_before: u64 = 0
@@ -322,9 +324,11 @@ pub fn App.event(mut a: App, e: Event) {
     if e.up > 0 { a.slept = std.u64.saturating_sub(e.ms, e.up) }
     if !a.told.is_empty() && a.ms >= a.told_until { untell(mut a) }
     if tv_owed(a) {
+        let slept = a.slept > a.slept_before + SLEPT_MS
         // Time ends a wait, but not ahead of a reply, which may be the one showing the video.
-        if e.t != "reply" && (a.ms >= a.give_up_at || a.slept > a.slept_before + SLEPT_MS) {
-            give_up(mut a, may_be_there(a))
+        if e.t != "reply" && (slept || a.ms >= a.give_up_at) {
+            // A closed player's request stands, and the TV may have started the film while the phone slept.
+            if slept && a.player_gone && a.waiting_show && a.looked == 0 { look(mut a) } else { give_up(mut a, may_be_there(a)) }
         } else if a.show_by != 0 && a.note_from == 0 && a.ms >= a.show_by {
             a.note_from = a.next_id
         }
@@ -706,6 +710,16 @@ const SHOW_MS: u64 = 20_000
 const WAIT_MS: u64 = 180_000
 /// More sleep than this since the wait began ends it: the TV may have played the video meanwhile.
 const SLEPT_MS: u64 = 5_000
+/// How long the status asked on waking has to be answered.
+const LOOK_MS: u64 = 10_000
+
+/// Asks once more what the TV plays, whatever was asked before the sleep.
+fn look(mut a: App) {
+    a.slept_before = a.slept
+    a.give_up_at = a.ms + LOOK_MS
+    a.looked = a.next_id
+    send(mut a, bloodstremio.remote.Request { cmd: "status" })
+}
 
 fn tv_owed(a: App) -> bool { a.handing != 0 || a.waiting_show }
 
@@ -717,6 +731,7 @@ fn drop_wait(mut a: App) {
     a.handing = 0
     a.waiting_show = false
     a.player_gone = false
+    a.looked = 0
     a.show_by = 0
     a.note_from = 0
     a.show_pos = .None
@@ -741,7 +756,8 @@ fn not_started(mut a: App) {
 fn follow_show(mut a: App, id: u64) {
     if !a.waiting_show || id < a.show_from { return }
     if !shows_it(mut a) {
-        if a.note_from != 0 && id >= a.note_from { not_started(mut a) }
+        if a.looked != 0 && id >= a.looked { drop_wait(mut a) }
+        else if a.note_from != 0 && id >= a.note_from { not_started(mut a) }
         return
     }
     a.saved.on_tv = true
