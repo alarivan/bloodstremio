@@ -738,8 +738,8 @@ fn parse_episode(c: std.json.Cursor) -> Episode fails { std.json.Bad } {
     while fields.next_field()? is .Some(f) {
         match field_name(f.key_raw) {
             "id" => e.id = scalar(f.value)?
-            "season" => { e.season = number(f.value)?; season = f.value.kind()? is .Number }
-            "episode" => { e.number = number(f.value)?; episode = f.value.kind()? is .Number }
+            "season" => { e.season = number(f.value)?; season = numbering(f.value)? }
+            "episode" => { e.number = number(f.value)?; episode = numbering(f.value)? }
             "number" => if e.number == 0 && !episode { e.number = number(f.value)? }
             "name" => e.name = scalar(f.value)?
             "title" => title = scalar(f.value)?
@@ -751,6 +751,13 @@ fn parse_episode(c: std.json.Cursor) -> Episode fails { std.json.Bad } {
     e.unnumbered = !(season && episode)
     if e.name.is_empty() { e.name = move title }
     e
+}
+
+/// Whether Stremio takes this as a season or episode number: a whole one that fits 32 bits.
+fn numbering(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !(c.kind()? is .Number) { return false }
+    let whole: Option<u64> = try std.num.parse_u64(std.text.from_utf8_slice(c.raw()?) ?? "")
+    whole is .Some(n) && n <= 4294967295
 }
 
 /// Season 0 (specials) goes last, as Stremio lists them.

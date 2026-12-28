@@ -527,6 +527,14 @@ test "marks an earlier Bloodstremio wrote, specials last, are all read and writt
     assert ticked(odd, "tt1:0:2:7:eJxzBAAAQgBC")? == "tt1:0:2"
 }
 
+test "only whole 32-bit numbers number a video" {
+    let meta = r#"{"meta":{"id":"tt1","type":"series","name":"Show","videos":[
+        {"id":"one","season":1,"episode":1},{"id":"half","season":1,"episode":12.5},{"id":"low","season":-1,"episode":1},
+        {"id":"float","season":1.0,"episode":2},{"id":"big","season":1,"episode":4294967296},{"id":"top","season":1,"episode":4294967295}]}}"#
+    let .Some(page) = title_page(bytes(meta), "tt1")? else { assert false; return }
+    assert std.text.join(mark_order(page.videos.view_of()).ids, ",") == "half,low,float,big,one,top"
+}
+
 test "videos without season or episode come first, then by date, with numbers shared and offsets read" {
     let odd = r#"{"meta":{"id":"tt1","type":"series","name":"Odd","videos":[
         {"id":"d-late","season":1,"episode":2,"released":"2021-01-01T01:00:00.000+00:00"},
