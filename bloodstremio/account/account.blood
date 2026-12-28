@@ -190,11 +190,6 @@ pub fn watched_videos(item: [u8], videos: [str]) -> Set<str> fails { std.json.Ba
     out
 }
 
-/// Whether the episode is marked watched in the item.
-pub fn is_watched(item: [u8], video_id: str, videos: [str]) -> bool fails { std.json.Bad } {
-    watched_videos(item, videos)?.contains(video_id.clone())
-}
-
 // ---- JSON --------------------------------------------------------------------------------------
 
 struct Change {
