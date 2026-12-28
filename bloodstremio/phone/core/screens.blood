@@ -216,7 +216,8 @@ fn home(mut a: App, mut f: Frame) {
             button(mut a, mut b, EDGE + 90.0, 8.0, a.width - EDGE * 2.0 - 180.0, "Try again", "", CHIP, "retry", 0)
             f.blocks.push(move b)
         } else {
-            note(mut a, mut f, "loading", DIM, "Loading your home…")
+            let why = a.tv.empty_home("Every row is hidden. Turn one on in Settings.")
+            note(mut a, mut f, "loading", DIM, why)
         }
         return
     }

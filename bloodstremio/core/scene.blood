@@ -425,7 +425,7 @@ fn home(s: App, mut scene: Scene, a: Palette, measure: |str, f32, u32| -> f32) {
     switcher(s, mut fixed, a, measure)
     if s.rows.len() == 0 {
         scene.groups.push(move fixed)
-        let why = if s.stuck() { OFFLINE.clone() } else if s.stash.is_empty() { "Loading your home…" } else { "Every row is hidden. Press Up for settings." }
+        let why = if s.stuck() { OFFLINE.clone() } else { s.empty_home("Every row is hidden. Press Up for settings.") }
         note(mut scene, why)
         return
     }

@@ -63,6 +63,8 @@ pub struct App {
     pub signed_out: bool = false
     /// The account cannot be reached; what is cached still shows.
     pub offline: bool = false
+    /// The account and its addons have answered at least once since signing in.
+    loaded: bool = false
     pub phones: Phones = Phones {}
     pub signin: SignIn = SignIn {}
     /// OK was pressed on Sign out once; a second press does it.
@@ -231,6 +233,15 @@ pub fn App.show_title(mut s: App, card: Card, resume: bool, video: str) {
     s.bar = .None
 }
 
+/// What a Home without rows says, unless the account cannot be reached: the two apps word their own
+/// `hidden` line.
+pub fn App.empty_home(s: App, hidden: str) -> str {
+    if !s.stash.is_empty() { return hidden.clone() }
+    if !s.loaded { return "Loading your home…" }
+    for key in s.plan { if key != CONTINUE_KEY && key != UPCOMING_KEY { return "Your addons sent no titles." } }
+    "No catalogs yet. Add addons in Stremio."
+}
+
 /// Whether the screen is empty because the account could not be reached.
 pub fn App.stuck(s: App) -> bool {
     if !s.offline { return false }
@@ -328,6 +339,7 @@ pub fn App.update(mut s: App, move u: Update) {
         s.plan.clear()
         s.rows.clear()
         s.stash.clear()
+        s.loaded = false
         s.row = 0
         s.moved = false
         s.screen = .Home
@@ -355,7 +367,7 @@ pub fn App.update(mut s: App, move u: Update) {
     if u.offline is .Some(lost) {
         s.offline = lost
         // Details that failed to load without a connection are asked for again.
-        if !lost { s.asked.clear() }
+        if !lost { s.asked.clear(); s.loaded = true }
     }
     if std.mem.take(mut u.settings) is .Some(settings) {
         s.settings = move settings

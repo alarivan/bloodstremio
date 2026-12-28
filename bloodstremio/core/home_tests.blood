@@ -268,6 +268,22 @@ test "focus stays on its row when rows are hidden, shown or emptied" {
     assert s.rows.len() == 2 && s.rows[s.row].key == "b"
 }
 
+test "an empty Home says why once the account has answered" {
+    let s = App {}
+    assert s.empty_home("hidden") == "Loading your home…"
+    s.update(Update { plan: [CONTINUE_KEY.clone(), UPCOMING_KEY.clone()] })
+    s.update(Update { offline: .Some(false) })
+    assert s.empty_home("hidden") == "No catalogs yet. Add addons in Stremio."
+    s.update(Update { plan: [CONTINUE_KEY.clone(), UPCOMING_KEY.clone(), "a:movie:top"] })
+    assert s.empty_home("hidden") == "Your addons sent no titles."
+    s.update(Update { settings: .Some(Settings { hidden: ["a:movie:top"] }) })
+    s.update(Update { rows: [row_of("a:movie:top", ["1"])] })
+    assert s.rows.len() == 0 && s.empty_home("hidden") == "hidden"
+    // Another account starts over.
+    s.update(Update { signed_out: .Some(true) })
+    assert s.empty_home("hidden") == "Loading your home…"
+}
+
 test "an addon's odd text and numbers do not trap, and long words are broken" {
     assert date("12 März 2026") == "" && date("😀😀😀") == ""
     assert !in_cinema("movie", "😀😀😀", "2026-12-22")
