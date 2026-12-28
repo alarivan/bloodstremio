@@ -754,6 +754,9 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         wanted = ahead != null && ahead.fresh(next) && (ahead.url != null || ahead.owed > 0)
                 ? ahead : new Lookup(next);
         tick();
+        // The viewer has moved on from a wait that ended unsure: its note would cover this.
+        waitingNote = "";
+        overlay.waiting(null);
         overlay.message("Finding " + next.tag + "…");
         main.removeCallbacks(giveUp);
         main.postDelayed(giveUp, FIND_MS);
@@ -767,7 +770,6 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             // Asked for here, so it starts; the episode before is closed while still held, if it was.
             closeProgress();
             held = false;
-            waitingNote = "";
             load(new Intent().putExtra("url", wanted.url).putExtra("title", label)
                     .putExtra("id", wanted.episode.video).putExtra("meta", meta).putExtra("type", type)
                     .putExtra("addon", addon).putExtra("binge", binge));
